@@ -55,7 +55,7 @@ O admin informa **tema** e **contexto do prompt** (mais nº de capítulos, palav
 
 Tudo nasce como **rascunho** e sem datas: revise, ajuste, defina a estreia, use "Agendar temporada" e publique. A página da geração dirige um passo por vez (funciona em serverless); se fechar, ao voltar ela continua. Em caso de erro: "Tentar de novo" ou "Pular esta etapa" (imagem, narração e som podem ser pulados).
 
-Regras fixas de segurança ficam no prompt de sistema (`lib/ai/prompts.ts`): só adultos, consentimento claro, sem pessoas reais. Modelos e voz são configuráveis no `.env.local` (`VENICE_TEXT_MODEL`, `VENICE_TTS_MODEL`, `VENICE_TTS_VOICE`, `VENICE_SFX_MODEL`…). Para testar sem gastar créditos: `node scripts/mock-venice.mjs` e `VENICE_API_KEY=mock` + `VENICE_BASE_URL=http://127.0.0.1:4555/api/v1`.
+Regras fixas de segurança ficam no prompt de sistema (`lib/ai/prompts.ts`): só adultos, consentimento claro, sem pessoas reais. Modelos e voz são configuráveis no `.env.local` (`VENICE_TEXT_MODEL`, `VENICE_TTS_MODEL`, `VENICE_TTS_VOICE`, `VENICE_SFX_MODEL`…). Padrões testados: texto `deepseek-v4-1-flash-1017-uncensored`, imagem `flux-2-pro`, voz `tts-kokoro` + `pf_dora` (pt-BR), som `elevenlabs-sound-effects-v2` (até 22 s, em loop). Uma novelinha de 2 capítulos com tudo ligado custou ~US$ 0,30. Para testar sem gastar créditos: `node scripts/mock-venice.mjs` e `VENICE_API_KEY=mock` + `VENICE_BASE_URL=http://127.0.0.1:4555/api/v1`.
 
 ## Testes
 

@@ -24,10 +24,14 @@ export function AudioPlayer({ src, label, compact }: { src: string; label: strin
     const onEnd = () => setPlaying(false);
     audio.addEventListener("timeupdate", onTime);
     audio.addEventListener("loadedmetadata", onMeta);
+    audio.addEventListener("durationchange", onMeta);
     audio.addEventListener("ended", onEnd);
+    // O <audio> vem renderizado do servidor e pode carregar os metadados antes da hidratação.
+    if (audio.readyState >= 1) onMeta();
     return () => {
       audio.removeEventListener("timeupdate", onTime);
       audio.removeEventListener("loadedmetadata", onMeta);
+      audio.removeEventListener("durationchange", onMeta);
       audio.removeEventListener("ended", onEnd);
     };
   }, []);

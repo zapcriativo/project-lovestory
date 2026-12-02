@@ -14,6 +14,7 @@ import {
   veniceModels,
 } from "@/lib/venice/client";
 import { buildCoverPrompt } from "@/lib/venice/cover-prompt";
+import { concatMp3 } from "@/lib/mp3";
 import { countWords, insertAssetMarker, plainTextForNarration, splitForTts } from "@/lib/story-text";
 import {
   bibleSchema,
@@ -217,7 +218,7 @@ async function runBible(supabase: Supabase, job: Job, settings: GenerationSettin
 
   const { content, costUsd } = await chat(biblePrompt(job.theme, job.context_prompt, settings, slugs), {
     jsonSchema: bibleSchema,
-    maxTokens: 6000,
+    maxTokens: 12_000,
     model: settings.textModel,
   });
   const bible = parseJsonLoose<Bible>(content);
@@ -249,7 +250,10 @@ async function runBible(supabase: Supabase, job: Job, settings: GenerationSettin
     })
     .eq("id", storyId);
 
-  const tagIds = (tags ?? []).filter((t) => bible.tags?.includes(t.slug)).map((t) => t.id);
+  // A intensidade vem do formulário (as tags leve/media/intensa têm o mesmo slug); a IA escolhe o resto.
+  const tagIds = (tags ?? [])
+    .filter((t) => (t.kind === "intensity" ? t.slug === settings.intensity : bible.tags?.includes(t.slug)))
+    .map((t) => t.id);
   await supabase.from("story_tags").delete().eq("story_id", storyId);
   if (tagIds.length) await supabase.from("story_tags").insert(tagIds.map((tag_id) => ({ story_id: storyId, tag_id })));
 
@@ -292,8 +296,12 @@ async function runChapterText(supabase: Supabase, job: Job, bible: Bible, settin
 
   const { content, costUsd } = await chat(chapterPrompt(bible, settings, number, summaries, previousEnding), {
     jsonSchema: chapterSchema,
-    maxTokens: Math.ceil(settings.wordsPerChapter * 2.6) + 800,
+    // Português gasta ~2,5–3 tokens por palavra, o JSON escapa aspas/quebras e modelos
+    // de raciocínio usam o mesmo limite para "pensar". Folga grande; paga-se só o usado.
+    maxTokens: Math.min(16_000, Math.ceil(settings.wordsPerChapter * 4) + 3_000),
     model: settings.textModel,
+    // O roteiro já vem da bíblia: escrever o capítulo não precisa de raciocínio longo.
+    disableThinking: true,
   });
   const draft = parseJsonLoose<ChapterDraft>(content);
   const body = (draft.body ?? "").replace(/\r\n/g, "\n").trim();
@@ -338,7 +346,7 @@ async function runNarration(supabase: Supabase, storyId: string, number: number)
   const parts: Buffer[] = [];
   for (const chunk of splitForTts(text, TTS_MAX_CHARS)) parts.push(await speech(chunk));
   const path = `${id}/narracao-${randomUUID().slice(0, 8)}.mp3`;
-  const { error } = await supabase.storage.from("chapter-media").upload(path, Buffer.concat(parts), { contentType: "audio/mpeg" });
+  const { error } = await supabase.storage.from("chapter-media").upload(path, concatMp3(parts), { contentType: "audio/mpeg" });
   if (error) throw new Error("Falha ao salvar a narração.");
 
   const { data: old } = await supabase.from("chapters").select("narration_path").eq("id", id).single();
@@ -351,7 +359,8 @@ async function runAmbient(supabase: Supabase, job: Job, storyId: string, step: S
   const number = step.chapter_number!;
   if (!step.external_id) {
     const draft = await stepResult<ChapterDraft>(supabase, job.id, "chapter_text", number);
-    const prompt = `${draft?.ambient_prompt || "soft intimate room ambience at night"}. Seamless loopable ambience, no voices, no lyrics.`;
+    // Sufixo primeiro: o prompt é cortado em 450 caracteres e a instrução não pode se perder.
+    const prompt = `Seamless loopable ambience, no voices, no lyrics. ${draft?.ambient_prompt || "soft intimate room ambience at night"}`;
     const queueId = await queueAudio(prompt, veniceModels.sfxSeconds());
     await supabase.from("generation_steps").update({ status: "waiting", external_id: queueId }).eq("id", step.id);
     return "waiting";

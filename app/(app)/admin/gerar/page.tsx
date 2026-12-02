@@ -35,6 +35,8 @@ export default async function GeneratePage() {
           ambientSeconds={veniceModels.sfxSeconds()}
           textModels={textModelOptions(veniceModels.text())}
           defaultTextModel={veniceModels.text()}
+          imageModel={veniceModels.image()}
+          ttsModel={veniceModels.tts()}
         />
         <p className="text-xs text-muted">
           Outros modelos: imagem <code>{veniceModels.image()}</code> · voz <code>{veniceModels.tts()}</code> (

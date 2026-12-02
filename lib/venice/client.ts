@@ -9,9 +9,10 @@ const BASE = process.env.VENICE_BASE_URL || "https://api.venice.ai/api/v1";
 
 export const veniceModels = {
   text: () => process.env.VENICE_TEXT_MODEL || DEFAULT_TEXT_MODEL,
-  image: () => process.env.VENICE_IMAGE_MODEL || "qwen-image",
-  tts: () => process.env.VENICE_TTS_MODEL || "tts-elevenlabs-turbo-v2-5",
-  ttsVoice: () => process.env.VENICE_TTS_VOICE || "Aria",
+  image: () => process.env.VENICE_IMAGE_MODEL || "flux-2-pro",
+  // Kokoro: barato (US$ 3,50 por 1M caracteres) e com vozes pt-BR (pf_dora, pm_alex, pm_santa).
+  tts: () => process.env.VENICE_TTS_MODEL || "tts-kokoro",
+  ttsVoice: () => process.env.VENICE_TTS_VOICE || "pf_dora",
   ttsLanguage: () => process.env.VENICE_TTS_LANGUAGE || "pt",
   sfx: () => process.env.VENICE_SFX_MODEL || "elevenlabs-sound-effects-v2",
   sfxSeconds: () => Number(process.env.VENICE_SFX_SECONDS || 20),
@@ -67,7 +68,7 @@ export type VeniceImage = { base64: string; mime: string };
 
 // Alguns modelos trabalham por proporção (e recusam width/height); outros por pixels.
 function usesAspectRatio(model: string) {
-  return /qwen|nano-banana|gpt-image|grok/i.test(model);
+  return /qwen|nano-banana|gpt-image|grok|flux/i.test(model);
 }
 
 const SIZES = { "3:4": { width: 896, height: 1196 }, "16:9": { width: 1344, height: 768 } } as const;
@@ -89,9 +90,22 @@ export async function generateImages(
   if (usesAspectRatio(model)) body.aspect_ratio = aspect;
   else Object.assign(body, SIZES[aspect]);
 
-  const res = await venice("/image/generate", body);
-  const json = (await res.json()) as { images?: string[] };
-  return (json.images ?? []).map((b64) => ({ base64: b64.replace(/^data:image\/\w+;base64,/, ""), mime: "image/webp" }));
+  // A moderação avalia a imagem gerada: uma recusa (422) ou resposta sem imagens
+  // costuma passar na tentativa seguinte. Tenta até 3 vezes antes de desistir.
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const res = await venice("/image/generate", body);
+      const json = (await res.json()) as { images?: string[] };
+      const images = (json.images ?? []).map((b64) => ({ base64: b64.replace(/^data:image\/\w+;base64,/, ""), mime: "image/webp" }));
+      if (images.length) return images;
+      lastError = new VeniceError("A Venice não devolveu imagens (provável bloqueio de conteúdo).", 422);
+    } catch (e) {
+      if (!(e instanceof VeniceError && e.status === 422)) throw e;
+      lastError = e;
+    }
+  }
+  throw lastError;
 }
 
 /** Capas 3:4 (mantido para o painel de capa do admin). */
@@ -110,14 +124,27 @@ export async function chat(
     maxTokens = 4000,
     temperature = 0.9,
     model,
-  }: { jsonSchema?: { name: string; schema: object }; maxTokens?: number; temperature?: number; model?: string } = {},
+    disableThinking = false,
+  }: {
+    jsonSchema?: { name: string; schema: object };
+    maxTokens?: number;
+    temperature?: number;
+    model?: string;
+    /** Modelos de raciocínio gastam tokens "pensando" antes de escrever; dá para desligar. */
+    disableThinking?: boolean;
+  } = {},
 ): Promise<{ content: string; costUsd: number }> {
   const body: Record<string, unknown> = {
     model: model || veniceModels.text(),
     messages,
     temperature,
     max_completion_tokens: maxTokens,
-    venice_parameters: { include_venice_system_prompt: false, enable_web_search: "off", strip_thinking_response: true },
+    venice_parameters: {
+      include_venice_system_prompt: false,
+      enable_web_search: "off",
+      strip_thinking_response: true,
+      disable_thinking: disableThinking,
+    },
   };
   if (jsonSchema) {
     body.response_format = { type: "json_schema", json_schema: { name: jsonSchema.name, strict: true, schema: jsonSchema.schema } };
@@ -138,7 +165,14 @@ export async function chat(
     choices?: { message?: { content?: string }; finish_reason?: string }[];
     cost?: { usd?: number };
   };
-  const content = json.choices?.[0]?.message?.content ?? "";
+  const choice = json.choices?.[0];
+  const content = choice?.message?.content ?? "";
+  if (choice?.finish_reason === "length") {
+    throw new VeniceError("A resposta da IA foi cortada pelo limite de tamanho. Tente de novo (ou reduza as palavras por capítulo).", 200);
+  }
+  if (choice?.finish_reason === "content_filter") {
+    throw new VeniceError("O modelo de texto recusou o conteúdo. Use um modelo sem censura ou ajuste o contexto.", 422);
+  }
   if (!content.trim()) throw new VeniceError("A Venice devolveu uma resposta vazia.", 200);
   return { content, costUsd: Number(json.cost?.usd ?? 0) };
 }
@@ -166,8 +200,17 @@ export async function speech(input: string): Promise<Buffer> {
 
 // --- Áudio em fila (efeitos sonoros / ambiente) ------------------------------------
 
+// Limites do elevenlabs-sound-effects-v2 (GET /models): até 22 s, prompt até 450 caracteres, aceita loop.
+const SFX_MAX_SECONDS = 22;
+const SFX_PROMPT_LIMIT = 450;
+
 export async function queueAudio(prompt: string, durationSeconds: number): Promise<string> {
-  const res = await venice("/audio/queue", { model: veniceModels.sfx(), prompt, duration_seconds: durationSeconds });
+  const res = await venice("/audio/queue", {
+    model: veniceModels.sfx(),
+    prompt: prompt.slice(0, SFX_PROMPT_LIMIT),
+    duration_seconds: Math.max(1, Math.min(SFX_MAX_SECONDS, Math.round(durationSeconds))),
+    loop: process.env.VENICE_SFX_LOOP !== "false",
+  });
   const json = (await res.json()) as { queue_id?: string };
   if (!json.queue_id) throw new VeniceError("A Venice não devolveu o id da fila de áudio.", 200);
   return json.queue_id;

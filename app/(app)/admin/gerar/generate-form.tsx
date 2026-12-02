@@ -16,15 +16,19 @@ export function GenerateForm({
   ambientSeconds,
   textModels,
   defaultTextModel,
+  imageModel,
+  ttsModel,
 }: {
   enabled: boolean;
   ambientSeconds: number;
   textModels: ModelOption[];
   defaultTextModel: string;
+  imageModel: string;
+  ttsModel: string;
 }) {
   const [state, action, pending] = useActionState(startGeneration, null);
   const [opts, setOpts] = useState({ chapters: 6, words: 1000, images: true, narration: true, ambient: true });
-  const cost = estimateCostUsd({ ...opts, ambientSeconds });
+  const cost = estimateCostUsd({ ...opts, ambientSeconds }, { image: imageModel, tts: ttsModel });
 
   return (
     <form action={action} className="space-y-5">
