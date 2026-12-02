@@ -1,0 +1,80 @@
+@import "tailwindcss";
+
+/* Entrelinhas — paleta do mockup: ameixa profundo, vinho, rosa queimado, âmbar e creme. */
+@theme {
+  --color-night: #1a0f16;
+  --color-plum: #24141e;
+  --color-wine: #33192a;
+  --color-wine-soft: #4a2539;
+  --color-line: #5a3348;
+  --color-rose: #f2a0b8;
+  --color-rose-strong: #ec7fa0;
+  --color-amber: #e8b46a;
+  --color-lilac: #c3a4d6;
+  --color-cream: #f6e7dd;
+  --color-muted: #c9b1b9;
+
+  --font-sans: var(--font-inter);
+  --font-serif: var(--font-fraunces);
+}
+
+html {
+  color-scheme: dark;
+}
+
+body {
+  background: var(--color-night);
+  color: var(--color-cream);
+  font-family: var(--font-sans), system-ui, sans-serif;
+}
+
+::selection {
+  background: var(--color-rose);
+  color: var(--color-night);
+}
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+/* Corpo de leitura dos capítulos */
+.prose-reader p {
+  text-indent: 1.5em;
+  margin-bottom: 1em;
+  line-height: 1.75;
+}
+.prose-reader h2 {
+  font-family: var(--font-serif), serif;
+  font-size: 1.5rem;
+  margin: 2rem 0 1rem;
+}
+.prose-reader em {
+  font-style: italic;
+}
+.prose-reader strong {
+  font-weight: 600;
+}
+.prose-reader hr {
+  border: 0;
+  text-align: center;
+  margin: 2rem 0;
+  height: 1.5rem;
+  overflow: visible;
+}
+.prose-reader hr::after {
+  content: "✦ ✦ ✦";
+  color: var(--color-rose);
+  letter-spacing: 0.5em;
+}

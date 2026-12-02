@@ -1,0 +1,24 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { SignInForm } from "./sign-in-form";
+
+export const metadata: Metadata = { title: "Entrar" };
+
+export default async function SignInPage({ searchParams }: PageProps<"/entrar">) {
+  const { next } = await searchParams;
+  return (
+    <div className="mx-auto w-full max-w-sm flex-1 space-y-6 py-12">
+      <div className="space-y-2">
+        <h1 className="font-serif text-4xl text-cream">Bem-vinda(o) de volta</h1>
+        <p className="text-muted">Entre para continuar de onde parou.</p>
+      </div>
+      <SignInForm next={typeof next === "string" ? next : ""} />
+      <p className="text-sm text-muted">
+        Ainda não tem conta?{" "}
+        <Link href="/cadastro" className="font-medium text-rose hover:underline">
+          Criar conta grátis
+        </Link>
+      </p>
+    </div>
+  );
+}

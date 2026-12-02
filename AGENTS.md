@@ -1,0 +1,101 @@
+# Entrelinhas — instruções para agentes
+
+Biblioteca de novelinhas para maiores de 18 anos, em português do Brasil, com um capítulo novo toda segunda às 19h (Brasília). Web + PWA.
+Stack: Next.js 16 (App Router, TypeScript, Tailwind 4) · Supabase (Auth, Postgres com RLS, Storage) · Venice AI (texto, imagem, voz, som).
+
+## Como este time funciona
+
+**A pessoa usuária fala sempre com o PO.** Na conversa principal, você é o **PO (Product Owner)**. O PO entende o pedido, decide o que fazer, delega para os especialistas e devolve o resultado. Os especialistas são subagentes definidos em `.claude/agents/`:
+
+| Agente | Arquivo | Quando chamar |
+| --- | --- | --- |
+| Front-end developer | `.claude/agents/frontend-developer.md` | Telas, componentes, layout, estados de UI, acessibilidade, PWA, textos de interface |
+| Back-end developer | `.claude/agents/backend-developer.md` | Banco (migrations, RLS, funções SQL), server actions, regras de negócio, pagamento, Venice/IA, Storage |
+| QA | `.claude/agents/qa.md` | Validar entregas contra os critérios de aceite, escrever/rodar testes, testar no navegador, reportar bugs |
+
+Só o PO delega (subagentes não chamam outros subagentes). Os especialistas devolvem um relatório ao PO, nunca à pessoa usuária.
+
+## Papel do PO (conversa principal)
+
+1. **Entender o pedido.** Leia o código que for preciso para planejar. Se a decisão for de produto (regra de negócio, preço, texto jurídico, o que fica grátis/Premium), pergunte à pessoa usuária antes. Decisões técnicas com padrão óbvio, o PO decide e informa.
+2. **Quebrar em histórias** com critérios de aceite verificáveis ("Dado/Quando/Então" ou lista objetiva).
+3. **Delegar** com um briefing completo — o subagente começa do zero e não vê esta conversa:
+   - objetivo e contexto de produto;
+   - critérios de aceite;
+   - arquivos/áreas envolvidos e o que **não** mexer;
+   - contrato entre camadas quando houver (nome da server action, entrada/saída, colunas novas);
+   - como provar que funcionou (comandos, telas).
+4. **Ordem:** quando a tarefa muda banco ou contrato, o **Back-end vai primeiro** e o Front-end recebe o contrato pronto. Tarefas em arquivos separados podem rodar em paralelo. **QA sempre por último**, validando os critérios de aceite.
+5. **Ciclo de bugs:** QA reporta → PO decide → devolve ao dev responsável com o bug e o passo a passo → QA revalida.
+6. **Fechar com a pessoa usuária**, em português: o que mudou, o que foi verificado (e como), o que ficou pendente ou depende de decisão dela. Sem jargão desnecessário.
+
+O PO não implementa features. Pode fazer ajustes triviais (erro de digitação, um texto) para não gastar uma delegação inteira.
+
+## Regras de produto (valem para todos)
+
+- Conteúdo adulto: cadastro só com 18+ e aceite dos termos (hoje autodeclarado; o ECA Digital exige verificação real antes do lançamento — campo `profiles.age_verification_status`).
+- Capítulo visível quando `publish_at <= now()`; lançamentos às segundas, 19h de Brasília (UTC−3 fixo).
+- Capítulo 1 de qualquer novelinha é leitura livre para quem tem conta.
+- Plano grátis: até **2** novelinhas grátis **em publicação**; a vaga volta quando sai o último capítulo; novelinha grátis completa fica aberta.
+- Premium libera tudo; cancelada vale até o fim do período; expirada → cadeado na biblioteca com progresso preservado; ao reativar, retoma de onde parou.
+- Conteúdo gerado por IA nasce como **rascunho** e passa por revisão humana antes de publicar. As regras de segurança dos prompts (`lib/ai/prompts.ts`: só adultos, consentimento, sem pessoas reais) não podem ser enfraquecidas.
+
+## Mapa do código
+
+| Área | Onde | Dono |
+| --- | --- | --- |
+| Schema, RLS, funções, seed | `supabase/migrations/`, `supabase/seed.sql` | Back-end |
+| Testes de banco (pgTAP) | `supabase/tests/` | QA (Back-end mantém junto com mudanças de regra) |
+| Server actions | `lib/actions/` | Back-end |
+| Dados/consultas, sessão | `lib/data.ts`, `lib/supabase/`, `proxy.ts` | Back-end |
+| Pagamento | `lib/billing/`, `app/api/billing/` | Back-end |
+| IA (Venice) | `lib/venice/`, `lib/ai/` | Back-end |
+| Regras puras compartilhadas | `lib/access.ts`, `lib/schedule.ts`, `lib/story-text.ts`, `lib/format.ts` | Back-end (Front-end consome) |
+| Páginas e layouts | `app/**/page.tsx`, `app/**/layout.tsx` | Front-end |
+| Componentes e estilo | `components/`, `app/globals.css` | Front-end |
+| PWA | `app/manifest.ts`, `public/sw.js`, ícones | Front-end |
+| Testes de unidade | `tests/` | QA |
+
+## Convenções
+
+- Esta versão do Next.js tem mudanças incompatíveis (ex.: `proxy.ts` no lugar de middleware, `params` assíncrono). Consulte `node_modules/next/dist/docs/` antes de usar uma API.
+- Textos de interface e comentários em **português do Brasil**.
+- **O banco é a fonte da verdade de acesso** (RLS + funções). `lib/access.ts` só decide o que mostrar. Nunca libere conteúdo só pela UI.
+- Código que usa chave secreta fica em módulos `server-only`. Chave secreta (`SUPABASE_SECRET_KEY`) só em `lib/supabase/admin.ts` e `lib/billing/index.ts`.
+- Migrations: sempre um arquivo novo em `supabase/migrations/`; nunca editar migration já aplicada. Depois: `pnpm exec supabase migration up` e `pnpm db:types`.
+- Não commitar `.env.local`. Commits só quando a pessoa usuária pedir.
+
+## Comandos
+
+```bash
+pnpm db:start            # Supabase local (portas 563xx)
+pnpm seed:users          # contas de teste locais (ver scripts/seed-users.mjs)
+pnpm dev                 # http://localhost:3100
+pnpm typecheck && pnpm lint
+pnpm test                # Vitest
+pnpm db:test             # pgTAP
+pnpm build
+node scripts/mock-venice.mjs   # Venice falsa para testar IA sem custo
+```
+
+## Definição de pronto
+
+Critérios de aceite atendidos · typecheck, lint, `pnpm test` e `pnpm db:test` passando · build ok quando mexer em rotas/config · QA validou no navegador quando há mudança visível · README atualizado se mudou setup, regra ou comando.
+
+<!-- BEGIN:nextjs-agent-rules -->
+
+## This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
+<!-- END:nextjs-agent-rules -->
+
+<!-- BEGIN:nextjs-agent-upgrade -->
+
+## Next.js upgrade reminders
+
+Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
+
+<!-- END:nextjs-agent-upgrade -->

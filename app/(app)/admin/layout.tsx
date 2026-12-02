@@ -1,0 +1,23 @@
+import Link from "next/link";
+import { requireAdmin } from "@/lib/data";
+
+export default async function AdminLayout({ children }: LayoutProps<"/admin">) {
+  await requireAdmin();
+  return (
+    <div className="space-y-6 pt-6">
+      <div className="flex flex-wrap items-center gap-4 border-b border-line/60 pb-4">
+        <span className="rounded-md bg-amber px-2 py-0.5 text-xs font-bold text-night">ADMIN</span>
+        <Link href="/admin" className="text-sm text-cream hover:text-rose">
+          Novelinhas
+        </Link>
+        <Link href="/admin/gerar" className="text-sm text-cream hover:text-rose">
+          Gerar com IA
+        </Link>
+        <Link href="/admin/tags" className="text-sm text-cream hover:text-rose">
+          Tags
+        </Link>
+      </div>
+      {children}
+    </div>
+  );
+}

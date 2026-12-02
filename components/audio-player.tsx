@@ -1,0 +1,81 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { cx, Icon } from "@/components/ui";
+
+function fmt(seconds: number) {
+  if (!Number.isFinite(seconds)) return "0:00";
+  const m = Math.floor(seconds / 60);
+  const s = Math.floor(seconds % 60);
+  return `${m}:${s.toString().padStart(2, "0")}`;
+}
+
+export function AudioPlayer({ src, label, compact }: { src: string; label: string; compact?: boolean }) {
+  const ref = useRef<HTMLAudioElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [time, setTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+
+  useEffect(() => {
+    const audio = ref.current;
+    if (!audio) return;
+    const onTime = () => setTime(audio.currentTime);
+    const onMeta = () => setDuration(audio.duration);
+    const onEnd = () => setPlaying(false);
+    audio.addEventListener("timeupdate", onTime);
+    audio.addEventListener("loadedmetadata", onMeta);
+    audio.addEventListener("ended", onEnd);
+    return () => {
+      audio.removeEventListener("timeupdate", onTime);
+      audio.removeEventListener("loadedmetadata", onMeta);
+      audio.removeEventListener("ended", onEnd);
+    };
+  }, []);
+
+  const toggle = () => {
+    const audio = ref.current;
+    if (!audio) return;
+    if (audio.paused) {
+      // Pausa outros áudios da página.
+      document.querySelectorAll("audio:not([data-ambient])").forEach((a) => a !== audio && (a as HTMLAudioElement).pause());
+      audio.play().then(() => setPlaying(true)).catch(() => setPlaying(false));
+    } else {
+      audio.pause();
+      setPlaying(false);
+    }
+  };
+
+  return (
+    <div className={cx("flex items-center gap-3 rounded-xl border border-line/60 bg-plum", compact ? "px-3 py-2" : "px-4 py-3")}>
+      <audio ref={ref} src={src} preload="metadata" onPause={() => setPlaying(false)} />
+      <button
+        type="button"
+        onClick={toggle}
+        aria-label={playing ? `Pausar: ${label}` : `Tocar: ${label}`}
+        className="flex size-10 shrink-0 items-center justify-center rounded-full bg-rose text-night hover:bg-rose-strong"
+      >
+        <Icon name={playing ? "pause" : "play"} className="size-4" />
+      </button>
+      <div className="min-w-0 flex-1">
+        <p className="flex items-center gap-1.5 truncate text-sm text-cream">
+          <Icon name="headphones" className="size-4 text-rose" /> {label}
+        </p>
+        <input
+          type="range"
+          min={0}
+          max={duration || 0}
+          step={0.1}
+          value={time}
+          onChange={(e) => {
+            if (ref.current) ref.current.currentTime = Number(e.target.value);
+          }}
+          aria-label="Posição do áudio"
+          className="mt-1 w-full accent-rose"
+        />
+      </div>
+      <span className="shrink-0 text-xs tabular-nums text-muted">
+        {fmt(time)} / {fmt(duration)}
+      </span>
+    </div>
+  );
+}
