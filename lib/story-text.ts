@@ -1,4 +1,4 @@
-// Markdown mínimo e seguro para o corpo dos capítulos (sem HTML cru):
+// Markdown mínimo e seguro para o texto das histórias (sem HTML cru):
 // parágrafos, "## título", *itálico*, **negrito**, "---" como separador de cena
 // e {{asset:<uuid>}} para imagem/áudio de cena.
 
@@ -41,9 +41,88 @@ export function parseStoryText(body: string): Block[] {
     });
 }
 
+/** Espelho de public.count_words (o banco grava stories.word_count com a versão SQL). */
 export function countWords(body: string): number {
   const cleaned = body.replace(/\{\{asset:[^}]+\}\}/g, " ").replace(/[#*_-]/g, " ").trim();
   return cleaned ? cleaned.split(/\s+/).length : 0;
+}
+
+// --- Duração ------------------------------------------------------------------------------
+
+/** Ritmo médio de narração em pt-BR usado para converter duração alvo em palavras (e vice-versa). */
+export const WORDS_PER_MINUTE = 150;
+
+/** Durações oferecidas no gerador (minutos de narração). */
+export const DURATION_OPTIONS = [5, 10, 15, 20, 30] as const;
+
+export function wordsForMinutes(minutes: number): number {
+  return Math.round(Math.max(0, minutes) * WORDS_PER_MINUTE);
+}
+
+/** Minutos de narração estimados para um texto (mínimo 1 quando há texto). */
+export function minutesForWords(words: number): number {
+  return words > 0 ? Math.max(1, Math.round(words / WORDS_PER_MINUTE)) : 0;
+}
+
+// --- Amostra (plano grátis) ---------------------------------------------------------------
+// Espelho de public.story_sample_cut / story_text_weight (migration 20261207000000). Quem decide
+// é o banco (coluna gerada story_contents.sample); isto serve para o admin pré-visualizar o corte
+// e para os testes. Mudou aqui? Mude lá (migration nova) e nos testes de banco.
+
+/** Fração do texto que o plano grátis lê. */
+export const SAMPLE_FRACTION = 0.25;
+
+const SCENE_BREAK = /^(-{3,}|\*\*\*)$/;
+
+/** Blocos do texto (separados por linha em branco), sem vazios e sem marcadores {{asset:...}}. */
+export function textChunks(body: string): string[] {
+  return body
+    .replace(/\r\n/g, "\n")
+    .split(/\n\s*\n/)
+    .map((c) => c.trim())
+    .filter((c) => c && !ASSET_RE.test(c));
+}
+
+/** "Peso" do texto: soma dos caracteres dos blocos. */
+export function textWeight(body: string): number {
+  return textChunks(body).reduce((sum, c) => sum + c.length, 0);
+}
+
+/**
+ * Amostra do texto: do início até o fim de parágrafo mais próximo de `fraction` (mínimo 1 parágrafo),
+ * sem imagens/áudios e sem separador de cena no fim. Texto de um parágrafo só: corta no último fim de
+ * frase antes do alvo (ou no último espaço). `ratio` = parte do texto completo que a amostra cobre.
+ */
+export function sampleCut(body: string, fraction = SAMPLE_FRACTION): { sample: string; ratio: number } {
+  const chunks = textChunks(body);
+  const total = chunks.reduce((sum, c) => sum + c.length, 0);
+  if (!total) return { sample: "", ratio: 0 };
+  const target = total * fraction;
+
+  let sample: string;
+  if (chunks.length === 1) {
+    const limit = Math.floor(target);
+    const text = chunks[0];
+    sample =
+      text.slice(0, limit + 1).match(/^([\s\S]*[.!?…]["”»]?)\s/)?.[1] ||
+      text.slice(0, limit).match(/^([\s\S]*\S)\s/)?.[1] ||
+      text.slice(0, limit);
+  } else {
+    let cum = 0;
+    let prev = 0;
+    let k = chunks.length;
+    for (let i = 0; i < chunks.length; i++) {
+      cum += chunks[i].length;
+      if (cum >= target) {
+        k = i > 0 && target - prev < cum - target ? i : i + 1;
+        break;
+      }
+      prev = cum;
+    }
+    while (k > 1 && SCENE_BREAK.test(chunks[k - 1])) k--;
+    sample = chunks.slice(0, k).join("\n\n");
+  }
+  return { sample, ratio: Math.min(1, textWeight(sample) / total) };
 }
 
 /** Texto corrido para narração: sem marcações, assets nem separadores. */
@@ -99,4 +178,146 @@ export function insertAssetMarker(body: string, assetId: string, fraction = 1 / 
 
 export function assetIds(body: string): string[] {
   return parseStoryText(body).flatMap((b) => (b.type === "asset" ? [b.id] : []));
+}
+
+// --- Segmentação por falante (narração com várias vozes) -----------------------------------
+// Função pura: não altera o texto salvo da história; só decide quem "fala" cada trecho.
+
+export type NarrationCast = { name: string; gender?: "f" | "m" | null };
+
+export type NarrationSegment = {
+  id: number;
+  /** Nome da personagem que fala; null = narrador. */
+  speaker: string | null;
+  kind: "speech" | "narration";
+  /** Texto a ser lido (sem travessão inicial nem marcações). */
+  text: string;
+  /** Pausa depois do trecho: fim de parágrafo ou de cena (troca de cena `---`). */
+  breakAfter: "none" | "paragraph" | "scene";
+  /** Fala sem falante identificado pelas heurísticas (candidata à resolução por IA). */
+  ambiguous?: boolean;
+};
+
+const ELOCUTION_VERBS = [
+  "disse", "falou", "perguntou", "respondeu", "sussurrou", "murmurou", "gemeu", "gritou", "exclamou", "completou",
+  "continuou", "acrescentou", "retrucou", "insistiu", "pediu", "suspirou", "provocou", "riu", "sorriu", "confessou",
+  "admitiu", "explicou", "comentou", "ordenou", "implorou", "balbuciou", "rebateu", "emendou", "cochichou", "declarou",
+  "ofegou", "interrompeu", "brincou", "avisou", "alertou", "chamou", "indagou", "questionou", "soltou", "devolveu",
+];
+const VERB_RE = new RegExp(`\\b(${ELOCUTION_VERBS.join("|")})\\b`);
+
+const fold = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+const DASH_START = /^[—–]\s*/;
+const DASH_SPLIT = /\s[—–]\s|\s[—–]$/;
+
+type Named = { key: string; name: string; gender: "f" | "m" | null };
+
+function castIndex(cast: NarrationCast[]): Named[] {
+  const firstCount = new Map<string, number>();
+  for (const c of cast) {
+    const k = fold(c.name.trim().split(/\s+/)[0] ?? "");
+    firstCount.set(k, (firstCount.get(k) ?? 0) + 1);
+  }
+  return cast.map((c) => {
+    const first = fold(c.name.trim().split(/\s+/)[0] ?? "");
+    // Primeiro nome repetido no elenco: só o nome completo identifica.
+    return { key: (firstCount.get(first) ?? 0) > 1 ? fold(c.name.trim()) : first, name: c.name, gender: c.gender ?? null };
+  });
+}
+
+/** Quem é o sujeito da fala numa "marcação" (trecho de narração entre travessões). */
+function findSpeaker(tag: string, people: Named[], recent: string[]): string | null {
+  const text = fold(tag);
+  let best: { at: number; name: string | null; pronoun?: "f" | "m" } | null = null;
+  for (const p of people) {
+    const m = new RegExp(`(^|[^a-z])${p.key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z])`).exec(text);
+    if (m && (!best || m.index < best.at)) best = { at: m.index, name: p.name };
+  }
+  const pronoun = /(^|[^a-z])(ela|ele)(?![a-z])/.exec(text);
+  if (pronoun && (!best || pronoun.index < best.at)) best = { at: pronoun.index, name: null, pronoun: pronoun[2] === "ela" ? "f" : "m" };
+  if (!best) return null;
+  if (best.name) return best.name;
+  const matches = people.filter((p) => p.gender === best!.pronoun);
+  if (matches.length === 1) return matches[0].name;
+  // Mais de uma do mesmo gênero: a que falou há menos tempo, se for uma só entre as recentes.
+  const recentMatch = recent.map((r) => matches.find((m) => m.name === r)).find(Boolean);
+  return matches.length > 1 && recentMatch ? recentMatch.name : null;
+}
+
+function looksLikeTag(piece: string, people: Named[]): boolean {
+  const text = fold(piece).trim();
+  const head = text.split(/\s+/).slice(0, 4).join(" ");
+  if (VERB_RE.test(head)) return true;
+  if (/^[a-z]/.test(piece.trim())) return true; // continuação em minúscula depois da fala: é marcação
+  const first = text.match(/^([a-z]+)(,?)\s+([a-z]+)/);
+  if (first && !first[2]) {
+    const subject = first[1] === "ele" || first[1] === "ela" || people.some((p) => p.key.split(" ")[0] === first[1]);
+    return subject && !/[?!]/.test(text.slice(0, 40));
+  }
+  return false;
+}
+
+/**
+ * Quebra o texto em trechos de narrador e de fala, cada um com seu falante.
+ * Fala = parágrafo iniciado por travessão. Falante: pelo nome/pronome na marcação ("— Vem — disse Marina");
+ * sem marcação, alterna entre os dois últimos falantes; sem pista, fica `ambiguous` (narrador por padrão).
+ */
+export function segmentForNarration(body: string, cast: NarrationCast[]): NarrationSegment[] {
+  const people = castIndex(cast);
+  const segments: NarrationSegment[] = [];
+  const history: string[] = []; // falantes distintos, o mais recente primeiro
+  let lastWasDialogue = false;
+
+  const push = (s: Omit<NarrationSegment, "id" | "breakAfter">) => segments.push({ ...s, id: segments.length, breakAfter: "none" });
+  const touch = (name: string) => {
+    const at = history.indexOf(name);
+    if (at !== -1) history.splice(at, 1);
+    history.unshift(name);
+  };
+
+  for (const block of parseStoryText(body)) {
+    if (block.type === "hr") {
+      if (segments.length) segments[segments.length - 1].breakAfter = "scene";
+      lastWasDialogue = false;
+      continue;
+    }
+    if (block.type === "asset") continue;
+    const paragraph = (block.type === "h2" ? block.text : block.parts.map((p) => p.text).join("")).trim();
+    if (!paragraph) continue;
+    const start = segments.length;
+
+    if (block.type === "p" && DASH_START.test(paragraph)) {
+      const pieces = paragraph.replace(DASH_START, "").split(DASH_SPLIT).map((s) => s.trim()).filter(Boolean);
+      const parts: { kind: "speech" | "narration"; text: string }[] = [];
+      let previousWasSpeech = false;
+      for (const piece of pieces) {
+        const isTag: boolean = previousWasSpeech && looksLikeTag(piece, people);
+        parts.push({ kind: isTag ? "narration" : "speech", text: piece });
+        previousWasSpeech = !isTag;
+      }
+
+      let speaker: string | null = null;
+      for (const part of parts) {
+        if (part.kind === "narration") speaker = findSpeaker(part.text, people, history) ?? speaker;
+      }
+      let ambiguous = false;
+      if (!speaker) {
+        if (lastWasDialogue && history.length >= 2) speaker = history[1];
+        else if (lastWasDialogue && history.length === 1 && people.length === 2) speaker = people.find((p) => p.name !== history[0])?.name ?? null;
+        else if (people.length === 1) speaker = people[0].name;
+        ambiguous = !speaker;
+      }
+      if (speaker) touch(speaker);
+      for (const part of parts) {
+        if (part.kind === "narration") push({ speaker: null, kind: "narration", text: part.text });
+        else push({ speaker, kind: "speech", text: part.text, ...(ambiguous ? { ambiguous: true } : {}) });
+      }
+      lastWasDialogue = true;
+    } else {
+      push({ speaker: null, kind: "narration", text: paragraph });
+      lastWasDialogue = false;
+    }
+    if (segments.length > start) segments[segments.length - 1].breakAfter = "paragraph";
+  }
+  return segments;
 }

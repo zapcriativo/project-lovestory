@@ -10,26 +10,46 @@ import {
   queueAudio,
   retrieveAudio,
   speech,
+  isMultiVoiceModel,
   TTS_MAX_CHARS,
   veniceModels,
+  VeniceError,
 } from "@/lib/venice/client";
 import { buildCoverPrompt } from "@/lib/venice/cover-prompt";
-import { concatMp3 } from "@/lib/mp3";
-import { countWords, insertAssetMarker, plainTextForNarration, splitForTts } from "@/lib/story-text";
+import { concatMp3, mp3DurationSeconds } from "@/lib/mp3";
+import { storyIdsByCharacter } from "@/lib/character-stories";
+import {
+  countWords,
+  insertAssetMarker,
+  plainTextForNarration,
+  segmentForNarration,
+  splitForTts,
+  type NarrationSegment,
+} from "@/lib/story-text";
+import { buildNarrationPlan, PAUSE_SCALE, pauseStyleFor, planCharacters, type TtsRequest } from "@/lib/ai/narration";
+import { ensureStoryVoices } from "@/lib/ai/voice-cast";
+import { ttsRequestsCostUsd } from "@/lib/ai/estimate";
+import { SCENE_IMAGE_FRACTION, sceneImagePart } from "@/lib/ai/length";
+import { MAX_CAST_STORIES, nextFreeSlug, reconcileCast, slugify, type CastCharacter } from "@/lib/ai/cast";
 import {
   bibleSchema,
   biblePrompt,
-  chapterPrompt,
-  chapterSchema,
+  partPrompt,
+  partSchema,
   sceneImagePrompt,
+  speakerPrompt,
+  speakerSchema,
   type Bible,
-  type ChapterDraft,
+  type Intensity,
+  type PartDraft,
   type GenerationSettings,
 } from "@/lib/ai/prompts";
 
-// Pipeline de geração: cada passo é curto e idempotente o bastante para ser chamado
-// de novo. Quem dirige é a página do admin (um passo por chamada), o que funciona
-// em hospedagem serverless sem fila própria. Fechou a aba? Ao voltar, continua.
+// Pipeline de geração de uma história completa: bíblia (roteiro em partes) → capa → texto em partes
+// internas (juntas num texto único a cada passo) → imagem de cena → narração única com várias vozes
+// → som ambiente. Cada passo é curto e idempotente o bastante para ser chamado de novo. Quem dirige é
+// a página do admin (um passo por chamada), o que funciona em hospedagem serverless sem fila própria.
+// Fechou a aba? Ao voltar, continua. Passos longos (narração) avançam em lotes e se retomam sozinhos.
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
 type Step = Database["public"]["Tables"]["generation_steps"]["Row"];
@@ -37,17 +57,7 @@ type Job = Database["public"]["Tables"]["generation_jobs"]["Row"];
 
 export type StepOutcome = { state: "advanced" | "waiting" | "done" | "failed" | "stopped"; message?: string };
 
-function slugify(text: string) {
-  return (
-    text
-      .normalize("NFD")
-      .replace(/[̀-ͯ]/g, "")
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 60) || "novelinha"
-  );
-}
+const MEDIA_BUCKET = "story-media";
 
 export async function createGenerationJob(input: { theme: string; context: string; settings: GenerationSettings; userId: string }) {
   const supabase = await createClient();
@@ -57,10 +67,9 @@ export async function createGenerationJob(input: { theme: string; context: strin
     .from("stories")
     .insert({
       slug: `rascunho-${randomUUID().slice(0, 8)}`,
-      title: "Gerando novelinha…",
-      tier: settings.tier,
+      title: "Gerando história…",
       status: "draft",
-      total_chapters: settings.chapters,
+      target_minutes: settings.targetMinutes,
     })
     .select("id")
     .single();
@@ -76,30 +85,78 @@ export async function createGenerationJob(input: { theme: string; context: strin
       settings: {
         ...settings,
         textModel: settings.textModel || veniceModels.text(),
-        models: { text: settings.textModel || veniceModels.text(), image: veniceModels.image(), tts: veniceModels.tts(), voice: veniceModels.ttsVoice(), sfx: veniceModels.sfx() },
+        models: { text: settings.textModel || veniceModels.text(), image: veniceModels.image(), tts: veniceModels.tts(), sfx: veniceModels.sfx() },
       },
     })
     .select("id")
     .single();
   if (jobError) throw jobError;
 
-  // Ordem: bíblia → capa → para cada capítulo: texto → imagem → narração → ambiente.
-  const steps: { kind: Step["kind"]; chapter_number: number | null }[] = [
-    { kind: "bible", chapter_number: null },
-    { kind: "cover", chapter_number: null },
+  // Ordem: bíblia → capa → partes do texto → imagem de cena → narração → ambiente.
+  const steps: { kind: Step["kind"]; part_number: number | null }[] = [
+    { kind: "bible", part_number: null },
+    { kind: "cover", part_number: null },
   ];
-  for (let n = 1; n <= settings.chapters; n++) {
-    steps.push({ kind: "chapter_text", chapter_number: n });
-    if (settings.images) steps.push({ kind: "chapter_image", chapter_number: n });
-    if (settings.narration) steps.push({ kind: "narration", chapter_number: n });
-    if (settings.ambient) steps.push({ kind: "ambient", chapter_number: n });
-  }
-  const { error: stepsError } = await supabase
-    .from("generation_steps")
-    .insert(steps.map((s, i) => ({ ...s, job_id: job.id, position: i })));
+  for (let n = 1; n <= settings.parts; n++) steps.push({ kind: "part_text", part_number: n });
+  if (settings.images) steps.push({ kind: "scene_image", part_number: null });
+  if (settings.narration) steps.push({ kind: "narration", part_number: null });
+  if (settings.ambient) steps.push({ kind: "ambient", part_number: null });
+  const { error: stepsError } = await supabase.from("generation_steps").insert(steps.map((s, i) => ({ ...s, job_id: job.id, position: i })));
   if (stepsError) throw stepsError;
 
   return { jobId: job.id, storyId: story.id };
+}
+
+/**
+ * Narra de novo a história inteira com as vozes atuais (uma geração só com o passo de narração,
+ * acompanhada pela mesma página do admin). O áudio antigo é trocado quando o novo fica pronto.
+ */
+export async function createNarrationJob(input: { storyId: string; userId: string }) {
+  const supabase = await createClient();
+  const [{ data: story }, { data: last }, { data: tags }, { data: content }] = await Promise.all([
+    supabase.from("stories").select("title, target_minutes").eq("id", input.storyId).single(),
+    supabase
+      .from("generation_jobs")
+      .select("settings")
+      .eq("story_id", input.storyId)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+    supabase.from("story_tags").select("tags(slug, kind)").eq("story_id", input.storyId),
+    supabase.from("story_contents").select("body").eq("story_id", input.storyId).maybeSingle(),
+  ]);
+  if (!story) throw new Error("História não encontrada.");
+  if (!plainTextForNarration(content?.body ?? "")) throw new Error("A história ainda não tem texto para narrar.");
+
+  const previous = (last?.settings ?? {}) as Partial<GenerationSettings>;
+  const tagIntensity = (tags ?? []).map((t) => t.tags).find((t) => t?.kind === "intensity")?.slug;
+  const intensity: Intensity = previous.intensity ?? (["leve", "media", "intensa"].includes(tagIntensity ?? "") ? (tagIntensity as Intensity) : "media");
+  const settings: GenerationSettings = {
+    targetMinutes: story.target_minutes ?? 0,
+    parts: 0,
+    wordsPerPart: 0,
+    intensity,
+    images: false,
+    narration: true,
+    ambient: false,
+    textModel: previous.textModel || veniceModels.text(),
+    narrationOnly: true,
+  };
+
+  const { data: job, error } = await supabase
+    .from("generation_jobs")
+    .insert({
+      story_id: input.storyId,
+      created_by: input.userId,
+      theme: `Narração: ${story.title}`,
+      settings: { ...settings, models: { tts: veniceModels.tts(), text: settings.textModel } } as unknown as NonNullable<Json>,
+    })
+    .select("id")
+    .single();
+  if (error) throw error;
+  const { error: stepError } = await supabase.from("generation_steps").insert({ job_id: job.id, position: 0, kind: "narration" });
+  if (stepError) throw stepError;
+  return { jobId: job.id };
 }
 
 /** Executa o próximo passo pendente (ou consulta um passo em espera). */
@@ -149,26 +206,48 @@ export async function runNextStep(jobId: string): Promise<StepOutcome> {
     if (outcome === "waiting") return { state: "waiting" };
     await supabase
       .from("generation_steps")
-      .update({ status: "done", finished_at: new Date().toISOString(), result: outcome.result as Json })
+      .update(
+        outcome.partial
+          ? // Passo em lotes: guarda o progresso e volta para a fila (a próxima chamada continua).
+            { status: "pending", result: outcome.result as Json }
+          : { status: "done", finished_at: new Date().toISOString(), result: outcome.result as Json },
+      )
       .eq("id", step.id);
-    if (outcome.costUsd) {
-      await supabase.from("generation_jobs").update({ cost_usd: Number(job.cost_usd) + outcome.costUsd }).eq("id", job.id);
-    }
+    await addJobCost(supabase, job.id, outcome.costUsd);
     return { state: "advanced" };
   } catch (e) {
     const message = e instanceof Error ? e.message : "Erro inesperado.";
+    // O que já foi gasto antes da falha (ex.: parte de um lote de TTS) também entra no custo.
+    if (e instanceof SpentError) await addJobCost(supabase, job.id, e.costUsd);
     await supabase.from("generation_steps").update({ status: "failed", error: message, finished_at: new Date().toISOString() }).eq("id", step.id);
     await supabase.from("generation_jobs").update({ status: "failed", error: message }).eq("id", job.id);
     return { state: "failed", message };
   }
 }
 
-type Executed = { result: unknown; costUsd?: number } | "waiting";
+type Executed = { result: unknown; costUsd?: number; partial?: boolean } | "waiting";
+
+/** Falha depois de já ter gasto créditos na Venice: o custo vai para o job mesmo assim. */
+class SpentError extends Error {
+  constructor(
+    message: string,
+    readonly costUsd: number,
+  ) {
+    super(message);
+  }
+}
+
+/** Soma atômica em generation_jobs.cost_usd (RPC add_generation_cost; RLS: só admin). */
+async function addJobCost(supabase: Supabase, jobId: string, usd: number | undefined) {
+  if (!usd || !(usd > 0)) return;
+  const { error } = await supabase.rpc("add_generation_cost", { p_job: jobId, p_usd: usd });
+  if (error) console.error("Não foi possível registrar o custo da geração", error.message);
+}
 
 async function executeStep(supabase: Supabase, job: Job, step: Step): Promise<Executed> {
   const settings = job.settings as unknown as GenerationSettings;
   const storyId = job.story_id;
-  if (!storyId) throw new Error("A novelinha deste rascunho foi excluída.");
+  if (!storyId) throw new Error("A história deste rascunho foi excluída.");
   const bible = job.bible as unknown as Bible | null;
 
   switch (step.kind) {
@@ -176,14 +255,16 @@ async function executeStep(supabase: Supabase, job: Job, step: Step): Promise<Ex
       return runBible(supabase, job, settings, storyId);
     case "cover":
       return runCover(supabase, requireBible(bible), storyId);
-    case "chapter_text":
-      return runChapterText(supabase, job, requireBible(bible), settings, storyId, step.chapter_number!);
-    case "chapter_image":
-      return runChapterImage(supabase, job, requireBible(bible), storyId, step.chapter_number!);
+    case "part_text":
+      return runPartText(supabase, job, requireBible(bible), settings, storyId, step.part_number!);
+    case "scene_image":
+      return runSceneImage(supabase, job, requireBible(bible), settings, storyId);
     case "narration":
-      return runNarration(supabase, storyId, step.chapter_number!);
+      return runNarrationStep(supabase, settings, storyId, step);
     case "ambient":
       return runAmbient(supabase, job, storyId, step);
+    default:
+      throw new Error("Passo do modelo antigo (capítulos). Crie uma nova geração.");
   }
 }
 
@@ -192,45 +273,96 @@ function requireBible(bible: Bible | null): Bible {
   return bible;
 }
 
-async function chapterId(supabase: Supabase, storyId: string, number: number) {
-  const { data } = await supabase.from("chapters").select("id").eq("story_id", storyId).eq("number", number).single();
-  if (!data) throw new Error(`Capítulo ${number} não encontrado.`);
-  return data.id;
-}
-
-async function stepResult<T>(supabase: Supabase, jobId: string, kind: Step["kind"], number: number): Promise<T | null> {
+/** Resultados das partes já escritas nesta geração, por número. */
+async function partResults(supabase: Supabase, jobId: string): Promise<Map<number, PartDraft>> {
   const { data } = await supabase
     .from("generation_steps")
-    .select("result")
+    .select("part_number, result")
     .eq("job_id", jobId)
-    .eq("kind", kind)
-    .eq("chapter_number", number)
-    .eq("status", "done")
-    .maybeSingle();
-  return (data?.result as T | null) ?? null;
+    .eq("kind", "part_text")
+    .eq("status", "done");
+  return new Map((data ?? []).filter((s) => s.part_number && s.result).map((s) => [s.part_number!, s.result as unknown as PartDraft]));
 }
 
 // --- Passos -------------------------------------------------------------------------
 
+/**
+ * Carrega o elenco escolhido no formulário. Um casal escolhido vira as duas pessoas
+ * (cada uma com o `visual` do banco) e o próprio casal também é vinculado à história.
+ */
+async function loadExistingCast(supabase: Supabase, castIds: string[]): Promise<{ cast: CastCharacter[]; coupleIds: string[] }> {
+  if (!castIds.length) return { cast: [], coupleIds: [] };
+  const { data: chosen, error } = await supabase
+    .from("characters")
+    .select("id, slug, name, kind, age, origin_country, personality, visual")
+    .in("id", castIds);
+  if (error) throw error;
+  if ((chosen ?? []).length !== new Set(castIds).size) throw new Error("Alguma personagem do elenco não existe mais.");
+
+  const couples = (chosen ?? []).filter((c) => c.kind === "couple");
+  const coupleName = new Map<string, string>();
+  const people = new Map((chosen ?? []).filter((c) => c.kind === "individual").map((c) => [c.id, c]));
+  if (couples.length) {
+    const { data: members } = await supabase.from("character_members").select("couple_id, member_id").in("couple_id", couples.map((c) => c.id));
+    const memberIds = [...new Set((members ?? []).map((m) => m.member_id))];
+    const { data: memberRows } = memberIds.length
+      ? await supabase.from("characters").select("id, slug, name, kind, age, origin_country, personality, visual").in("id", memberIds)
+      : { data: [] };
+    for (const m of memberRows ?? []) people.set(m.id, m);
+    for (const link of members ?? []) coupleName.set(link.member_id, couples.find((c) => c.id === link.couple_id)?.name ?? "");
+  }
+
+  const ids = [...people.keys()];
+  const storyMap = await storyIdsByCharacter(supabase, ids);
+  const allStoryIds = [...new Set([...storyMap.values()].flatMap((set) => [...set]))];
+  const { data: stories } = allStoryIds.length
+    ? await supabase
+        .from("stories")
+        .select("id, title, synopsis, publish_at")
+        .in("id", allStoryIds)
+        .eq("status", "published")
+        .order("publish_at", { ascending: false })
+    : { data: [] };
+
+  const cast: CastCharacter[] = [...people.values()].map((p) => ({
+    id: p.id,
+    slug: p.slug,
+    name: p.name,
+    age: p.age ?? 18,
+    origin: p.origin_country,
+    personality: p.personality,
+    visual: p.visual,
+    coupleName: coupleName.get(p.id) || null,
+    stories: (stories ?? [])
+      .filter((s) => storyMap.get(p.id)?.has(s.id))
+      .slice(0, MAX_CAST_STORIES)
+      .map((s) => ({ title: s.title, synopsis: s.synopsis })),
+  }));
+  return { cast, coupleIds: couples.map((c) => c.id) };
+}
+
 async function runBible(supabase: Supabase, job: Job, settings: GenerationSettings, storyId: string): Promise<Executed> {
   const { data: tags } = await supabase.from("tags").select("id, slug, kind");
   const slugs = (tags ?? []).map((t) => t.slug);
+  const { cast, coupleIds } = await loadExistingCast(supabase, settings.castIds ?? []);
 
-  const { content, costUsd } = await chat(biblePrompt(job.theme, job.context_prompt, settings, slugs), {
+  const { content, costUsd } = await chat(biblePrompt(job.theme, job.context_prompt, settings, slugs, cast), {
     jsonSchema: bibleSchema,
     maxTokens: 12_000,
     model: settings.textModel,
   });
   const bible = parseJsonLoose<Bible>(content);
-  if (!bible.title || !Array.isArray(bible.chapters) || bible.chapters.length < settings.chapters) {
+  if (!bible.title || !Array.isArray(bible.parts) || bible.parts.length < settings.parts) {
     throw new Error("A IA devolveu uma bíblia incompleta. Tente de novo.");
   }
-  if (bible.characters?.some((c) => Number(c.age) < 18)) {
-    throw new Error("A IA criou personagem menor de idade; gere novamente.");
-  }
+  // Partes numeradas em ordem (a IA às vezes repete ou pula números).
+  bible.parts = bible.parts.slice(0, settings.parts).map((p, i) => ({ number: i + 1, outline: String(p.outline ?? "") }));
+  // Rejeita menores e cruza com o elenco existente (o `visual` do banco vale mais que o da IA).
+  const { assignments, characters } = reconcileCast(bible.characters ?? [], cast);
+  bible.characters = characters;
 
   // Slug único a partir do título.
-  const base = slugify(bible.title);
+  const base = slugify(bible.title, "historia");
   let slug = base;
   for (let i = 2; ; i++) {
     const { data: taken } = await supabase.from("stories").select("id").eq("slug", slug).neq("id", storyId).maybeSingle();
@@ -247,6 +379,7 @@ async function runBible(supabase: Supabase, job: Job, settings: GenerationSettin
       synopsis: bible.synopsis?.slice(0, 2000) ?? "",
       cover_brief: bible.cover_brief?.slice(0, 1500) || null,
       cover_alt: bible.cover_alt?.slice(0, 200) || null,
+      target_minutes: settings.targetMinutes,
     })
     .eq("id", storyId);
 
@@ -257,17 +390,53 @@ async function runBible(supabase: Supabase, job: Job, settings: GenerationSettin
   await supabase.from("story_tags").delete().eq("story_id", storyId);
   if (tagIds.length) await supabase.from("story_tags").insert(tagIds.map((tag_id) => ({ story_id: storyId, tag_id })));
 
-  const chapters = bible.chapters.slice(0, settings.chapters).map((c, i) => ({
+  // Elenco: vincula as existentes e cria as novas como RASCUNHO (revisão humana antes de publicar).
+  const links: { story_id: string; character_id: string; role: "protagonist" | "supporting" }[] = coupleIds.map((id) => ({
     story_id: storyId,
-    number: i + 1,
-    title: (c.title || `Capítulo ${i + 1}`).slice(0, 160),
+    character_id: id,
+    role: "protagonist",
   }));
-  const { data: saved, error } = await supabase.from("chapters").upsert(chapters, { onConflict: "story_id,number" }).select("id");
-  if (error) throw error;
-  await supabase.from("chapter_contents").upsert((saved ?? []).map((c) => ({ chapter_id: c.id })), { onConflict: "chapter_id", ignoreDuplicates: true });
+  const fresh = assignments.filter((a) => a.type === "new");
+  const takenSlugs = new Set<string>();
+  if (fresh.length) {
+    const { data: existingSlugs } = await supabase.from("characters").select("slug");
+    for (const row of existingSlugs ?? []) takenSlugs.add(row.slug);
+  }
+  for (const a of assignments) {
+    if (a.type === "existing") {
+      links.push({ story_id: storyId, character_id: a.character.id, role: a.role });
+      continue;
+    }
+    const characterSlug = nextFreeSlug(slugify(a.character.name, "personagem"), takenSlugs);
+    takenSlugs.add(characterSlug);
+    const { data: created, error: createError } = await supabase
+      .from("characters")
+      .insert({
+        slug: characterSlug,
+        name: a.character.name.trim().slice(0, 80),
+        kind: "individual",
+        age: Math.round(Number(a.character.age)),
+        personality: (a.character.description ?? "").slice(0, 2000),
+        visual: (a.character.visual ?? "").slice(0, 1000),
+        status: "draft",
+      })
+      .select("id")
+      .single();
+    if (createError) throw createError;
+    links.push({ story_id: storyId, character_id: created.id, role: a.role });
+  }
+  await supabase.from("story_characters").delete().eq("story_id", storyId);
+  if (links.length) {
+    const { error: linkError } = await supabase.from("story_characters").insert(links);
+    if (linkError) throw linkError;
+  }
 
+  // Vozes da narração: sugere (e grava) para quem ainda não tem, para o admin poder trocar na revisão.
+  if (settings.narration && isMultiVoiceModel(veniceModels.tts())) await ensureStoryVoices(supabase, storyId, veniceModels.tts());
+
+  await supabase.from("story_contents").upsert({ story_id: storyId }, { onConflict: "story_id", ignoreDuplicates: true });
   await supabase.from("generation_jobs").update({ bible: bible as unknown as Json }).eq("id", job.id);
-  return { result: { title: bible.title }, costUsd };
+  return { result: { title: bible.title, parts: bible.parts.length, existingCast: cast.length, newCharacters: fresh.length }, costUsd };
 }
 
 async function runCover(supabase: Supabase, bible: Bible, storyId: string): Promise<Executed> {
@@ -281,86 +450,271 @@ async function runCover(supabase: Supabase, bible: Bible, storyId: string): Prom
   return { result: { path } };
 }
 
-async function runChapterText(supabase: Supabase, job: Job, bible: Bible, settings: GenerationSettings, storyId: string, number: number): Promise<Executed> {
-  const summaries: string[] = [];
-  for (let n = 1; n < number; n++) {
-    const prev = await stepResult<ChapterDraft>(supabase, job.id, "chapter_text", n);
-    if (prev?.summary) summaries.push(prev.summary);
-  }
-  let previousEnding = "";
-  if (number > 1) {
-    const prevId = await chapterId(supabase, storyId, number - 1);
-    const { data } = await supabase.from("chapter_contents").select("body").eq("chapter_id", prevId).maybeSingle();
-    previousEnding = (data?.body ?? "").replace(/\{\{asset:[^}]+\}\}/g, "").trim().slice(-1200);
-  }
-
-  const { content, costUsd } = await chat(chapterPrompt(bible, settings, number, summaries, previousEnding), {
-    jsonSchema: chapterSchema,
-    // Português gasta ~2,5–3 tokens por palavra, o JSON escapa aspas/quebras e modelos
-    // de raciocínio usam o mesmo limite para "pensar". Folga grande; paga-se só o usado.
-    maxTokens: Math.min(16_000, Math.ceil(settings.wordsPerChapter * 4) + 3_000),
-    model: settings.textModel,
-    // O roteiro já vem da bíblia: escrever o capítulo não precisa de raciocínio longo.
-    disableThinking: true,
-  });
-  const draft = parseJsonLoose<ChapterDraft>(content);
-  const body = (draft.body ?? "").replace(/\r\n/g, "\n").trim();
-  const words = countWords(body);
-  if (words < settings.wordsPerChapter * 0.5) throw new Error(`Capítulo ${number} veio curto demais (${words} palavras). Tente de novo.`);
-
-  const id = await chapterId(supabase, storyId, number);
-  await supabase.from("chapter_contents").upsert({ chapter_id: id, body }, { onConflict: "chapter_id" });
-  await supabase.from("chapters").update({ word_count: words }).eq("id", id);
-  return { result: { summary: draft.summary, image_prompt: draft.image_prompt, ambient_prompt: draft.ambient_prompt, words }, costUsd };
+/** Junta as partes escritas (em ordem) num texto único e grava em story_contents. */
+async function assembleStoryText(supabase: Supabase, storyId: string, parts: Map<number, PartDraft>) {
+  const body = [...parts.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([, p]) => (p.body ?? "").trim())
+    .filter(Boolean)
+    .join("\n\n");
+  const { error } = await supabase.from("story_contents").upsert({ story_id: storyId, body }, { onConflict: "story_id" });
+  if (error) throw new Error("Falha ao salvar o texto da história.");
+  return body;
 }
 
-async function runChapterImage(supabase: Supabase, job: Job, bible: Bible, storyId: string, number: number): Promise<Executed> {
-  const draft = await stepResult<ChapterDraft>(supabase, job.id, "chapter_text", number);
-  const scene = draft?.image_prompt || bible.chapters.find((c) => c.number === number)?.outline || bible.cover_brief;
-  const [image] = await generateImages(sceneImagePrompt(scene, bible), { variants: 1, aspect: "16:9" });
-  if (!image) throw new Error("A Venice não devolveu a imagem do capítulo.");
+async function runPartText(supabase: Supabase, job: Job, bible: Bible, settings: GenerationSettings, storyId: string, number: number): Promise<Executed> {
+  const done = await partResults(supabase, job.id);
+  const summaries: string[] = [];
+  for (let n = 1; n < number; n++) {
+    const prev = done.get(n);
+    if (prev?.summary) summaries.push(prev.summary);
+  }
+  const previousEnding = number > 1 ? (done.get(number - 1)?.body ?? "").trim().slice(-1500) : "";
 
-  const id = await chapterId(supabase, storyId, number);
-  const path = `${id}/${randomUUID()}.webp`;
-  const { error } = await supabase.storage.from("chapter-media").upload(path, Buffer.from(image.base64, "base64"), { contentType: image.mime });
-  if (error) throw new Error("Falha ao salvar a imagem do capítulo.");
+  const { content, costUsd } = await chat(partPrompt(bible, settings, number, summaries, previousEnding), {
+    jsonSchema: partSchema,
+    // Português gasta ~2,5–3 tokens por palavra, o JSON escapa aspas/quebras e modelos
+    // de raciocínio usam o mesmo limite para "pensar". Folga grande; paga-se só o usado.
+    maxTokens: Math.min(16_000, Math.ceil(settings.wordsPerPart * 4) + 3_000),
+    model: settings.textModel,
+    // O roteiro já vem da bíblia: escrever a parte não precisa de raciocínio longo.
+    disableThinking: true,
+  });
+  const draft = parseJsonLoose<PartDraft>(content);
+  const body = (draft.body ?? "").replace(/\r\n/g, "\n").trim();
+  const words = countWords(body);
+  if (words < settings.wordsPerPart * 0.5) throw new Error(`A parte ${number} do texto veio curta demais (${words} palavras). Tente de novo.`);
+
+  const result: PartDraft & { words: number } = { body, summary: draft.summary, image_prompt: draft.image_prompt, ambient_prompt: draft.ambient_prompt, words };
+  done.set(number, result);
+  const full = await assembleStoryText(supabase, storyId, done);
+  return { result: { ...result, totalWords: countWords(full) }, costUsd };
+}
+
+async function runSceneImage(supabase: Supabase, job: Job, bible: Bible, settings: GenerationSettings, storyId: string): Promise<Executed> {
+  const part = sceneImagePart(settings.parts);
+  const draft = (await partResults(supabase, job.id)).get(part);
+  const scene = draft?.image_prompt || bible.parts.find((p) => p.number === part)?.outline || bible.cover_brief;
+  const [image] = await generateImages(sceneImagePrompt(scene, bible), { variants: 1, aspect: "16:9" });
+  if (!image) throw new Error("A Venice não devolveu a imagem da cena.");
+
+  const path = `${storyId}/${randomUUID()}.webp`;
+  const { error } = await supabase.storage.from(MEDIA_BUCKET).upload(path, Buffer.from(image.base64, "base64"), { contentType: image.mime });
+  if (error) throw new Error("Falha ao salvar a imagem da cena.");
   const { data: asset, error: assetError } = await supabase
-    .from("chapter_assets")
-    .insert({ chapter_id: id, kind: "image", path, caption: null })
+    .from("story_assets")
+    .insert({ story_id: storyId, kind: "image", path, caption: null })
     .select("id")
     .single();
   if (assetError) throw assetError;
 
-  const { data: content } = await supabase.from("chapter_contents").select("body").eq("chapter_id", id).single();
-  await supabase.from("chapter_contents").update({ body: insertAssetMarker(content?.body ?? "", asset.id) }).eq("chapter_id", id);
+  const { data: content } = await supabase.from("story_contents").select("body").eq("story_id", storyId).single();
+  await supabase
+    .from("story_contents")
+    .update({ body: insertAssetMarker(content?.body ?? "", asset.id, SCENE_IMAGE_FRACTION) })
+    .eq("story_id", storyId);
   return { result: { asset_id: asset.id } };
 }
 
-async function runNarration(supabase: Supabase, storyId: string, number: number): Promise<Executed> {
-  const id = await chapterId(supabase, storyId, number);
-  const { data: content } = await supabase.from("chapter_contents").select("body").eq("chapter_id", id).single();
-  const text = plainTextForNarration(content?.body ?? "");
-  if (!text) throw new Error(`Capítulo ${number} sem texto para narrar.`);
+const MAX_AMBIGUOUS_LINES = 60; // teto de custo da resolução de falantes por IA (≈ US$ 0,002)
+const TTS_CONCURRENCY = 3;
+const TTS_ATTEMPTS = 3;
+/** Pedidos de TTS por chamada do passo de narração (cada chamada fica bem abaixo de 1 min). */
+const NARRATION_BATCH = 12;
 
-  // Até 4.096 caracteres por chamada: narra em pedaços e junta os MP3.
-  const parts: Buffer[] = [];
-  for (const chunk of splitForTts(text, TTS_MAX_CHARS)) parts.push(await speech(chunk));
-  const path = `${id}/narracao-${randomUUID().slice(0, 8)}.mp3`;
-  const { error } = await supabase.storage.from("chapter-media").upload(path, concatMp3(parts), { contentType: "audio/mpeg" });
+/** Roda `fn` sobre os itens com no máximo `limit` em paralelo, preservando a ordem do resultado. */
+async function mapLimited<T, R>(items: T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (next < items.length) {
+        const i = next++;
+        results[i] = await fn(items[i], i);
+      }
+    }),
+  );
+  return results;
+}
+
+/** TTS com nova tentativa para falhas passageiras (rede, 429, 5xx). */
+async function speechWithRetry(text: string, voice: string, model: string): Promise<Buffer> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= TTS_ATTEMPTS; attempt++) {
+    try {
+      return await speech(text, { voice, model });
+    } catch (e) {
+      lastError = e;
+      const transient = e instanceof VeniceError && (e.status === 0 || e.status === 429 || e.status >= 500);
+      if (!transient || attempt === TTS_ATTEMPTS) throw e;
+      await new Promise((r) => setTimeout(r, 1500 * attempt));
+    }
+  }
+  throw lastError;
+}
+
+/** Pede à IA o falante das falas ambíguas. Falha ou resposta estranha: fica o que as heurísticas decidiram. */
+async function resolveAmbiguousSpeakers(segments: NarrationSegment[], names: string[], model?: string): Promise<number> {
+  const ambiguous = segments.filter((s) => s.ambiguous).slice(0, MAX_AMBIGUOUS_LINES);
+  if (!ambiguous.length || names.length < 2) return 0;
+  const clip = (t: string, n: number) => (t.length > n ? t.slice(0, n) + "…" : t);
+  const items = ambiguous.map((s) => ({
+    id: s.id,
+    before: clip(segments[s.id - 1]?.text ?? "", 220),
+    line: clip(s.text, 220),
+    after: clip(segments[s.id + 1]?.text ?? "", 220),
+  }));
+  try {
+    const { content, costUsd } = await chat(speakerPrompt(items, names), {
+      jsonSchema: speakerSchema,
+      maxTokens: 2000,
+      temperature: 0,
+      model,
+      disableThinking: true,
+    });
+    const { assignments } = parseJsonLoose<{ assignments?: { id: number; speaker: string }[] }>(content);
+    const byName = new Map(names.map((n) => [n.toLowerCase(), n]));
+    for (const a of assignments ?? []) {
+      const segment = segments[Number(a.id)];
+      const name = byName.get(String(a.speaker).trim().toLowerCase());
+      if (segment?.ambiguous && name) segment.speaker = name;
+    }
+    return costUsd;
+  } catch {
+    return 0;
+  }
+}
+
+/** Progresso da narração guardado em generation_steps.result entre as chamadas. */
+type NarrationProgress = {
+  model: string;
+  plan: TtsRequest[];
+  done: number;
+  characters: number;
+  voices: string[];
+  ambiguousLeft: number;
+  /** Pasta temporária dos pedaços (story-media/<story_id>/tmp-<step_id>). */
+  tmp: string;
+};
+
+/** Plano da narração da história inteira: uma voz por personagem (modelos com vozes) ou voz única. */
+async function planStoryNarration(supabase: Supabase, storyId: string, opts: { intensity?: Intensity; textModel?: string }) {
+  const { data: content } = await supabase.from("story_contents").select("body").eq("story_id", storyId).maybeSingle();
+  const body = content?.body ?? "";
+  const text = plainTextForNarration(body);
+  if (!text) throw new Error("A história ainda não tem texto para narrar.");
+
+  const model = veniceModels.tts();
+  if (!isMultiVoiceModel(model)) {
+    // Modelo de uma voz só: sem marcadores, a voz vem do .env.
+    const requests = splitForTts(text, TTS_MAX_CHARS).map((chunk) => ({ voice: veniceModels.ttsVoice(), text: chunk }));
+    return { model, requests, llmCost: 0, voices: [veniceModels.ttsVoice()], ambiguousLeft: 0 };
+  }
+  const cast = await ensureStoryVoices(supabase, storyId, model);
+  const people = cast.members.map((m) => ({ name: m.name, gender: m.gender }));
+  const segments = segmentForNarration(body, people);
+  const llmCost = await resolveAmbiguousSpeakers(segments, people.map((p) => p.name), opts.textModel);
+  const requests = buildNarrationPlan(segments, {
+    maxChars: TTS_MAX_CHARS,
+    narratorVoice: cast.narrator,
+    voices: new Map(cast.members.map((m) => [m.name, m.voice])),
+    pauses: pauseStyleFor(model),
+    pauseScale: PAUSE_SCALE[opts.intensity ?? "media"],
+  });
+  return {
+    model,
+    requests,
+    llmCost,
+    voices: [...new Set(requests.map((r) => r.voice))],
+    ambiguousLeft: segments.filter((s) => s.ambiguous && !s.speaker).length,
+  };
+}
+
+const partPath = (tmp: string, index: number) => `${tmp}/${String(index).padStart(5, "0")}.mp3`;
+
+/**
+ * Narração única da história, em lotes: 1ª chamada monta o plano (falantes + vozes); as seguintes narram
+ * até NARRATION_BATCH pedidos cada e guardam os pedaços no Storage; a última junta tudo num MP3 só,
+ * troca stories.narration_path (o áudio antigo é apagado) e grava a duração.
+ */
+async function runNarrationStep(supabase: Supabase, settings: GenerationSettings, storyId: string, step: Step): Promise<Executed> {
+  let progress = step.result as unknown as NarrationProgress | null;
+  if (!progress?.plan) {
+    const planned = await planStoryNarration(supabase, storyId, { intensity: settings.intensity, textModel: settings.textModel });
+    progress = {
+      model: planned.model,
+      plan: planned.requests,
+      done: 0,
+      characters: planCharacters(planned.requests),
+      voices: planned.voices,
+      ambiguousLeft: planned.ambiguousLeft,
+      tmp: `${storyId}/tmp-${step.id}`,
+    };
+    return { partial: true, result: progress, costUsd: planned.llmCost };
+  }
+
+  const media = supabase.storage.from(MEDIA_BUCKET);
+  if (progress.done < progress.plan.length) {
+    const start = progress.done;
+    const batch = progress.plan.slice(start, start + NARRATION_BATCH);
+    const model = progress.model;
+    // Custo do TTS = caracteres enviados × preço do modelo. Conta também os pedidos que deram certo
+    // num lote que falhou no meio (a Venice cobra; a nova tentativa refaz o lote inteiro).
+    const spent: TtsRequest[] = [];
+    let audio: Buffer[];
+    try {
+      audio = await mapLimited(batch, TTS_CONCURRENCY, async (r) => {
+        const buffer = await speechWithRetry(r.text, r.voice, model);
+        spent.push(r);
+        return buffer;
+      });
+      for (const [i, buffer] of audio.entries()) {
+        const { error } = await media.upload(partPath(progress.tmp, start + i), buffer, { contentType: "audio/mpeg", upsert: true });
+        if (error) throw new Error("Falha ao guardar um pedaço da narração.");
+      }
+    } catch (e) {
+      throw new SpentError(e instanceof Error ? e.message : "Falha na narração.", ttsRequestsCostUsd(spent, model));
+    }
+    return { partial: true, result: { ...progress, done: start + batch.length }, costUsd: ttsRequestsCostUsd(batch, model) };
+  }
+
+  const paths = progress.plan.map((_, i) => partPath(progress.tmp, i));
+  const pieces = await mapLimited(paths, 6, async (p) => {
+    const { data, error } = await media.download(p);
+    if (error || !data) throw new Error("Falha ao juntar a narração (pedaço ausente). Tente de novo.");
+    return new Uint8Array(await data.arrayBuffer());
+  });
+  const audio = concatMp3(pieces);
+  const path = `${storyId}/narracao-${randomUUID().slice(0, 8)}.mp3`;
+  const { error } = await media.upload(path, audio, { contentType: "audio/mpeg" });
   if (error) throw new Error("Falha ao salvar a narração.");
+  const seconds = Math.round(mp3DurationSeconds(audio));
 
-  const { data: old } = await supabase.from("chapters").select("narration_path").eq("id", id).single();
-  await supabase.from("chapters").update({ narration_path: path }).eq("id", id);
-  if (old?.narration_path) await supabase.storage.from("chapter-media").remove([old.narration_path]);
-  return { result: { path, characters: text.length, chunks: parts.length } };
+  const { data: old } = await supabase.from("stories").select("narration_path").eq("id", storyId).single();
+  const { error: updateError } = await supabase.from("stories").update({ narration_path: path, narration_seconds: seconds }).eq("id", storyId);
+  if (updateError) throw new Error("Falha ao registrar a narração.");
+  await media.remove([...(old?.narration_path ? [old.narration_path] : []), ...paths]);
+
+  return {
+    result: {
+      path,
+      seconds,
+      characters: progress.characters,
+      chunks: progress.plan.length,
+      voices: progress.voices,
+      ambiguousLeft: progress.ambiguousLeft,
+      model: progress.model,
+      /** Custo do TTS da narração inteira (já somado ao job lote a lote). */
+      ttsCostUsd: ttsRequestsCostUsd(progress.plan, progress.model),
+    },
+  };
 }
 
 async function runAmbient(supabase: Supabase, job: Job, storyId: string, step: Step): Promise<Executed> {
-  const number = step.chapter_number!;
   if (!step.external_id) {
-    const draft = await stepResult<ChapterDraft>(supabase, job.id, "chapter_text", number);
+    const first = (await partResults(supabase, job.id)).get(1);
     // Sufixo primeiro: o prompt é cortado em 450 caracteres e a instrução não pode se perder.
-    const prompt = `Seamless loopable ambience, no voices, no lyrics. ${draft?.ambient_prompt || "soft intimate room ambience at night"}`;
+    const prompt = `Seamless loopable ambience, no voices, no lyrics. ${first?.ambient_prompt || "soft intimate room ambience at night"}`;
     const queueId = await queueAudio(prompt, veniceModels.sfxSeconds());
     await supabase.from("generation_steps").update({ status: "waiting", external_id: queueId }).eq("id", step.id);
     return "waiting";
@@ -369,18 +723,18 @@ async function runAmbient(supabase: Supabase, job: Job, storyId: string, step: S
   const audio = await retrieveAudio(step.external_id);
   if (!audio) return "waiting";
 
-  const id = await chapterId(supabase, storyId, number);
   const ext = audio.mime.includes("wav") ? "wav" : audio.mime.includes("ogg") ? "ogg" : "mp3";
-  const path = `${id}/ambiente-${randomUUID().slice(0, 8)}.${ext}`;
-  const { error } = await supabase.storage.from("chapter-media").upload(path, audio.data, { contentType: audio.mime });
+  const path = `${storyId}/ambiente-${randomUUID().slice(0, 8)}.${ext}`;
+  const media = supabase.storage.from(MEDIA_BUCKET);
+  const { error } = await media.upload(path, audio.data, { contentType: audio.mime });
   if (error) throw new Error("Falha ao salvar o som ambiente.");
-  // Um som ambiente por capítulo: substitui o anterior.
-  const { data: olds } = await supabase.from("chapter_assets").select("id, path").eq("chapter_id", id).eq("kind", "ambient");
+  // Um som ambiente por história: substitui o anterior.
+  const { data: olds } = await supabase.from("story_assets").select("id, path").eq("story_id", storyId).eq("kind", "ambient");
   if (olds?.length) {
-    await supabase.storage.from("chapter-media").remove(olds.map((o) => o.path));
-    await supabase.from("chapter_assets").delete().in("id", olds.map((o) => o.id));
+    await media.remove(olds.map((o) => o.path));
+    await supabase.from("story_assets").delete().in("id", olds.map((o) => o.id));
   }
-  await supabase.from("chapter_assets").insert({ chapter_id: id, kind: "ambient", path, caption: "Som ambiente" });
+  await supabase.from("story_assets").insert({ story_id: storyId, kind: "ambient", path, caption: "Som ambiente" });
   await completeAudio(step.external_id);
   return { result: { path } };
 }

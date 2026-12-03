@@ -1,8 +1,8 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useState } from "react";
 import { saveStory } from "@/lib/actions/admin";
-import { buttonStyles, Field, FormMessage } from "@/components/ui";
+import { buttonStyles, Field, FormMessage, inputStyles } from "@/components/ui";
 import type { TagRow } from "@/lib/data";
 
 const kindLabels = { representation: "Representação", style: "Estilo", intensity: "Intensidade" } as const;
@@ -14,13 +14,16 @@ export type StoryFormValues = {
   tagline: string;
   synopsis: string;
   cover_alt: string;
-  tier: "free" | "premium";
   status: "draft" | "published";
   featured: boolean;
-  premiere_at: string; // datetime-local em Brasília
-  total_chapters: number;
+  /** datetime-local em Brasília; editado no painel de publicação. */
+  publish_at: string;
+  target_minutes: number | null;
   tagIds: string[];
+  cast: { characterId: string; role: "protagonist" | "supporting" }[];
 };
+
+export type CastOption = { id: string; name: string; kind: "individual" | "couple"; status: "draft" | "published" };
 
 function slugify(text: string) {
   return text
@@ -31,8 +34,18 @@ function slugify(text: string) {
     .replace(/^-+|-+$/g, "");
 }
 
-export function StoryForm({ values, tags }: { values: StoryFormValues; tags: TagRow[] }) {
+export function StoryForm({ values, tags, characters }: { values: StoryFormValues; tags: TagRow[]; characters: CastOption[] }) {
   const [state, action, pending] = useActionState(saveStory, null);
+  const [cast, setCast] = useState<Record<string, "protagonist" | "supporting">>(
+    () => Object.fromEntries(values.cast.map((c) => [c.characterId, c.role])),
+  );
+  const toggleCast = (id: string, on: boolean) =>
+    setCast((prev) => {
+      const next = { ...prev };
+      if (on) next[id] = "protagonist";
+      else delete next[id];
+      return next;
+    });
 
   return (
     <form action={action} className="space-y-5">
@@ -58,27 +71,23 @@ export function StoryForm({ values, tags }: { values: StoryFormValues; tags: Tag
           defaultValue={values.synopsis}
           rows={4}
           maxLength={2000}
-          className="w-full rounded-lg border border-line bg-plum px-3.5 py-2.5 text-cream focus:border-rose focus:outline-none"
+          className={inputStyles}
         />
       </label>
 
-      <div className="grid gap-4 md:grid-cols-4">
-        <label className="block space-y-1.5">
-          <span className="text-sm font-medium text-cream">Plano</span>
-          <select name="tier" defaultValue={values.tier} className="w-full rounded-lg border border-line bg-plum px-3 py-2.5 text-cream">
-            <option value="free">Grátis</option>
-            <option value="premium">Premium</option>
-          </select>
-        </label>
-        <label className="block space-y-1.5">
-          <span className="text-sm font-medium text-cream">Status</span>
-          <select name="status" defaultValue={values.status} className="w-full rounded-lg border border-line bg-plum px-3 py-2.5 text-cream">
-            <option value="draft">Rascunho</option>
-            <option value="published">Publicada</option>
-          </select>
-        </label>
-        <Field label="Capítulos na temporada" name="total_chapters" type="number" min={1} max={100} defaultValue={values.total_chapters} required />
-        <Field label="Estreia (Brasília)" name="premiere_at" type="datetime-local" defaultValue={values.premiere_at} />
+      {/* Status e lançamento são editados no painel "Publicação" (scheduleStory); aqui só seguem como estão. */}
+      <input type="hidden" name="status" value={values.status} />
+      <input type="hidden" name="publish_at" value={values.publish_at} />
+      <div className="max-w-xs">
+        <Field
+          label="Duração alvo (min)"
+          name="target_minutes"
+          type="number"
+          min={1}
+          max={180}
+          defaultValue={values.target_minutes ?? ""}
+          hint="Mostrada às leitoras enquanto não há narração."
+        />
       </div>
 
       <label className="flex items-center gap-3 text-sm text-cream">
@@ -105,9 +114,50 @@ export function StoryForm({ values, tags }: { values: StoryFormValues; tags: Tag
         ))}
       </fieldset>
 
+      <fieldset className="space-y-3">
+        <legend className="text-sm font-medium text-cream">Elenco</legend>
+        <input type="hidden" name="cast_edited" value="1" />
+        {Object.entries(cast).map(([id, role]) => (
+          <input key={id} type="hidden" name="cast" value={`${id}:${role}`} />
+        ))}
+        {characters.length === 0 ? (
+          <p className="text-sm text-muted">Nenhuma personagem cadastrada ainda. Crie em Personagens.</p>
+        ) : (
+          <ul className="grid gap-2 md:grid-cols-2">
+            {characters.map((c) => {
+              const checked = c.id in cast;
+              return (
+                <li key={c.id} className="flex items-center gap-3 rounded-lg border border-line/60 bg-plum/60 px-3 py-2 text-sm">
+                  <label className="flex min-h-9 flex-1 cursor-pointer items-center gap-2 text-cream">
+                    <input type="checkbox" checked={checked} onChange={(e) => toggleCast(c.id, e.target.checked)} className="size-4 accent-rose" />
+                    <span>
+                      {c.name}
+                      {c.kind === "couple" && <span className="text-muted"> · casal</span>}
+                      {c.status === "draft" && <span className="text-amber"> · rascunho</span>}
+                    </span>
+                  </label>
+                  {checked && (
+                    <select
+                      aria-label={`Papel de ${c.name}`}
+                      value={cast[c.id]}
+                      onChange={(e) => setCast((prev) => ({ ...prev, [c.id]: e.target.value as "protagonist" | "supporting" }))}
+                      className="rounded-md border border-line bg-night px-2 py-1 text-xs text-cream"
+                    >
+                      <option value="protagonist">Protagonista</option>
+                      <option value="supporting">Apoio</option>
+                    </select>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <p className="text-xs text-muted">Personagens em rascunho só aparecem para as leitoras depois de publicadas.</p>
+      </fieldset>
+
       <FormMessage error={state?.error} success={state?.success} />
       <button type="submit" disabled={pending} className={buttonStyles.primary}>
-        {pending ? "Salvando…" : values.id ? "Salvar alterações" : "Criar novelinha"}
+        {pending ? "Salvando…" : values.id ? "Salvar alterações" : "Criar história"}
       </button>
     </form>
   );

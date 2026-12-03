@@ -10,7 +10,7 @@ export default async function SignUpPage({ searchParams }: PageProps<"/cadastro"
     <div className="mx-auto w-full max-w-sm flex-1 space-y-6 py-12">
       <div className="space-y-2">
         <h1 className="font-serif text-4xl text-cream">Criar conta</h1>
-        <p className="text-muted">Grátis. Escolha até duas novelinhas para acompanhar.</p>
+        <p className="text-muted">Grátis. Leia o começo de todas as histórias e a grátis do mês inteira.</p>
       </div>
       <SignUpForm next={typeof next === "string" ? next : ""} />
       <p className="text-sm text-muted">

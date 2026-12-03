@@ -4,7 +4,7 @@ export default function manifest(): MetadataRoute.Manifest {
   return {
     name: "Entrelinhas",
     short_name: "Entrelinhas",
-    description: "Novelinhas para maiores de 18 anos. Um capítulo novo toda segunda.",
+    description: "Histórias completas para maiores de 18 anos, para ler e ouvir, em português.",
     lang: "pt-BR",
     start_url: "/descobrir",
     scope: "/",

@@ -7,7 +7,7 @@ export default function OfflinePage() {
     <div className="mx-auto flex max-w-md flex-1 flex-col justify-center gap-4 py-16 text-center">
       <h1 className="font-serif text-4xl text-cream">Sem conexão</h1>
       <p className="text-muted">
-        Os capítulos não ficam salvos no aparelho, para proteger sua privacidade. Assim que a internet voltar, é só continuar de onde
+        As histórias e narrações não ficam salvas no aparelho, para proteger sua privacidade. Assim que a internet voltar, é só continuar de onde
         parou.
       </p>
     </div>

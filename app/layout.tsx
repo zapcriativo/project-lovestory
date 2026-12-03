@@ -12,7 +12,7 @@ const fraunces = Fraunces({
 
 export const metadata: Metadata = {
   title: { default: "Entrelinhas", template: "%s · Entrelinhas" },
-  description: "Novelinhas para maiores de 18 anos. Um capítulo novo toda segunda.",
+  description: "Histórias completas para maiores de 18 anos, para ler e ouvir, em português.",
   applicationName: "Entrelinhas",
   appleWebApp: { capable: true, title: "Entrelinhas", statusBarStyle: "black-translucent" },
   robots: { index: false, follow: false },

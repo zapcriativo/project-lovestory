@@ -1,7 +1,7 @@
 // Service worker do Entrelinhas.
 // - Arquivos estáticos do Next (_next/static, ícones): cache-first.
 // - Navegação: sempre rede; sem rede, mostra /offline.
-// - Texto de capítulo, áudio e páginas logadas NUNCA vão para o cache
+// - Texto das histórias, áudio e páginas logadas NUNCA vão para o cache
 //   (conteúdo Premium e 18+ não fica salvo no aparelho).
 const VERSION = "v1";
 const STATIC_CACHE = `entrelinhas-static-${VERSION}`;

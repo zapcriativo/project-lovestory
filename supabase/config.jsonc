@@ -133,7 +133,8 @@
   "storage": {
     "enabled": true,
     // The maximum file size allowed (e.g. "5MB", "500KB").
-    "file_size_limit": "50MiB",
+    // 100MiB: narração única de histórias longas (até 60 min de MP3) no bucket story-media.
+    "file_size_limit": "100MiB",
 
     // Uncomment to configure local storage buckets
     // "buckets": {

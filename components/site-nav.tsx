@@ -40,7 +40,7 @@ export function SiteHeader({ viewer }: { viewer: Viewer }) {
             <div className="absolute right-0 mt-2 w-60 overflow-hidden rounded-xl border border-line bg-plum shadow-2xl shadow-black/40">
               <div className="border-b border-line/70 px-4 py-3">
                 <p className="truncate font-medium text-cream">{name}</p>
-                <p className="text-xs text-muted">{viewer.hasPremium ? "Premium" : `Plano grátis · ${viewer.freeSlotsUsed}/2 vagas`}</p>
+                <p className="text-xs text-muted">{viewer.hasPremium ? "Premium" : "Plano grátis"}</p>
               </div>
               <Link href="/assinatura" className="block px-4 py-2.5 text-sm hover:bg-wine">
                 {viewer.hasPremium ? "Minha assinatura" : "Assinar Premium"}

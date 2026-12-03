@@ -49,7 +49,7 @@ body {
   scrollbar-width: none;
 }
 
-/* Corpo de leitura dos capítulos */
+/* Corpo de leitura das histórias */
 .prose-reader p {
   text-indent: 1.5em;
   margin-bottom: 1em;

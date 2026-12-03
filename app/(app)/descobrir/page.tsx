@@ -1,63 +1,102 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { coverUrl, getCatalog, getLibrary, getTags, requireViewer, accessContext } from "@/lib/data";
-import { isLockedInLibrary } from "@/lib/access";
+import { coverUrl, getCatalog, getCharacters, getCurrentFreeStory, getFollowedCharactersNews, getLibrary, getOrigins, requireViewer } from "@/lib/data";
 import { HeroCarousel, type HeroSlide } from "@/components/hero-carousel";
 import { StoryCard, StoryGrid } from "@/components/story-card";
-import { Chip, Icon } from "@/components/ui";
+import { Badge, buttonStyles, Icon } from "@/components/ui";
+import { AllCircle, CharacterCircle } from "@/components/character-avatar";
+import { countryFlag, countryLabel, isCountryCode } from "@/lib/format";
+import { durationLabel } from "@/components/story-meta";
 import { ContinueReading } from "@/components/continue-reading";
+import { FreeMonthFeature } from "@/components/free-month-feature";
+import { fullPositionToSample } from "@/lib/access";
 
 export const metadata: Metadata = { title: "Descobrir" };
 
 export default async function DiscoverPage({ searchParams }: PageProps<"/descobrir">) {
   const params = await searchParams;
-  const tag = typeof params.tag === "string" ? params.tag : undefined;
-  const status = params.status === "ongoing" || params.status === "complete" ? params.status : undefined;
+  const personagem = typeof params.personagem === "string" && /^[a-z0-9-]{1,80}$/.test(params.personagem) ? params.personagem : undefined;
+  const origem = typeof params.origem === "string" && isCountryCode(params.origem.toUpperCase()) ? params.origem.toUpperCase() : undefined;
 
   const viewer = await requireViewer();
-  const [all, filtered, tags, library] = await Promise.all([
+  const [all, filtered, characters, origins, news, library, freeStory] = await Promise.all([
     getCatalog(),
-    getCatalog({ tags: tag ? [tag] : undefined, status }),
-    getTags(),
+    getCatalog({ character: personagem, origin: origem }),
+    getCharacters({ origin: origem }),
+    getOrigins(),
+    getFollowedCharactersNews(),
     getLibrary(viewer),
+    getCurrentFreeStory(),
   ]);
 
   const progressBySlug = new Map(library.filter((i) => i.progress).map((i) => [i.story.slug, i]));
-  const viaById = new Map(library.map((i) => [i.story.id, i.via]));
-  const featured = all.filter((s) => s.featured).concat(all.filter((s) => !s.featured)).slice(0, 3);
+  // O destaque do topo não repete a grátis do mês, que tem seção própria logo abaixo.
+  const heroPool = all.filter((s) => s.id !== freeStory?.id);
+  const featured = heroPool.filter((s) => s.featured).concat(heroPool.filter((s) => !s.featured)).slice(0, 3);
 
   const slides: HeroSlide[] = featured.map((s) => {
-    const prog = progressBySlug.get(s.slug)?.progress;
-    const chapter = prog?.chapters?.number;
+    const item = progressBySlug.get(s.slug);
+    const prog = item?.progress;
+    // Na amostra, "lida" é relativo à amostra (igual à página da história e a "Continuar lendo").
+    const sampleDone =
+      s.access.level === "sample" && prog && item?.sampleRatio ? fullPositionToSample(prog.position ?? 0, item.sampleRatio) >= 0.99 : false;
     return {
       slug: s.slug!,
       title: s.title!,
       tagline: s.tagline,
       coverUrl: coverUrl(s.cover_path),
       coverAlt: s.cover_alt,
-      ctaHref: `/ler/${s.slug}/${chapter ?? 1}`,
-      ctaLabel: chapter ? "Continuar lendo" : "Começar a ler",
+      ctaHref: sampleDone ? "/assinatura" : `/ler/${s.slug}`,
+      ctaLabel: sampleDone
+        ? "Amostra lida · Assinar para continuar"
+        : prog
+          ? "Continuar lendo"
+          : s.access.level === "sample"
+            ? "Ler amostra grátis"
+            : "Começar a ler",
+      meta: [durationLabel(s), s.has_narration ? "narrada" : null].filter(Boolean).join(" · "),
+      locked: s.access.level !== "full",
     };
   });
 
-  const free = filtered.filter((s) => s.tier === "free");
-  const premium = filtered.filter((s) => s.tier === "premium");
-  const representation = tags.filter((t) => t.kind === "representation" || t.slug === "leve");
-  const hrefWith = (next: { tag?: string; status?: string }) => {
+  const hrefWith = (next: { personagem?: string; origem?: string }) => {
     const sp = new URLSearchParams();
-    if (next.tag) sp.set("tag", next.tag);
-    if (next.status) sp.set("status", next.status);
+    if (next.personagem) sp.set("personagem", next.personagem);
+    if (next.origem) sp.set("origem", next.origem);
     const q = sp.toString();
     return q ? `/descobrir?${q}` : "/descobrir";
   };
-  const locked = (s: (typeof filtered)[number]) =>
-    isLockedInLibrary(accessContext(viewer, s, viaById.get(s.id) ?? null)) && s.tier === "premium";
+  const selectedCharacter = characters.find((c) => c.slug === personagem);
+  const hasFilter = Boolean(personagem || origem);
+  const locked = (s: (typeof filtered)[number]) => s.access.level !== "full";
 
   return (
     <div className="space-y-12 pt-4 md:pt-6">
       <HeroCarousel slides={slides} />
 
-      <ContinueReading items={library.filter((i) => i.progress).slice(0, 4)} viewer={viewer} />
+      {freeStory && (
+        <FreeMonthFeature story={freeStory} hasPremium={viewer.hasPremium} progress={progressBySlug.get(freeStory.slug)?.progress?.position} />
+      )}
+
+      <ContinueReading items={library.filter((i) => i.progress && (i.progress.position ?? 0) < 0.99).slice(0, 4)} />
+
+      {news.length > 0 && (
+        <section className="space-y-4" aria-labelledby="news-title">
+          <h2 id="news-title" className="font-serif text-3xl text-cream">
+            Novidades de quem você segue
+          </h2>
+          <StoryGrid>
+            {news.slice(0, 4).map(({ story, because }) => (
+              <StoryCard
+                key={story.id}
+                story={story}
+                locked={locked(story)}
+                footer={<Badge tone="rose">{because.map((c) => c.name).join(" · ")}</Badge>}
+              />
+            ))}
+          </StoryGrid>
+        </section>
+      )}
 
       <section className="space-y-6">
         <div className="flex items-end justify-between gap-4">
@@ -67,59 +106,91 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
           </Link>
         </div>
 
-        <div className="no-scrollbar -mx-4 flex gap-2.5 overflow-x-auto px-4 md:mx-0 md:flex-wrap md:px-0">
-          <Chip href="/descobrir" active={!tag && !status}>
-            Todas
-          </Chip>
-          {representation.map((t) => (
-            <Chip key={t.slug} href={hrefWith({ tag: tag === t.slug ? undefined : t.slug, status })} active={tag === t.slug}>
-              {t.name}
-            </Chip>
-          ))}
-          <Chip href={hrefWith({ tag, status: status === "ongoing" ? undefined : "ongoing" })} active={status === "ongoing"}>
-            Em andamento
-          </Chip>
-          <Chip href={hrefWith({ tag, status: status === "complete" ? undefined : "complete" })} active={status === "complete"}>
-            Completas
-          </Chip>
-        </div>
-
-        {filtered.length === 0 && (
-          <p className="rounded-xl border border-line/60 bg-plum px-5 py-8 text-center text-muted">
-            Nenhuma novelinha com esse filtro ainda.
-          </p>
-        )}
-
-        {free.length > 0 && (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="font-serif text-2xl text-cream">Grátis</h3>
-              {!viewer.hasPremium && (
-                <p className="text-sm text-muted">
-                  Você acompanha <strong className="text-cream">{viewer.freeSlotsUsed} de 2</strong> novelinhas grátis em publicação.
-                </p>
-              )}
-            </div>
-            <StoryGrid>
-              {free.map((s) => (
-                <StoryCard key={s.id} story={s} />
-              ))}
-            </StoryGrid>
+        {origins.length > 1 && (
+          <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 md:mx-0 md:flex-wrap md:px-0" role="group" aria-label="Filtrar por origem">
+            {origins.map((o) => (
+              <Link
+                key={o.code}
+                href={hrefWith({
+                  // Ao trocar a origem, mantém a personagem só se ela existir nessa origem.
+                  personagem: origem === o.code ? personagem : undefined,
+                  origem: origem === o.code ? undefined : o.code,
+                })}
+                scroll={false}
+                aria-current={origem === o.code ? "true" : undefined}
+                className={`inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose ${
+                  origem === o.code ? "border-rose bg-rose font-semibold text-night" : "border-line text-cream hover:border-rose/70"
+                }`}
+              >
+                <span aria-hidden>{countryFlag(o.code)}</span>
+                {countryLabel(o.code)}
+              </Link>
+            ))}
           </div>
         )}
 
-        {premium.length > 0 && (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="font-serif text-2xl text-cream">Premium</h3>
-              {!viewer.hasPremium && (
-                <Link href="/assinatura" className="text-sm text-amber hover:underline">
-                  Assine para ler todas
-                </Link>
-              )}
+        {characters.length > 0 && (
+          <nav aria-label="Filtrar por personagem">
+            <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 pb-1 pt-1 md:mx-0 md:px-0">
+              <AllCircle href={hrefWith({ origem })} active={!personagem} />
+              {characters.map((c) => (
+                <CharacterCircle
+                  key={c.id}
+                  character={c}
+                  href={hrefWith({ personagem: personagem === c.slug ? undefined : c.slug, origem })}
+                  active={personagem === c.slug}
+                />
+              ))}
             </div>
+          </nav>
+        )}
+
+        <div className="no-scrollbar -mx-4 flex items-center gap-2.5 overflow-x-auto px-4 md:mx-0 md:flex-wrap md:px-0">
+          {freeStory && (
+            <Link
+              href="/buscar?gratis=1"
+              className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full border border-amber/60 px-3 py-1 text-xs text-amber transition hover:bg-amber/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
+            >
+              <Icon name="gift" className="size-4" /> Grátis do mês
+            </Link>
+          )}
+          <Link href="/buscar" className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2 py-1.5 text-sm text-rose hover:underline">
+            Mais filtros (tags) <Icon name="arrow-right" className="size-4" />
+          </Link>
+        </div>
+
+        {selectedCharacter && (
+          <p className="text-sm text-muted">
+            Histórias de <strong className="text-cream">{selectedCharacter.name}</strong> ·{" "}
+            <Link href={`/personagem/${selectedCharacter.slug}`} className="text-rose hover:underline">
+              Ver perfil
+            </Link>
+          </p>
+        )}
+
+        {filtered.length === 0 && (
+          <div className="space-y-4 rounded-xl border border-line/60 bg-plum px-5 py-8 text-center">
+            <p className="text-muted">Nenhuma história com esses filtros ainda. Que tal outra combinação?</p>
+            {hasFilter && (
+              <Link href="/descobrir" className={buttonStyles.outline}>
+                Limpar filtros
+              </Link>
+            )}
+          </div>
+        )}
+
+        {filtered.length > 0 && (
+          <div className="space-y-4">
+            {!viewer.hasPremium && (
+              <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted">
+                <Icon name="lock" className="size-4" /> No plano grátis você lê o começo de cada história.
+                <Link href="/assinatura" className="font-semibold text-amber hover:underline">
+                  Premium: todas inteiras, com narração
+                </Link>
+              </p>
+            )}
             <StoryGrid>
-              {premium.map((s) => (
+              {filtered.map((s) => (
                 <StoryCard key={s.id} story={s} locked={locked(s)} />
               ))}
             </StoryGrid>

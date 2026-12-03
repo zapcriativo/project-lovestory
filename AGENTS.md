@@ -1,6 +1,6 @@
 # Entrelinhas — instruções para agentes
 
-Biblioteca de novelinhas para maiores de 18 anos, em português do Brasil, com um capítulo novo toda segunda às 19h (Brasília). Web + PWA.
+Catálogo de histórias completas (texto + narração) para maiores de 18 anos, em português do Brasil, organizado por personagens. Web + PWA.
 Stack: Next.js 16 (App Router, TypeScript, Tailwind 4) · Supabase (Auth, Postgres com RLS, Storage) · Venice AI (texto, imagem, voz, som).
 
 ## Como este time funciona
@@ -34,10 +34,12 @@ O PO não implementa features. Pode fazer ajustes triviais (erro de digitação,
 ## Regras de produto (valem para todos)
 
 - Conteúdo adulto: cadastro só com 18+ e aceite dos termos (hoje autodeclarado; o ECA Digital exige verificação real antes do lançamento — campo `profiles.age_verification_status`).
-- Capítulo visível quando `publish_at <= now()`; lançamentos às segundas, 19h de Brasília (UTC−3 fixo).
-- Capítulo 1 de qualquer novelinha é leitura livre para quem tem conta.
-- Plano grátis: até **2** novelinhas grátis **em publicação**; a vaga volta quando sai o último capítulo; novelinha grátis completa fica aberta.
-- Premium libera tudo; cancelada vale até o fim do período; expirada → cadeado na biblioteca com progresso preservado; ao reativar, retoma de onde parou.
+- Catálogo de **histórias completas** ligadas às personagens: cada história é um texto único do começo ao fim, com uma narração única (voz por personagem + narrador). Duração variável (contos de ~5, ~15 min…).
+- História visível quando publicada e `publish_at <= now()`; o admin agenda data e hora manualmente.
+- Plano grátis (conta logada): lê uma **amostra** de toda história (início até ~25% do texto, cortada em fim de parágrafo), **sem áudio**.
+- **Grátis do mês:** o admin escolhe uma história, aberta inteira (texto + áudio) para todas as contas durante a janela do mês; fora dela volta a ser amostra, com progresso preservado.
+- Premium libera tudo (texto e áudio); cancelada vale até o fim do período; expirada → volta às regras grátis com progresso preservado; ao reativar, retoma de onde parou.
+- Áudio só para quem tem acesso completo (Premium ou grátis do mês na janela).
 - Conteúdo gerado por IA nasce como **rascunho** e passa por revisão humana antes de publicar. As regras de segurança dos prompts (`lib/ai/prompts.ts`: só adultos, consentimento, sem pessoas reais) não podem ser enfraquecidas.
 
 ## Mapa do código

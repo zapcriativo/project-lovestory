@@ -1,20 +1,58 @@
-// Smoke test do Storage: admin envia, leitora sem vaga não acessa nem envia. Uso: node --env-file=.env.local scripts/check-storage.mjs
+// Smoke test do Storage (bucket story-media) e do acesso por plano, com as contas de scripts/seed-users.mjs:
+//  - admin envia mídia;
+//  - leitora no plano grátis: URL assinada só da grátis do mês; da história comum, negada;
+//  - leitora não envia arquivo; texto completo só da grátis do mês; amostra das outras.
+// Uso: node --env-file=.env.local scripts/check-storage.mjs   (depois de pnpm db:reset && pnpm seed:users)
 import { createClient } from "@supabase/supabase-js";
-const url = process.env.NEXT_PUBLIC_SUPABASE_URL, key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-const login = async (email, password) => { const c = createClient(url, key, { auth: { persistSession: false } }); const { error } = await c.auth.signInWithPassword({ email, password }); if (error) throw error; return c; };
+
+const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+const login = async (email, password) => {
+  const c = createClient(url, key, { auth: { persistSession: false } });
+  const { error } = await c.auth.signInWithPassword({ email, password });
+  if (error) throw error;
+  return c;
+};
+
 const admin = await login("admin@entrelinhas.test", "entrelinhas-admin-local");
-const { data: chs } = await admin.from("chapters").select("id, number, stories!inner(slug)").eq("stories.slug", "verao-em-ubatuba").in("number", [1, 2]).order("number");
-const bytes = new Uint8Array([73, 68, 51, 3, 0, 0, 0, 0, 0, 0]);
-for (const c of chs) {
-  const path = `${c.id}/check.mp3`;
-  const up = await admin.storage.from("chapter-media").upload(path, new Blob([bytes], { type: "audio/mpeg" }), { contentType: "audio/mpeg", upsert: true });
-  console.log(`admin upload cap ${c.number}:`, up.error ? up.error.message : "ok");
-}
 const reader = await login("leitora@entrelinhas.test", "entrelinhas-leitora-local");
-for (const c of chs) {
-  const { data, error } = await reader.storage.from("chapter-media").createSignedUrl(`${c.id}/check.mp3`, 60);
-  console.log(`leitora (sem vaga) cap ${c.number}:`, data?.signedUrl ? "URL assinada OK" : `negado (${error?.message})`);
+
+const { data: stories } = await admin.from("story_catalog").select("id, slug, is_free_now, publish_at, status").eq("status", "published");
+const released = stories.filter((s) => new Date(s.publish_at) <= new Date());
+const free = released.find((s) => s.is_free_now);
+const regular = released.find((s) => !s.is_free_now);
+if (!free || !regular) throw new Error("Seed sem grátis do mês vigente ou sem história comum. Rode pnpm db:reset.");
+
+const bytes = new Uint8Array([73, 68, 51, 3, 0, 0, 0, 0, 0, 0]);
+const media = (c) => c.storage.from("story-media");
+let failures = 0;
+const check = (label, ok) => {
+  if (!ok) failures++;
+  console.log(`${ok ? "ok  " : "FALHOU"} ${label}`);
+};
+
+for (const s of [free, regular]) {
+  const up = await media(admin).upload(`${s.id}/check.mp3`, new Blob([bytes], { type: "audio/mpeg" }), { contentType: "audio/mpeg", upsert: true });
+  check(`admin envia mídia (${s.slug})`, !up.error);
 }
-const r = await reader.storage.from("chapter-media").upload(`${chs[0].id}/hack.mp3`, new Blob([bytes], { type: "audio/mpeg" }));
-console.log("leitora upload:", r.error ? `negado (${r.error.message})` : "PERMITIDO (bug)");
-await admin.storage.from("chapter-media").remove(chs.map((c) => `${c.id}/check.mp3`));
+
+const signedFree = await media(reader).createSignedUrl(`${free.id}/check.mp3`, 60);
+check(`grátis: URL assinada da grátis do mês (${free.slug})`, Boolean(signedFree.data?.signedUrl));
+const signedRegular = await media(reader).createSignedUrl(`${regular.id}/check.mp3`, 60);
+check(`grátis: sem URL da história comum (${regular.slug})`, !signedRegular.data?.signedUrl);
+
+const hack = await media(reader).upload(`${regular.id}/hack.mp3`, new Blob([bytes], { type: "audio/mpeg" }));
+check("grátis: não envia arquivo", Boolean(hack.error));
+
+const { data: fullFree } = await reader.from("story_contents").select("story_id").eq("story_id", free.id);
+check("grátis: texto completo da grátis do mês", fullFree?.length === 1);
+const { data: fullRegular } = await reader.from("story_contents").select("story_id").eq("story_id", regular.id);
+check("grátis: sem texto completo da história comum", fullRegular?.length === 0);
+const { data: sample } = await reader.rpc("story_sample", { p_story: regular.id });
+check(`grátis: amostra da história comum (${Math.round((sample?.[0]?.sample_ratio ?? 0) * 100)}%)`, Boolean(sample?.[0]?.sample));
+
+await media(admin).remove([free, regular].map((s) => `${s.id}/check.mp3`));
+if (failures) {
+  console.error(`${failures} verificação(ões) falharam.`);
+  process.exit(1);
+}

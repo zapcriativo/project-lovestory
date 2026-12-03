@@ -1,58 +1,83 @@
 import { describe, expect, it } from "vitest";
-import { chapterState, isLockedInLibrary, type AccessContext } from "@/lib/access";
+import {
+  fullPositionToSample,
+  isFreeWindowActive,
+  isLocked,
+  isReleased,
+  samplePositionToFull,
+  storyAccess,
+  type AccessInput,
+} from "@/lib/access";
 import { isAdult } from "@/lib/age";
 
+// Espelho de public.story_access (o banco decide; os testes pgTAP cobrem o RLS).
 const now = new Date("2026-12-02T12:00:00Z");
 const past = "2026-11-30T22:00:00Z";
 const future = "2026-12-07T22:00:00Z";
+const currentWindow = { startsAt: "2026-12-01T03:00:00Z", endsAt: "2027-01-01T03:00:00Z" };
+const lastWindow = { startsAt: "2026-11-01T03:00:00Z", endsAt: "2026-12-01T03:00:00Z" };
+const nextWindow = { startsAt: "2027-01-01T03:00:00Z", endsAt: "2027-02-01T03:00:00Z" };
 
-const base: AccessContext = {
-  tier: "free",
-  isComplete: false,
-  hasPremium: false,
-  followedVia: null,
-  freeSlotsUsed: 0,
-  freeSlotLimit: 2,
-};
+const free: AccessInput = { signedIn: true, hasPremium: false, status: "published", publishAt: past };
 
-describe("chapterState", () => {
-  it("capítulo futuro é 'upcoming' para todos (menos admin)", () => {
-    expect(chapterState({ number: 2, publish_at: future }, { ...base, hasPremium: true }, now)).toBe("upcoming");
-    expect(chapterState({ number: 2, publish_at: future }, { ...base, isAdmin: true }, now)).toBe("readable");
+describe("storyAccess", () => {
+  it("conta grátis lê a amostra, sem áudio", () => {
+    expect(storyAccess(free, now)).toEqual({ level: "sample", reason: "free_plan", audio: false });
   });
 
-  it("capítulo 1 publicado é leitura livre, inclusive Premium", () => {
-    expect(chapterState({ number: 1, publish_at: past }, { ...base, tier: "premium" }, now)).toBe("readable");
+  it("Premium (ou cancelada no período, que segue ativa) lê tudo com áudio", () => {
+    expect(storyAccess({ ...free, hasPremium: true }, now)).toEqual({ level: "full", reason: "premium", audio: true });
   });
 
-  it("grátis em publicação pede vaga, e avisa quando estão cheias", () => {
-    expect(chapterState({ number: 2, publish_at: past }, base, now)).toBe("needs_follow");
-    expect(chapterState({ number: 2, publish_at: past }, { ...base, freeSlotsUsed: 2 }, now)).toBe("slots_full");
-    expect(chapterState({ number: 2, publish_at: past }, { ...base, followedVia: "free_slot", freeSlotsUsed: 2 }, now)).toBe("readable");
+  it("assinatura expirada volta à amostra", () => {
+    expect(storyAccess({ ...free, hasPremium: false }, now).level).toBe("sample");
   });
 
-  it("grátis completa é aberta", () => {
-    expect(chapterState({ number: 3, publish_at: past }, { ...base, isComplete: true, freeSlotsUsed: 2 }, now)).toBe("readable");
+  it("grátis do mês: completo só dentro da janela", () => {
+    expect(storyAccess({ ...free, freeWindow: currentWindow }, now)).toEqual({ level: "full", reason: "free_month", audio: true });
+    expect(storyAccess({ ...free, freeWindow: lastWindow }, now).level).toBe("sample");
+    expect(storyAccess({ ...free, freeWindow: nextWindow }, now).level).toBe("sample");
   });
 
-  it("Premium exige assinatura", () => {
-    expect(chapterState({ number: 2, publish_at: past }, { ...base, tier: "premium" }, now)).toBe("premium_locked");
-    expect(chapterState({ number: 2, publish_at: past }, { ...base, tier: "premium", hasPremium: true }, now)).toBe("readable");
+  it("janela tem fim exclusivo", () => {
+    expect(isFreeWindowActive(currentWindow, new Date(currentWindow.startsAt))).toBe(true);
+    expect(isFreeWindowActive(currentWindow, new Date(currentWindow.endsAt))).toBe(false);
+    expect(isFreeWindowActive(null, now)).toBe(false);
   });
 
-  it("grátis seguida via Premium fica bloqueada quando a assinatura acaba", () => {
-    expect(chapterState({ number: 2, publish_at: past }, { ...base, followedVia: "premium" }, now)).toBe("needs_follow");
+  it("história agendada ou rascunho: nada, nem para Premium", () => {
+    expect(storyAccess({ ...free, publishAt: future, hasPremium: true }, now)).toEqual({ level: "none", reason: "not_released", audio: false });
+    expect(storyAccess({ ...free, status: "draft", hasPremium: true }, now).level).toBe("none");
+    expect(storyAccess({ ...free, publishAt: null }, now).level).toBe("none");
+  });
+
+  it("admin lê tudo, inclusive rascunho", () => {
+    expect(storyAccess({ ...free, status: "draft", isAdmin: true }, now)).toEqual({ level: "full", reason: "admin", audio: true });
+  });
+
+  it("sem conta ou sem 18+: nada", () => {
+    expect(storyAccess({ ...free, signedIn: false }, now).reason).toBe("signed_out");
+    expect(storyAccess({ ...free, isAdult: false, hasPremium: true }, now).level).toBe("none");
+  });
+
+  it("isReleased e isLocked", () => {
+    expect(isReleased({ status: "published", publishAt: past }, now)).toBe(true);
+    expect(isReleased({ status: "published", publishAt: future }, now)).toBe(false);
+    expect(isLocked(storyAccess(free, now))).toBe(true);
+    expect(isLocked(storyAccess({ ...free, hasPremium: true }, now))).toBe(false);
   });
 });
 
-describe("isLockedInLibrary", () => {
-  it("Premium sem assinatura fica com cadeado", () => {
-    expect(isLockedInLibrary({ ...base, tier: "premium", followedVia: "premium" })).toBe(true);
-    expect(isLockedInLibrary({ ...base, tier: "premium", followedVia: "premium", hasPremium: true })).toBe(false);
+describe("posição na amostra × texto completo", () => {
+  it("converte ida e volta pela proporção da amostra", () => {
+    expect(samplePositionToFull(1, 0.25)).toBe(0.25);
+    expect(samplePositionToFull(0.5, 0.25)).toBe(0.125);
+    expect(fullPositionToSample(0.125, 0.25)).toBe(0.5);
   });
-  it("grátis com vaga ou completa fica aberta", () => {
-    expect(isLockedInLibrary({ ...base, followedVia: "free_slot" })).toBe(false);
-    expect(isLockedInLibrary({ ...base, isComplete: true })).toBe(false);
+  it("progresso além da amostra fica no fim dela (preservado no banco)", () => {
+    expect(fullPositionToSample(0.8, 0.25)).toBe(1);
+    expect(fullPositionToSample(0.5, 0)).toBe(0);
+    expect(samplePositionToFull(-1, 0.25)).toBe(0);
   });
 });
 

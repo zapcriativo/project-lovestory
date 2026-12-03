@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { getAdminCharacters } from "@/lib/data";
 import { createClient } from "@/lib/supabase/server";
 import { veniceEnabled, veniceModels } from "@/lib/venice/client";
 import { textModelOptions } from "@/lib/ai/models";
@@ -13,6 +14,7 @@ const statusLabel = { running: "Gerando", paused: "Pausada", done: "Pronta para 
 
 export default async function GeneratePage() {
   const supabase = await createClient();
+  const characters = await getAdminCharacters();
   const { data: jobs } = await supabase
     .from("generation_jobs")
     .select("id, theme, status, created_at, cost_usd, settings, stories(title)")
@@ -23,10 +25,11 @@ export default async function GeneratePage() {
     <div className="grid gap-10 lg:grid-cols-[1fr_320px]">
       <div className="max-w-3xl space-y-6">
         <div className="space-y-2">
-          <h1 className="font-serif text-3xl text-cream">Gerar novelinha com IA</h1>
+          <h1 className="font-serif text-3xl text-cream">Gerar história com IA</h1>
           <p className="text-muted">
-            Informe o tema e o contexto. A IA cria título, subtítulo, sinopse, tags, capa e os capítulos — com imagens, narração e som
-            ambiente se você quiser. Tudo fica como <strong className="text-cream">rascunho</strong> para revisar antes de publicar.
+            Informe o tema, o contexto e a duração. A IA cria título, chamada, sinopse, tags, capa e o texto completo, com imagem de cena,
+            narração (uma voz por personagem) e som ambiente se você quiser. Tudo fica como <strong className="text-cream">rascunho</strong>{" "}
+            para revisar antes de publicar.
           </p>
         </div>
         {!veniceEnabled() && <FormMessage error="Defina VENICE_API_KEY no .env.local para ativar a geração." />}
@@ -37,6 +40,9 @@ export default async function GeneratePage() {
           defaultTextModel={veniceModels.text()}
           imageModel={veniceModels.image()}
           ttsModel={veniceModels.tts()}
+          characters={characters
+            .filter((c) => c.kind === "individual")
+            .map((c) => ({ id: c.id, name: c.name, kind: c.kind, status: c.status, stories: c.published_stories ?? 0 }))}
         />
         <p className="text-xs text-muted">
           Outros modelos: imagem <code>{veniceModels.image()}</code> · voz <code>{veniceModels.tts()}</code> (

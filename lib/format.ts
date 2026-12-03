@@ -26,6 +26,79 @@ export function releaseLabel(iso: string | null, now = new Date()): string {
   return `Em breve · ${new Intl.DateTimeFormat("pt-BR", { timeZone: SAO_PAULO_TZ, day: "2-digit", month: "short" }).format(new Date(iso))}`;
 }
 
+/** Duração de áudio: "4:05", "1:02:30". */
+export function formatDuration(totalSeconds: number): string {
+  const s = Math.max(0, Math.round(totalSeconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = String(s % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+}
+
 export function priceLabel(cents: number): string {
   return new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(cents / 100);
+}
+
+// --- Países (origem das personagens) -------------------------------------------------
+
+/** Códigos ISO 3166-1 alfa-2 que o admin pode escolher, com o nome em português. */
+export const COUNTRIES: Record<string, string> = {
+  AR: "Argentina",
+  AT: "Áustria",
+  AU: "Austrália",
+  BE: "Bélgica",
+  BR: "Brasil",
+  CA: "Canadá",
+  CH: "Suíça",
+  CL: "Chile",
+  CN: "China",
+  CO: "Colômbia",
+  CU: "Cuba",
+  DE: "Alemanha",
+  DK: "Dinamarca",
+  EG: "Egito",
+  ES: "Espanha",
+  FR: "França",
+  GB: "Reino Unido",
+  GR: "Grécia",
+  IE: "Irlanda",
+  IN: "Índia",
+  IT: "Itália",
+  JP: "Japão",
+  KR: "Coreia do Sul",
+  MX: "México",
+  NG: "Nigéria",
+  NL: "Países Baixos",
+  NO: "Noruega",
+  PE: "Peru",
+  PT: "Portugal",
+  RU: "Rússia",
+  SE: "Suécia",
+  TR: "Turquia",
+  US: "Estados Unidos",
+  UY: "Uruguai",
+  ZA: "África do Sul",
+};
+
+export function isCountryCode(code: string | null | undefined): code is string {
+  return typeof code === "string" && /^[A-Z]{2}$/.test(code);
+}
+
+/** Nome do país em português; códigos fora da lista voltam como vieram (em maiúsculas). */
+export function countryLabel(code: string | null | undefined): string {
+  if (!isCountryCode(code)) return "";
+  return COUNTRIES[code] ?? code;
+}
+
+/** Bandeira em emoji a partir do ISO-2 (letras viram "regional indicators"). Vazio se o código for inválido. */
+export function countryFlag(code: string | null | undefined): string {
+  if (!isCountryCode(code)) return "";
+  return String.fromCodePoint(...[...code].map((ch) => 0x1f1e6 + ch.charCodeAt(0) - 65));
+}
+
+/** Lista ordenada por nome, para selects: [{ code: "BR", label: "Brasil", flag: "🇧🇷" }, ...]. */
+export function countryOptions() {
+  return Object.entries(COUNTRIES)
+    .map(([code, label]) => ({ code, label, flag: countryFlag(code) }))
+    .sort((a, b) => a.label.localeCompare(b.label, "pt-BR"));
 }

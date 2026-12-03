@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState } from "react";
-import { uploadChapterAsset } from "@/lib/actions/admin";
+import { uploadStoryAsset } from "@/lib/actions/admin";
 import { buttonStyles, cx, FormMessage } from "@/components/ui";
 
 const config = {
@@ -11,12 +11,12 @@ const config = {
   ambient: { label: "Enviar som ambiente (loop)", accept: "audio/*", caption: false },
 } as const;
 
-export function MediaUpload({ chapterId, purpose }: { chapterId: string; purpose: keyof typeof config }) {
-  const [state, action, pending] = useActionState(uploadChapterAsset, null);
+export function MediaUpload({ storyId, purpose }: { storyId: string; purpose: keyof typeof config }) {
+  const [state, action, pending] = useActionState(uploadStoryAsset, null);
   const c = config[purpose];
   return (
     <form action={action} className="space-y-2 border-t border-line/40 pt-3">
-      <input type="hidden" name="chapter_id" value={chapterId} />
+      <input type="hidden" name="story_id" value={storyId} />
       <input type="hidden" name="purpose" value={purpose} />
       <input
         type="file"

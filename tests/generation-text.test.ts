@@ -46,11 +46,12 @@ describe("parseJsonLoose", () => {
 });
 
 describe("estimateCostUsd", () => {
-  it("cresce com narração e capítulos", () => {
-    const base = estimateCostUsd({ chapters: 6, words: 1000, images: false, narration: false, ambient: false });
-    const full = estimateCostUsd({ chapters: 6, words: 1000, images: true, narration: true, ambient: true });
+  it("cresce com narração, mídia e duração", () => {
+    const base = estimateCostUsd({ minutes: 15, images: false, narration: false, ambient: false });
+    const full = estimateCostUsd({ minutes: 15, images: true, narration: true, ambient: true }, { tts: "tts-xai-v1" });
     expect(full).toBeGreaterThan(base);
-    expect(full).toBeLessThan(10);
+    expect(full).toBeLessThan(2);
+    expect(estimateCostUsd({ minutes: 30, images: false, narration: false, ambient: false })).toBeGreaterThan(base);
   });
 });
 

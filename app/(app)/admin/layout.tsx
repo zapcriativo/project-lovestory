@@ -8,10 +8,13 @@ export default async function AdminLayout({ children }: LayoutProps<"/admin">) {
       <div className="flex flex-wrap items-center gap-4 border-b border-line/60 pb-4">
         <span className="rounded-md bg-amber px-2 py-0.5 text-xs font-bold text-night">ADMIN</span>
         <Link href="/admin" className="text-sm text-cream hover:text-rose">
-          Novelinhas
+          Histórias
         </Link>
         <Link href="/admin/gerar" className="text-sm text-cream hover:text-rose">
           Gerar com IA
+        </Link>
+        <Link href="/admin/personagens" className="text-sm text-cream hover:text-rose">
+          Personagens
         </Link>
         <Link href="/admin/tags" className="text-sm text-cream hover:text-rose">
           Tags

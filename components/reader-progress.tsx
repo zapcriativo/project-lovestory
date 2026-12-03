@@ -2,26 +2,32 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { saveProgress } from "@/lib/actions/library";
+import { fullPositionToSample, samplePositionToFull } from "@/lib/access";
+import { redirectIfSessionExpired } from "@/components/session-expired";
 
 const SAVE_DELAY_MS = 1500;
 
-/** Barra de "% lido" + salvamento da posição (debounce) e retomada ao abrir. */
+/**
+ * Barra de "% lido" + salvamento da posição (debounce) e retomada ao abrir.
+ * A posição salva é sempre sobre o TEXTO COMPLETO (0–1). Na amostra (`sampleRatio` informado), a rolagem
+ * vai de 0 a 1 dentro da amostra e é convertida — assim o progresso vale quando o acesso completo voltar.
+ */
 export function ReaderProgress({
   storyId,
-  chapterId,
-  chapterNumber,
-  totalChapters,
   initialPosition,
+  sampleRatio,
   header,
 }: {
   storyId: string;
-  chapterId: string;
-  chapterNumber: number;
-  totalChapters: number;
+  /** Posição salva (fração do texto completo). */
   initialPosition: number;
+  /** Só na amostra: fração do texto completo que ela cobre (story_sample.sample_ratio). */
+  sampleRatio?: number;
   header: ReactNode;
 }) {
-  const [position, setPosition] = useState(initialPosition);
+  const toFull = (local: number) => (sampleRatio === undefined ? local : samplePositionToFull(local, sampleRatio));
+  const startLocal = sampleRatio === undefined ? initialPosition : fullPositionToSample(initialPosition, sampleRatio);
+  const [position, setPosition] = useState(startLocal);
   const lastSaved = useRef(-1);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -40,18 +46,24 @@ export function ReaderProgress({
     const flush = (value: number) => {
       if (Math.abs(value - lastSaved.current) < 0.01) return;
       lastSaved.current = value;
-      saveProgress({ storyId, chapterId, position: value }).catch(() => {});
+      const full = sampleRatio === undefined ? value : samplePositionToFull(value, sampleRatio);
+      // Na amostra, nunca "volta" um progresso maior já salvo (ex.: leu mais quando era grátis do mês).
+      if (sampleRatio !== undefined && full < initialPosition) return;
+      saveProgress({ storyId, position: full })
+        .then(redirectIfSessionExpired)
+        .catch(() => {});
     };
 
     // Retoma de onde parou.
-    if (initialPosition > 0.02 && initialPosition < 0.98) {
+    const start = sampleRatio === undefined ? initialPosition : fullPositionToSample(initialPosition, sampleRatio);
+    if (start > 0.02 && start < 0.98) {
       const rect = body.getBoundingClientRect();
       const scrollable = rect.height - window.innerHeight * 0.6;
-      const target = window.scrollY + rect.top - window.innerHeight * 0.4 + initialPosition * scrollable;
+      const target = window.scrollY + rect.top - window.innerHeight * 0.4 + start * scrollable;
       window.scrollTo({ top: target, behavior: "instant" as ScrollBehavior });
     } else {
-      // Abrir o capítulo já conta como "lendo este capítulo".
-      flush(Math.max(initialPosition, 0.001));
+      // Abrir a história já conta como "começou a ler".
+      if (initialPosition === 0) flush(0.001);
     }
 
     const onScroll = () => {
@@ -69,20 +81,28 @@ export function ReaderProgress({
     return () => {
       window.removeEventListener("scroll", onScroll);
       document.removeEventListener("visibilitychange", onHide);
-      // Sem flush aqui: ao ir para o próximo capítulo, um save atrasado do anterior
-      // poderia chegar depois e "voltar" o progresso.
+      // Sem flush aqui: um save atrasado poderia chegar depois de outro e "voltar" o progresso.
       if (timer.current) clearTimeout(timer.current);
     };
-  }, [storyId, chapterId, initialPosition]);
+  }, [storyId, initialPosition, sampleRatio]);
 
-  const overall = Math.round((((chapterNumber - 1) + position) / Math.max(1, totalChapters)) * 100);
+  // Na amostra, a barra mostra quanto da AMOSTRA foi lido (o salvo continua sendo sobre o texto completo).
+  const overall = Math.round((sampleRatio === undefined ? toFull(position) : position) * 100);
+  const label = sampleRatio === undefined ? `${overall}% lido` : `${overall}% da amostra`;
 
   return (
-    <div className="sticky top-16 z-20 -mx-4 flex items-center gap-6 border-b border-line/50 bg-night/90 px-4 py-3 backdrop-blur md:mx-0 md:px-0">
+    <div className="sticky top-16 z-20 -mx-4 flex items-center gap-4 border-b border-line/50 bg-night/90 px-4 py-3 backdrop-blur md:mx-0 md:px-0">
       <div className="min-w-0 flex-1">{header}</div>
-      <div className="w-36 shrink-0 space-y-1.5 md:w-56">
-        <p className="text-right text-xs text-muted">{overall}% lido</p>
-        <div className="h-1.5 overflow-hidden rounded-full bg-wine-soft" role="progressbar" aria-valuenow={overall} aria-valuemin={0} aria-valuemax={100} aria-label="Progresso na novelinha">
+      <div className="w-28 shrink-0 space-y-1.5 sm:w-40 md:w-56">
+        <p className="text-right text-xs tabular-nums text-muted">{label}</p>
+        <div
+          className="h-1.5 overflow-hidden rounded-full bg-wine-soft"
+          role="progressbar"
+          aria-valuenow={overall}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-label={sampleRatio === undefined ? "Progresso na história" : "Progresso na amostra"}
+        >
           <div className="h-full rounded-full bg-rose transition-[width] duration-300" style={{ width: `${overall}%` }} />
         </div>
       </div>

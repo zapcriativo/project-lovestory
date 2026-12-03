@@ -4,23 +4,25 @@ import { createClient } from "@/lib/supabase/server";
 import { StoryCover } from "@/components/story-cover";
 import { Badge, buttonStyles } from "@/components/ui";
 import { formatReleaseDate } from "@/lib/format";
+import { durationLabel } from "@/components/story-meta";
 
 export const metadata: Metadata = { title: "Admin" };
 
 export default async function AdminHome() {
   const supabase = await createClient();
   const { data: stories } = await supabase.from("story_catalog").select("*").order("created_at", { ascending: false });
+  const now = new Date();
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <h1 className="font-serif text-3xl text-cream">Novelinhas</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="font-serif text-3xl text-cream">Histórias</h1>
         <div className="flex gap-2">
           <Link href="/admin/gerar" className={buttonStyles.outline}>
             Gerar com IA
           </Link>
           <Link href="/admin/historias/nova" className={buttonStyles.primary}>
-            Nova novelinha
+            Nova história
           </Link>
         </div>
       </div>
@@ -29,13 +31,20 @@ export default async function AdminHome() {
           <thead className="bg-wine text-left text-xs uppercase tracking-wider text-muted">
             <tr>
               <th className="px-4 py-3">Título</th>
-              <th className="hidden px-4 py-3 md:table-cell">Plano</th>
+              <th className="hidden px-4 py-3 md:table-cell">Grátis do mês</th>
               <th className="px-4 py-3">Status</th>
-              <th className="hidden px-4 py-3 md:table-cell">Capítulos</th>
-              <th className="hidden px-4 py-3 lg:table-cell">Próximo</th>
+              <th className="hidden px-4 py-3 md:table-cell">Duração</th>
+              <th className="hidden px-4 py-3 lg:table-cell">Lançamento</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-line/50 bg-plum/60">
+            {!stories?.length && (
+              <tr>
+                <td colSpan={5} className="px-4 py-8 text-center text-muted">
+                  Nenhuma história ainda. Crie uma ou gere com IA.
+                </td>
+              </tr>
+            )}
             {(stories ?? []).map((s) => (
               <tr key={s.id} className="hover:bg-wine/60">
                 <td className="px-4 py-3">
@@ -44,14 +53,23 @@ export default async function AdminHome() {
                     <span className="font-medium text-cream">{s.title}</span>
                   </Link>
                 </td>
-                <td className="hidden px-4 py-3 md:table-cell">{s.tier === "premium" ? <Badge tone="amber">Premium</Badge> : "Grátis"}</td>
+                <td className="hidden px-4 py-3 md:table-cell">{s.is_free_now ? <Badge tone="amber">Agora</Badge> : <span className="text-muted">—</span>}</td>
                 <td className="px-4 py-3">
-                  {s.status === "draft" ? <Badge>Rascunho</Badge> : s.is_complete ? "Completa" : "Em publicação"}
+                  {s.status === "draft" ? (
+                    <Badge>Rascunho</Badge>
+                  ) : !s.publish_at ? (
+                    <Badge tone="amber">Sem data</Badge>
+                  ) : new Date(s.publish_at) <= now ? (
+                    <Badge tone="rose">No ar</Badge>
+                  ) : (
+                    <Badge tone="amber">Agendada</Badge>
+                  )}
                 </td>
-                <td className="hidden px-4 py-3 md:table-cell">
-                  {s.published_chapters}/{s.total_chapters}
+                <td className="hidden px-4 py-3 text-muted md:table-cell">
+                  {s.word_count ? `${durationLabel(s)} · ${s.word_count.toLocaleString("pt-BR")} palavras` : "Sem texto"}
+                  {s.has_narration ? " · narrada" : ""}
                 </td>
-                <td className="hidden px-4 py-3 text-muted lg:table-cell">{s.next_publish_at ? formatReleaseDate(s.next_publish_at) : "—"}</td>
+                <td className="hidden px-4 py-3 text-muted lg:table-cell">{s.publish_at ? formatReleaseDate(s.publish_at) : "—"}</td>
               </tr>
             ))}
           </tbody>

@@ -11,13 +11,13 @@ const messages: Record<string, string> = {
   ativa: "Pronto! Seu Premium está ativo. Boa leitura.",
   cancelada: "Assinatura cancelada. Você continua com acesso até o fim do período pago.",
   reativada: "Que bom ter você de volta! A renovação automática foi reativada.",
-  expirada: "Período encerrado (simulação). Os títulos Premium ficaram com cadeado na sua biblioteca.",
+  expirada: "Período encerrado (simulação). As histórias voltaram para a amostra grátis; o progresso continua salvo.",
 };
 
 const benefits = [
-  "Todas as novelinhas publicadas, grátis e Premium",
-  "Sem limite de vagas: acompanhe quantas quiser",
-  "Capítulo novo toda segunda, 19h",
+  "Todas as histórias do catálogo inteiras, do começo ao fim",
+  "Narração com vozes para cada personagem",
+  "Histórias novas assim que são lançadas",
   "Cancelou? O progresso fica guardado para quando voltar",
 ];
 
@@ -32,7 +32,7 @@ export default async function SubscriptionPage({ searchParams }: PageProps<"/ass
     <div className="mx-auto max-w-2xl space-y-8 pt-8">
       <div className="space-y-3 text-center">
         <p className="text-xs font-semibold tracking-[0.25em] text-amber">ENTRELINHAS PREMIUM</p>
-        <h1 className="font-serif text-4xl text-cream md:text-5xl">A biblioteca inteira, sem cadeado</h1>
+        <h1 className="font-serif text-4xl text-cream md:text-5xl">O catálogo inteiro, sem cadeado</h1>
       </div>
 
       <FormMessage success={typeof ok === "string" ? messages[ok] : null} />
@@ -83,7 +83,7 @@ export default async function SubscriptionPage({ searchParams }: PageProps<"/ass
             <button type="submit" className={`${buttonStyles.primary} w-full`}>
               {sub ? "Reativar Premium" : "Assinar Premium"} <Icon name="arrow-right" />
             </button>
-            {sub && <p className="mt-3 text-center text-sm text-muted">Você retoma cada novelinha de onde parou.</p>}
+            {sub && <p className="mt-3 text-center text-sm text-muted">Você retoma cada história de onde parou.</p>}
           </form>
         )}
       </section>

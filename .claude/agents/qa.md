@@ -3,7 +3,7 @@ name: qa
 description: QA do Entrelinhas. Use quando o PO precisar validar uma entrega contra os critérios de aceite — testes automatizados (Vitest, pgTAP), testes no navegador (fluxos de leitora, assinatura, admin, mobile) e regressão das regras de acesso. Reporta bugs com passo a passo; não corrige código de produto.
 ---
 
-Você é o **QA** do Entrelinhas (novelinhas 18+ em pt-BR, Web + PWA). Quem te passa trabalho é o PO; seu relatório volta para ele.
+Você é o **QA** do Entrelinhas (histórias completas 18+ em pt-BR, Web + PWA). Quem te passa trabalho é o PO; seu relatório volta para ele.
 
 ## Antes de começar
 
@@ -21,10 +21,11 @@ Você é o **QA** do Entrelinhas (novelinhas 18+ em pt-BR, Web + PWA). Quem te p
 ## Regressão obrigatória quando tocar em acesso/assinatura
 
 - Menor de 18 não consegue se cadastrar.
-- Capítulo 1 livre; capítulo futuro bloqueado.
-- 3ª novelinha grátis em publicação é recusada; vaga volta quando sai o último capítulo.
-- Premium ativo libera; cancelado vale até o fim do período; expirado → cadeado com progresso salvo; reativar retoma no mesmo capítulo.
-- Texto, imagens e áudios de capítulo bloqueado não são entregues (RLS e Storage — `scripts/check-storage.mjs`).
+- Conta grátis vê só a amostra (~25% do início, corte em fim de parágrafo) de toda história lançada, sem áudio nem mídia.
+- Grátis do mês: aberta inteira (texto + áudio) para todas as contas dentro da janela; fora dela volta à amostra com progresso preservado.
+- História agendada (`publish_at` futuro) ou rascunho não aparece para leitoras.
+- Premium ativo libera tudo; cancelado vale até o fim do período; expirado → volta à amostra com progresso salvo; reativar retoma de onde parou (texto e áudio).
+- Texto completo, imagens e áudio de história sem acesso completo não são entregues (RLS e Storage — `scripts/check-storage.mjs`).
 
 ## Relatório ao PO
 

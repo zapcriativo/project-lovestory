@@ -3,11 +3,13 @@
 import { useActionState, useState } from "react";
 import { startGeneration } from "@/lib/actions/generation";
 import { estimateCostUsd } from "@/lib/ai/estimate";
-import { buttonStyles, cx, FormMessage, Icon } from "@/components/ui";
+import { MAX_MINUTES, MIN_MINUTES, planParts } from "@/lib/ai/length";
+import { wordsForMinutes } from "@/lib/story-text";
+import { buttonStyles, cx, FormMessage, Icon, inputStyles } from "@/components/ui";
 
-const textareaClass =
-  "w-full rounded-lg border border-line bg-plum px-3.5 py-2.5 text-cream placeholder:text-muted/60 focus:border-rose focus:outline-none focus:ring-2 focus:ring-rose/30";
-const selectClass = "w-full rounded-lg border border-line bg-plum px-3 py-2.5 text-cream";
+const textareaClass = inputStyles;
+const selectClass = inputStyles;
+const SHORTCUTS = [5, 10, 15, 20, 30] as const;
 
 type ModelOption = { id: string; label: string; price: string };
 
@@ -18,6 +20,7 @@ export function GenerateForm({
   defaultTextModel,
   imageModel,
   ttsModel,
+  characters,
 }: {
   enabled: boolean;
   ambientSeconds: number;
@@ -25,10 +28,22 @@ export function GenerateForm({
   defaultTextModel: string;
   imageModel: string;
   ttsModel: string;
+  characters: { id: string; name: string; kind: "individual" | "couple"; status: "draft" | "published"; stories: number }[];
 }) {
   const [state, action, pending] = useActionState(startGeneration, null);
-  const [opts, setOpts] = useState({ chapters: 6, words: 1000, images: true, narration: true, ambient: true });
-  const cost = estimateCostUsd({ ...opts, ambientSeconds }, { image: imageModel, tts: ttsModel });
+  const [castIds, setCastIds] = useState<string[]>([]);
+  const [opts, setOpts] = useState({ minutes: 10, images: true, narration: true, ambient: true });
+  // Campo livre: pode ficar vazio/fora da faixa enquanto a pessoa digita; a estimativa usa o valor válido mais próximo.
+  const [minutesText, setMinutesText] = useState("10");
+  const typed = Number(minutesText);
+  const minutesValid = Number.isInteger(typed) && typed >= MIN_MINUTES && typed <= MAX_MINUTES;
+  const minutes = minutesValid ? typed : opts.minutes;
+  const plan = planParts(minutes);
+  const cost = estimateCostUsd({ ...opts, minutes, ambientSeconds }, { image: imageModel, tts: ttsModel });
+  const setMinutes = (m: number) => {
+    setMinutesText(String(m));
+    setOpts({ ...opts, minutes: m });
+  };
 
   return (
     <form action={action} className="space-y-5">
@@ -58,39 +73,92 @@ export function GenerateForm({
         </span>
       </label>
 
-      <div className="grid gap-4 sm:grid-cols-4">
-        <label className="block space-y-1.5">
-          <span className="text-sm font-medium text-cream">Capítulos</span>
-          <input
-            name="chapters"
-            type="number"
-            min={1}
-            max={12}
-            value={opts.chapters}
-            onChange={(e) => setOpts({ ...opts, chapters: Number(e.target.value) || 1 })}
-            className={selectClass}
-          />
-        </label>
-        <label className="block space-y-1.5">
-          <span className="text-sm font-medium text-cream">Palavras/cap.</span>
-          <input
-            name="words"
-            type="number"
-            min={400}
-            max={2000}
-            step={100}
-            value={opts.words}
-            onChange={(e) => setOpts({ ...opts, words: Number(e.target.value) || 1000 })}
-            className={selectClass}
-          />
-        </label>
-        <label className="block space-y-1.5">
-          <span className="text-sm font-medium text-cream">Plano</span>
-          <select name="tier" defaultValue="free" className={selectClass}>
-            <option value="free">Grátis</option>
-            <option value="premium">Premium</option>
-          </select>
-        </label>
+      {characters.length > 0 && (
+        <fieldset className="space-y-2">
+          <legend className="mb-1 text-sm font-medium text-cream">Elenco existente (até 4)</legend>
+          <p className="text-xs text-muted">
+            Personagens já cadastradas voltam na nova história com o mesmo nome, idade e aparência. A IA pode criar outras novas, que nascem como rascunho.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {characters.map((c) => {
+              const checked = castIds.includes(c.id);
+              const full = !checked && castIds.length >= 4;
+              return (
+                <label
+                  key={c.id}
+                  className={cx(
+                    "flex min-h-9 cursor-pointer items-center gap-2 rounded-full border px-3 py-1 text-sm",
+                    checked ? "border-rose bg-rose/15 text-cream" : "border-line text-cream",
+                    full && "cursor-not-allowed opacity-50",
+                  )}
+                >
+                  <input
+                    type="checkbox"
+                    name="cast_ids"
+                    value={c.id}
+                    checked={checked}
+                    disabled={full}
+                    onChange={(e) => setCastIds(e.target.checked ? [...castIds, c.id] : castIds.filter((x) => x !== c.id))}
+                    className="sr-only"
+                  />
+                  {c.name}
+                  {c.kind === "couple" && <span className="text-xs text-muted">casal</span>}
+                  {c.status === "draft" && <span className="text-xs text-amber">rascunho</span>}
+                  {c.stories === 0 && <span className="text-xs text-muted">sem história</span>}
+                </label>
+              );
+            })}
+          </div>
+        </fieldset>
+      )}
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="space-y-1.5">
+          <label htmlFor="gen-minutes" className="text-sm font-medium text-cream">
+            Duração (minutos de narração)
+          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              id="gen-minutes"
+              name="minutes"
+              type="number"
+              inputMode="numeric"
+              required
+              min={MIN_MINUTES}
+              max={MAX_MINUTES}
+              step={1}
+              value={minutesText}
+              onChange={(e) => {
+                setMinutesText(e.target.value);
+                const n = Number(e.target.value);
+                if (Number.isInteger(n) && n >= MIN_MINUTES && n <= MAX_MINUTES) setOpts({ ...opts, minutes: n });
+              }}
+              aria-describedby="gen-minutes-hint"
+              className={cx(inputStyles, "w-24")}
+            />
+            <div className="flex gap-1.5" role="group" aria-label="Atalhos de duração">
+              {SHORTCUTS.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setMinutes(m)}
+                  aria-pressed={minutesValid && typed === m}
+                  className={cx(
+                    "min-h-9 rounded-full border px-3 text-sm transition",
+                    minutesValid && typed === m ? "border-rose bg-rose font-semibold text-night" : "border-line text-cream hover:border-rose/70",
+                  )}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          </div>
+          <span id="gen-minutes-hint" className={cx("block text-xs", minutesValid ? "text-muted" : "text-amber")}>
+            {minutesValid
+              ? `~${wordsForMinutes(minutes).toLocaleString("pt-BR")} palavras${plan.parts > 1 ? `, escritas em ${plan.parts} etapas` : ""}`
+              : `Entre ${MIN_MINUTES} e ${MAX_MINUTES} minutos.`}
+          </span>
+        </div>
         <label className="block space-y-1.5">
           <span className="text-sm font-medium text-cream">Intensidade</span>
           <select name="intensity" defaultValue="media" className={selectClass}>
@@ -111,7 +179,7 @@ export function GenerateForm({
           ))}
         </select>
         <span className="block text-xs text-muted">
-          Todos sem censura. O texto custa centavos por novelinha em qualquer um; compare a qualidade em português gerando o mesmo tema.
+          Todos sem censura. O texto custa centavos por história em qualquer um; compare a qualidade em português gerando o mesmo tema.
         </span>
       </label>
 
@@ -119,9 +187,9 @@ export function GenerateForm({
         <legend className="mb-1 text-sm font-medium text-cream">Gerar também</legend>
         {(
           [
-            ["images", "Uma imagem por capítulo", "inserida depois do primeiro terço do texto"],
-            ["narration", "Narração de cada capítulo", "voz em português, player no topo do leitor"],
-            ["ambient", "Som ambiente por capítulo", `${ambientSeconds}s em loop, a leitora liga e desliga`],
+            ["images", "Uma imagem de cena", "inserida depois de ~40% do texto (fora da amostra grátis)"],
+            ["narration", "Narração da história inteira", "vozes em português, só para quem tem acesso completo"],
+            ["ambient", "Som ambiente", `${ambientSeconds}s em loop, a leitora liga e desliga`],
           ] as const
         ).map(([key, label, hint]) => (
           <label key={key} className="flex items-start gap-3 rounded-lg border border-line/60 bg-plum/60 px-3 py-2.5 text-sm">
@@ -142,13 +210,14 @@ export function GenerateForm({
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber/40 bg-amber/10 px-4 py-3 text-sm">
         <span className="text-cream">
           Custo estimado na Venice: <strong>~US$ {cost.toFixed(2)}</strong>
+          <span className="text-muted"> · {minutes} min</span>
         </span>
         <span className="text-xs text-muted">Leva alguns minutos. Mantenha a página aberta.</span>
       </div>
 
       <FormMessage error={state?.error} />
-      <button type="submit" disabled={!enabled || pending} className={cx(buttonStyles.primary, "w-full sm:w-auto")}>
-        <Icon name="sparkle" /> {pending ? "Preparando…" : "Gerar novelinha"}
+      <button type="submit" disabled={!enabled || pending || !minutesValid} className={cx(buttonStyles.primary, "w-full sm:w-auto")}>
+        <Icon name="sparkle" /> {pending ? "Preparando…" : "Gerar história"}
       </button>
     </form>
   );

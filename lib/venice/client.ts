@@ -1,6 +1,9 @@
 import "server-only";
 import { COVER_NEGATIVE_PROMPT } from "@/lib/venice/cover-prompt";
 import { DEFAULT_TEXT_MODEL } from "@/lib/ai/models";
+import { DEFAULT_TTS_MODEL, defaultNarratorVoice, isMultiVoiceModel } from "@/lib/ai/voices";
+
+export { DEFAULT_TTS_MODEL, isMultiVoiceModel };
 
 // Cliente da API da Venice: texto, imagem, voz e áudio (fila assíncrona).
 // Modelos e vozes vêm do .env para poder trocar sem mexer no código.
@@ -10,9 +13,15 @@ const BASE = process.env.VENICE_BASE_URL || "https://api.venice.ai/api/v1";
 export const veniceModels = {
   text: () => process.env.VENICE_TEXT_MODEL || DEFAULT_TEXT_MODEL,
   image: () => process.env.VENICE_IMAGE_MODEL || "flux-2-pro",
-  // Kokoro: barato (US$ 3,50 por 1M caracteres) e com vozes pt-BR (pf_dora, pm_alex, pm_santa).
-  tts: () => process.env.VENICE_TTS_MODEL || "tts-kokoro",
-  ttsVoice: () => process.env.VENICE_TTS_VOICE || "pf_dora",
+  // xAI TTS v1 (US$ 18,75 por 1M caracteres): 26 vozes e pausas `[pause]`/`[long-pause]`, uma voz por
+  // personagem. MiniMax Speech-02 HD (US$ 125) também tem vozes por personagem; Kokoro (US$ 3,50), uma só.
+  // Vozes por modelo: lib/ai/voices.ts.
+  tts: () => process.env.VENICE_TTS_MODEL || DEFAULT_TTS_MODEL,
+  // Voz única (modelos sem vozes por personagem) ou narrador padrão quando a história não tem um.
+  ttsVoice: () => {
+    const model = process.env.VENICE_TTS_MODEL || DEFAULT_TTS_MODEL;
+    return process.env.VENICE_TTS_VOICE || defaultNarratorVoice(model) || "pf_dora";
+  },
   ttsLanguage: () => process.env.VENICE_TTS_LANGUAGE || "pt",
   sfx: () => process.env.VENICE_SFX_MODEL || "elevenlabs-sound-effects-v2",
   sfxSeconds: () => Number(process.env.VENICE_SFX_SECONDS || 20),
@@ -71,7 +80,11 @@ function usesAspectRatio(model: string) {
   return /qwen|nano-banana|gpt-image|grok|flux/i.test(model);
 }
 
-const SIZES = { "3:4": { width: 896, height: 1196 }, "16:9": { width: 1344, height: 768 } } as const;
+const SIZES = {
+  "3:4": { width: 896, height: 1196 },
+  "16:9": { width: 1344, height: 768 },
+  "1:1": { width: 1024, height: 1024 },
+} as const;
 
 export async function generateImages(
   prompt: string,
@@ -168,7 +181,7 @@ export async function chat(
   const choice = json.choices?.[0];
   const content = choice?.message?.content ?? "";
   if (choice?.finish_reason === "length") {
-    throw new VeniceError("A resposta da IA foi cortada pelo limite de tamanho. Tente de novo (ou reduza as palavras por capítulo).", 200);
+    throw new VeniceError("A resposta da IA foi cortada pelo limite de tamanho. Tente de novo (ou reduza a duração da história).", 200);
   }
   if (choice?.finish_reason === "content_filter") {
     throw new VeniceError("O modelo de texto recusou o conteúdo. Use um modelo sem censura ou ajuste o contexto.", 422);
@@ -183,18 +196,17 @@ export { parseJsonLoose } from "@/lib/ai/json";
 
 export const TTS_MAX_CHARS = 4000;
 
-export async function speech(input: string): Promise<Buffer> {
-  const res = await venice(
-    "/audio/speech",
-    {
-      model: veniceModels.tts(),
-      input,
-      voice: veniceModels.ttsVoice(),
-      language: veniceModels.ttsLanguage(),
-      response_format: "mp3",
-    },
-    180_000,
-  );
+export async function speech(input: string, { voice, model }: { voice?: string; model?: string } = {}): Promise<Buffer> {
+  const ttsModel = model || veniceModels.tts();
+  const body: Record<string, unknown> = {
+    model: ttsModel,
+    input,
+    voice: voice || veniceModels.ttsVoice(),
+    response_format: "mp3",
+  };
+  // O MiniMax detecta o idioma sozinho (a API não lista `language` para ele); Kokoro precisa dele.
+  if (!isMultiVoiceModel(ttsModel)) body.language = veniceModels.ttsLanguage();
+  const res = await venice("/audio/speech", body, 180_000);
   return Buffer.from(await res.arrayBuffer());
 }
 

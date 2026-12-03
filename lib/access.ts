@@ -1,43 +1,75 @@
-// Espelho, para a interface, da função SQL public.can_read_chapter.
-// A decisão que vale é a do banco (RLS); isto só escolhe o que mostrar.
+// Espelho, para a interface, da função SQL public.story_access (migration 20261207000000).
+// A decisão que vale é a do banco (RLS + story_sample); isto só escolhe o que mostrar.
+//
+//   Premium (ou cancelada dentro do período) ......... completo (texto + áudio)
+//   grátis do mês, com a janela vigente .............. completo (texto + áudio) para qualquer conta logada
+//   conta grátis ...................................... amostra (~25% do texto), sem áudio
+//   história não lançada / sem conta / sem 18+ ....... nada
 
-export type Tier = "free" | "premium";
-export type LibraryVia = "free_slot" | "premium";
+export type AccessLevel = "full" | "sample" | "none";
+export type AccessReason =
+  | "admin"
+  | "premium"
+  | "free_month" // grátis do mês dentro da janela
+  | "free_plan" // conta grátis: só a amostra
+  | "not_released" // rascunho ou publish_at no futuro
+  | "signed_out"; // sem conta, ou conta sem 18+ confirmado
 
-export type ChapterState =
-  | "readable"
-  | "upcoming" // ainda não publicado
-  | "needs_follow" // grátis em publicação: precisa ocupar uma vaga
-  | "slots_full" // grátis em publicação, mas as 2 vagas estão ocupadas
-  | "premium_locked"; // precisa de assinatura
+export type StoryAccess = {
+  level: AccessLevel;
+  reason: AccessReason;
+  /** Narração/som ambiente disponíveis (só com acesso completo). */
+  audio: boolean;
+};
 
-export interface AccessContext {
-  tier: Tier;
-  isComplete: boolean;
-  hasPremium: boolean;
-  followedVia: LibraryVia | null;
-  freeSlotsUsed: number;
-  freeSlotLimit: number;
+export type FreeWindow = { startsAt: string; endsAt: string };
+
+export interface AccessInput {
+  signedIn: boolean;
+  /** Conta com 18+ confirmado (profiles.adult_confirmed_at + status). Padrão: true quando há conta. */
+  isAdult?: boolean;
   isAdmin?: boolean;
+  hasPremium: boolean;
+  status: "draft" | "published" | null;
+  publishAt: string | null;
+  /** Janela da grátis do mês desta história (a vigente, se houver). */
+  freeWindow?: FreeWindow | null;
 }
 
-export function chapterState(
-  chapter: { number: number; publish_at: string | null },
-  ctx: AccessContext,
-  now: Date = new Date(),
-): ChapterState {
-  if (ctx.isAdmin) return "readable";
-  if (!chapter.publish_at || new Date(chapter.publish_at) > now) return "upcoming";
-  if (chapter.number === 1) return "readable";
-  if (ctx.hasPremium) return "readable";
-  if (ctx.tier === "premium") return "premium_locked";
-  if (ctx.isComplete || ctx.followedVia === "free_slot") return "readable";
-  return ctx.freeSlotsUsed >= ctx.freeSlotLimit ? "slots_full" : "needs_follow";
+export function isReleased(story: { status: string | null; publishAt: string | null }, now: Date = new Date()) {
+  return story.status === "published" && !!story.publishAt && new Date(story.publishAt) <= now;
 }
 
-/** Na biblioteca: a novelinha está com cadeado para esta pessoa? */
-export function isLockedInLibrary(ctx: AccessContext): boolean {
-  if (ctx.isAdmin || ctx.hasPremium) return false;
-  if (ctx.tier === "premium") return true;
-  return !(ctx.isComplete || ctx.followedVia === "free_slot");
+export function isFreeWindowActive(window: FreeWindow | null | undefined, now: Date = new Date()) {
+  return !!window && new Date(window.startsAt) <= now && now < new Date(window.endsAt);
+}
+
+const full = (reason: AccessReason): StoryAccess => ({ level: "full", reason, audio: true });
+
+export function storyAccess(input: AccessInput, now: Date = new Date()): StoryAccess {
+  if (!input.signedIn) return { level: "none", reason: "signed_out", audio: false };
+  if (input.isAdmin) return full("admin");
+  if (input.isAdult === false) return { level: "none", reason: "signed_out", audio: false };
+  if (!isReleased({ status: input.status, publishAt: input.publishAt }, now)) return { level: "none", reason: "not_released", audio: false };
+  if (input.hasPremium) return full("premium");
+  if (isFreeWindowActive(input.freeWindow, now)) return full("free_month");
+  return { level: "sample", reason: "free_plan", audio: false };
+}
+
+/** Na biblioteca/cards: mostra cadeado quando a pessoa só tem a amostra. */
+export function isLocked(access: StoryAccess): boolean {
+  return access.level !== "full";
+}
+
+/**
+ * Progresso salvo é sempre sobre o TEXTO COMPLETO (0–1). Na amostra, a rolagem vai de 0 a 1 dentro dela:
+ * converte com a proporção que a amostra cobre (`sample_ratio` de story_sample).
+ */
+export function samplePositionToFull(samplePosition: number, sampleRatio: number): number {
+  return Math.min(1, Math.max(0, samplePosition) * Math.max(0, sampleRatio));
+}
+
+export function fullPositionToSample(fullPosition: number, sampleRatio: number): number {
+  if (sampleRatio <= 0) return 0;
+  return Math.min(1, Math.max(0, fullPosition) / sampleRatio);
 }

@@ -10,18 +10,37 @@ function fmt(seconds: number) {
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
-export function AudioPlayer({ src, label, compact }: { src: string; label: string; compact?: boolean }) {
+export function AudioPlayer({
+  src,
+  label,
+  compact,
+  onPlayingChange,
+}: {
+  src: string;
+  label: string;
+  compact?: boolean;
+  /** Avisa quando começa/pausa/termina (ex.: para o som ambiente acompanhar a narração). */
+  onPlayingChange?: (playing: boolean) => void;
+}) {
   const ref = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  // Sempre a versão mais recente do callback, sem religar os ouvintes do <audio>.
+  const notify = useRef(onPlayingChange);
+  useEffect(() => {
+    notify.current = onPlayingChange;
+  });
 
   useEffect(() => {
     const audio = ref.current;
     if (!audio) return;
     const onTime = () => setTime(audio.currentTime);
     const onMeta = () => setDuration(audio.duration);
-    const onEnd = () => setPlaying(false);
+    const onEnd = () => {
+      setPlaying(false);
+      notify.current?.(false);
+    };
     audio.addEventListener("timeupdate", onTime);
     audio.addEventListener("loadedmetadata", onMeta);
     audio.addEventListener("durationchange", onMeta);
@@ -42,16 +61,27 @@ export function AudioPlayer({ src, label, compact }: { src: string; label: strin
     if (audio.paused) {
       // Pausa outros áudios da página.
       document.querySelectorAll("audio:not([data-ambient])").forEach((a) => a !== audio && (a as HTMLAudioElement).pause());
-      audio.play().then(() => setPlaying(true)).catch(() => setPlaying(false));
+      onPlayingChange?.(true); // dentro do clique, para o ambiente também poder tocar
+      audio
+        .play()
+        .then(() => setPlaying(true))
+        .catch(() => {
+          setPlaying(false);
+          onPlayingChange?.(false);
+        });
     } else {
       audio.pause();
       setPlaying(false);
+      onPlayingChange?.(false);
     }
   };
 
   return (
     <div className={cx("flex items-center gap-3 rounded-xl border border-line/60 bg-plum", compact ? "px-3 py-2" : "px-4 py-3")}>
-      <audio ref={ref} src={src} preload="metadata" onPause={() => setPlaying(false)} />
+      <audio ref={ref} src={src} preload="metadata" onPause={() => {
+          setPlaying(false);
+          notify.current?.(false); // pausa pelos controles do sistema também desliga o ambiente
+        }} />
       <button
         type="button"
         onClick={toggle}

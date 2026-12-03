@@ -6,18 +6,22 @@ import { createClient } from "@/lib/supabase/server";
 import { cancelGeneration, retryGeneration, skipFailedStep } from "@/lib/actions/generation";
 import type { GenerationSettings } from "@/lib/ai/prompts";
 import { StoryCover } from "@/components/story-cover";
-import { buttonStyles, cx, FormMessage, Icon } from "@/components/ui";
+import { Badge, buttonStyles, cx, FormMessage, Icon } from "@/components/ui";
 import { GenerationRunner } from "./runner";
 
 export const metadata: Metadata = { title: "Geração" };
-// Cada passo (capítulo, narração…) pode levar mais que o padrão em produção.
+// Cada passo (parte do texto, lote da narração…) pode levar mais que o padrão em produção.
 export const maxDuration = 300;
 
+// chapter_text/chapter_image/outline: passos do modelo antigo (capítulos), só aparecem em gerações antigas.
 const kindLabel = {
   bible: "Bíblia da história (título, personagens, roteiro)",
+  outline: "Roteiro (modelo antigo)",
   cover: "Capa",
-  chapter_text: "Texto",
-  chapter_image: "Imagem",
+  part_text: "Texto",
+  scene_image: "Imagem de cena",
+  chapter_text: "Texto (modelo antigo)",
+  chapter_image: "Imagem (modelo antigo)",
   narration: "Narração",
   ambient: "Som ambiente",
 } as const;
@@ -42,12 +46,29 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
   ]);
   if (!job) notFound();
 
+  // Elenco da história gerada: existentes (existing_slug) e novas (nascem como rascunho, para revisar).
+  const { data: castLinks } = job.story_id
+    ? await supabase.from("story_characters").select("role, characters(id, name, slug, status, kind)").eq("story_id", job.story_id)
+    : { data: [] };
+  const bibleCast = ((job.bible as { characters?: { existing_slug?: string | null }[] } | null)?.characters ?? []);
+  const existingSlugs = new Set(bibleCast.flatMap((c) => (c.existing_slug ? [c.existing_slug] : [])));
+  const cast = (castLinks ?? []).flatMap((l) => {
+    const c = l.characters as unknown as { id: string; name: string; slug: string; status: "draft" | "published"; kind: string } | null;
+    return c ? [{ ...c, role: l.role, isNew: !existingSlugs.has(c.slug) && c.status === "draft" }] : [];
+  });
+
   const story = job.stories as unknown as { id: string; slug: string; title: string; tagline: string | null; cover_path: string | null; cover_alt: string | null; status: string } | null;
-  const settings = job.settings as unknown as GenerationSettings;
+  // `models` é gravado junto com as configurações na criação do job (lib/ai/pipeline.ts).
+  const settings = job.settings as unknown as GenerationSettings & { models?: { tts?: string; text?: string } };
   const all = steps ?? [];
   const finished = all.filter((s) => s.status === "done" || s.status === "skipped").length;
   const failed = all.find((s) => s.status === "failed");
-  const canSkip = failed && failed.kind !== "bible" && failed.kind !== "chapter_text";
+  const canSkip = failed && failed.kind !== "bible" && failed.kind !== "part_text";
+  // Narração em andamento: result = { done, plan[] } → "N de M trechos".
+  const narrationProgress = (r: unknown) => {
+    const p = r as { done?: number; plan?: unknown[] } | null;
+    return p && typeof p.done === "number" && Array.isArray(p.plan) && p.plan.length ? { done: p.done, total: p.plan.length } : null;
+  };
 
   return (
     <div className="space-y-8">
@@ -59,18 +80,27 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
         {story && <StoryCover story={story} sizes="220px" className="w-full max-w-[220px] ring-1 ring-line" />}
         <div className="space-y-4">
           <div>
-            <p className="text-xs font-semibold tracking-[0.2em] text-rose">RASCUNHO GERADO POR IA</p>
+            <p className="text-xs font-semibold tracking-[0.2em] text-rose">{settings.narrationOnly ? "NOVA NARRAÇÃO" : "RASCUNHO GERADO POR IA"}</p>
             <h1 className="font-serif text-3xl text-cream">{story?.title ?? "Gerando…"}</h1>
             {story?.tagline && <p className="mt-1 text-muted">{story.tagline}</p>}
           </div>
           <p className="text-sm text-muted">
             <strong className="text-cream">Tema:</strong> {job.theme}
           </p>
-          <p className="text-xs text-muted">
-            {settings.chapters} capítulos · ~{settings.wordsPerChapter} palavras · {settings.tier === "premium" ? "Premium" : "Grátis"} · intensidade{" "}
-            {settings.intensity} · texto: <code>{settings.textModel ?? "padrão"}</code> · custo de texto registrado: US${" "}
-            {Number(job.cost_usd).toFixed(3)}
-          </p>
+          {settings.narrationOnly ? (
+            // Renarrar: não há passo de texto, então o que importa é o modelo de voz.
+            <p className="text-xs text-muted">
+              Só narração · voz: <code>{settings.models?.tts ?? "padrão"}</code> · custo registrado: <span className="whitespace-nowrap">US$ {Number(job.cost_usd).toFixed(3)}</span>
+            </p>
+          ) : (
+            <p className="text-xs text-muted">
+              {settings.targetMinutes
+                ? `~${settings.targetMinutes} min · ~${(settings.parts * settings.wordsPerPart).toLocaleString("pt-BR")} palavras${settings.parts > 1 ? ` em ${settings.parts} etapas` : ""}`
+                : "Geração antiga"}{" "}
+              · intensidade {settings.intensity} · texto: <code>{settings.textModel ?? "padrão"}</code> · custo de texto registrado:{" "}
+              <span className="whitespace-nowrap">US$ {Number(job.cost_usd).toFixed(3)}</span>
+            </p>
+          )}
 
           <div className="space-y-1.5">
             <div className="flex justify-between text-sm">
@@ -83,6 +113,26 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
               <div className="h-full rounded-full bg-rose transition-[width]" style={{ width: `${(finished / Math.max(1, all.length)) * 100}%` }} />
             </div>
           </div>
+
+          {cast.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-xs font-semibold tracking-widest text-muted">ELENCO</p>
+              <ul className="flex flex-wrap gap-2">
+                {cast.map((c) => (
+                  <li key={c.id}>
+                    <Link
+                      href={`/admin/personagens/${c.id}`}
+                      className="inline-flex min-h-9 items-center gap-2 rounded-full border border-line px-3 py-1 text-sm text-cream hover:border-rose/70"
+                    >
+                      {c.name}
+                      {c.isNew && <Badge tone="amber">Nova · revisar</Badge>}
+                      {!c.isNew && c.status === "draft" && <Badge>Rascunho</Badge>}
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {job.status === "running" && <GenerationRunner jobId={job.id} />}
           {job.status === "failed" && (
@@ -108,10 +158,24 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
           )}
           {job.status === "done" && story && (
             <div className="flex flex-wrap items-center gap-3 rounded-xl border border-rose/40 bg-rose/10 px-4 py-3 text-sm">
-              <p className="flex-1 text-cream">Pronta! Revise os capítulos, defina a estreia, agende a temporada e mude o status para Publicada.</p>
-              <Link href={`/admin/historias/${story.id}`} className={buttonStyles.primary}>
-                Revisar e publicar
-              </Link>
+              <p className="min-w-48 flex-1 text-cream">
+                {settings.narrationOnly
+                  ? "Narração nova pronta e já no ar no lugar da antiga."
+                  : "Pronta! Revise o texto, confira as vozes das personagens e agende o lançamento."}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {!settings.narrationOnly && (
+                  <Link href={`/admin/historias/${story.id}/texto`} className={buttonStyles.outline}>
+                    Revisar texto
+                  </Link>
+                )}
+                <Link href={`/admin/historias/${story.id}#vozes`} className={buttonStyles.outline}>
+                  Vozes
+                </Link>
+                <Link href={`/admin/historias/${story.id}`} className={buttonStyles.primary}>
+                  {settings.narrationOnly ? "Voltar para a história" : "Revisar e publicar"}
+                </Link>
+              </div>
             </div>
           )}
           {job.status === "canceled" && <FormMessage error="Geração cancelada. O que já foi gerado ficou no rascunho." />}
@@ -140,14 +204,35 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
             </span>
             <span className="flex-1">
               <span className={s.status === "done" ? "text-cream" : "text-muted"}>
-                {s.chapter_number ? `Cap. ${s.chapter_number} · ` : ""}
                 {kindLabel[s.kind]}
+                {s.part_number && settings.parts > 1 && s.kind === "part_text" ? ` · etapa ${s.part_number} de ${settings.parts}` : ""}
               </span>
+              {s.kind === "narration" && s.status !== "done" && (() => {
+                const p = narrationProgress(s.result);
+                if (!p) return null;
+                return (
+                  <span className="mt-1.5 block max-w-xs space-y-1">
+                    <span className="block text-xs text-cream">
+                      {p.done} de {p.total} trechos
+                    </span>
+                    <span
+                      className="block h-1.5 overflow-hidden rounded-full bg-wine-soft"
+                      role="progressbar"
+                      aria-valuenow={p.done}
+                      aria-valuemin={0}
+                      aria-valuemax={p.total}
+                      aria-label="Trechos narrados"
+                    >
+                      <span className="block h-full rounded-full bg-rose transition-[width]" style={{ width: `${(p.done / p.total) * 100}%` }} />
+                    </span>
+                  </span>
+                );
+              })()}
               {s.status === "waiting" && <span className="ml-2 text-xs text-muted">na fila da Venice</span>}
               {s.error && <span className="block text-xs text-amber">{s.error}</span>}
             </span>
-            {s.status === "done" && s.chapter_number && s.kind === "chapter_text" && story && (
-              <Link href={`/admin/historias/${story.id}/capitulos/${s.chapter_number}`} className="text-xs text-rose hover:underline">
+            {s.status === "done" && s.kind === "part_text" && story && (
+              <Link href={`/admin/historias/${story.id}/texto`} className="text-xs text-rose hover:underline">
                 ver
               </Link>
             )}

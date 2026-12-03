@@ -14,8 +14,10 @@ export async function updateDisplayName(_prev: FormState, formData: FormData): P
   const userId = claims?.claims?.sub;
   if (!userId) return { error: "Sessão expirada. Entre novamente." };
 
-  const { error } = await supabase.from("profiles").update({ display_name: parsed.data }).eq("id", userId);
+  const { data: updated, error } = await supabase.from("profiles").update({ display_name: parsed.data }).eq("id", userId).select("id");
   if (error) return { error: "Não foi possível salvar." };
+  // Nenhuma linha: o perfil não existe mais (sessão órfã, ex.: conta apagada com a aba aberta).
+  if (!updated?.length) return { error: "Sessão expirada. Entre novamente." };
   revalidatePath("/", "layout");
   return { success: "Nome atualizado." };
 }

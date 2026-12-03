@@ -2,21 +2,21 @@ import Link from "next/link";
 import { buttonStyles, Icon } from "@/components/ui";
 
 const points = [
-  { title: "Um capítulo toda segunda", text: "Novelinhas em temporadas curtas. O próximo capítulo sai às 19h, horário de Brasília." },
-  { title: "Duas para começar, grátis", text: "Escolha até duas novelinhas gratuitas para acompanhar enquanto são publicadas." },
-  { title: "Premium abre a biblioteca", text: "Assinatura mensal libera todo o catálogo. Cancelou? Seu progresso fica guardado." },
+  { title: "Histórias inteiras, para ler ou ouvir", text: "Contos completos, de poucos minutos a uma noite inteira, com narração e uma voz para cada personagem." },
+  { title: "Comece de graça", text: "Com a conta grátis você lê o começo de todas as histórias e, todo mês, uma delas inteira, com narração." },
+  { title: "Premium abre tudo", text: "Assinatura mensal libera o catálogo completo, texto e áudio. Cancelou? Seu progresso fica guardado." },
 ];
 
 export default function LandingPage() {
   return (
     <div className="grid flex-1 items-center gap-12 py-8 lg:grid-cols-[1.1fr_1fr]">
       <section className="space-y-7">
-        <p className="text-xs font-semibold tracking-[0.25em] text-rose">NOVELINHAS PARA MAIORES DE 18</p>
+        <p className="text-xs font-semibold tracking-[0.25em] text-rose">HISTÓRIAS PARA MAIORES DE 18</p>
         <h1 className="font-serif text-5xl leading-[1.05] text-cream md:text-6xl">
           Histórias para ler <em className="text-rose">nas entrelinhas</em>.
         </h1>
         <p className="max-w-lg text-lg text-muted">
-          Romance, desejo e encontros improváveis, em português, escritos para quem gosta de esperar pelo próximo capítulo.
+          Romance, desejo e encontros improváveis, em português, para ler de uma vez ou ouvir com a luz apagada.
         </p>
         <div className="flex flex-wrap gap-3">
           <Link href="/cadastro" className={buttonStyles.primary}>

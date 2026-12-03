@@ -14,7 +14,7 @@ const SAMPLE_RATES: Record<string, number[]> = {
   v25: [11025, 12000, 8000],
 };
 
-type FrameInfo = { length: number; sideInfo: number };
+type FrameInfo = { length: number; sideInfo: number; samples: number; sampleRate: number };
 
 /** Lê o cabeçalho de um frame MPEG Layer III na posição `i`. */
 export function readFrame(b: Uint8Array, i: number): FrameInfo | null {
@@ -30,7 +30,7 @@ export function readFrame(b: Uint8Array, i: number): FrameInfo | null {
   const mono = ((b[i + 3] >> 6) & 0x03) === 3;
   const length = Math.floor(((version === "v1" ? 144 : 72) * bitrate) / sampleRate) + padding;
   const sideInfo = version === "v1" ? (mono ? 17 : 32) : mono ? 9 : 17;
-  return { length, sideInfo };
+  return { length, sideInfo, samples: version === "v1" ? 1152 : 576, sampleRate };
 }
 
 function skipId3(b: Uint8Array): number {
@@ -62,4 +62,21 @@ export function stripMp3Metadata(input: Uint8Array): Uint8Array {
 export function concatMp3(parts: Uint8Array[]): Buffer {
   if (parts.length === 1) return Buffer.from(parts[0]);
   return Buffer.concat(parts.map((p) => stripMp3Metadata(p)));
+}
+
+/** Duração em segundos, somando os frames de áudio (ignora ID3 e o frame Xing/Info). */
+export function mp3DurationSeconds(input: Uint8Array): number {
+  const audio = stripMp3Metadata(input);
+  let seconds = 0;
+  let i = 0;
+  while (i < audio.length) {
+    const frame = readFrame(audio, i);
+    if (!frame || frame.length <= 0) {
+      i++;
+      continue;
+    }
+    seconds += frame.samples / frame.sampleRate;
+    i += frame.length;
+  }
+  return seconds;
 }

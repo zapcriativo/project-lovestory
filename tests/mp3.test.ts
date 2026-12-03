@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { concatMp3, readFrame, stripMp3Metadata } from "@/lib/mp3";
+import { concatMp3, mp3DurationSeconds, readFrame, stripMp3Metadata } from "@/lib/mp3";
 
 // Frame MPEG2 Layer III, 32 kbps, 24 kHz, mono (como o Kokoro devolve): 96 bytes.
 const HEADER = [0xff, 0xf3, 0x44, 0xc4];
@@ -29,7 +29,7 @@ function file(...chunks: Uint8Array[]) {
 
 describe("mp3", () => {
   it("lê o tamanho do frame", () => {
-    expect(readFrame(frame(1), 0)).toEqual({ length: 96, sideInfo: 9 });
+    expect(readFrame(frame(1), 0)).toEqual({ length: 96, sideInfo: 9, samples: 576, sampleRate: 24000 });
     expect(readFrame(new Uint8Array([0, 0, 0, 0]), 0)).toBeNull();
   });
 
@@ -50,5 +50,13 @@ describe("mp3", () => {
   it("um pedaço só fica intacto", () => {
     const a = file(id3(20), infoFrame(), frame(1));
     expect(concatMp3([a]).length).toBe(a.length);
+  });
+
+  it("duração soma os frames de áudio (ignora ID3 e Info)", () => {
+    // MPEG2 Layer III: 576 amostras por frame a 24 kHz = 24 ms
+    expect(mp3DurationSeconds(file(id3(20), infoFrame(), frame(1), frame(2), frame(3)))).toBeCloseTo(0.072, 5);
+    const joined = concatMp3([file(frame(1), frame(2)), file(id3(10), frame(3))]);
+    expect(mp3DurationSeconds(joined)).toBeCloseTo(0.072, 5);
+    expect(mp3DurationSeconds(new Uint8Array(10))).toBe(0);
   });
 });

@@ -13,6 +13,10 @@ export type HeroSlide = {
   coverAlt: string | null;
   ctaHref: string;
   ctaLabel: string;
+  /** "15 min · narrada" */
+  meta?: string;
+  /** Só a amostra grátis para esta pessoa. */
+  locked?: boolean;
 };
 
 export function HeroCarousel({ slides }: { slides: HeroSlide[] }) {
@@ -30,7 +34,7 @@ export function HeroCarousel({ slides }: { slides: HeroSlide[] }) {
   return (
     <section
       aria-roledescription="carrossel"
-      aria-label="Séries em destaque"
+      aria-label="Histórias em destaque"
       className="relative -mx-4 overflow-hidden md:mx-0 md:rounded-2xl"
     >
       <div className="relative min-h-[420px] md:min-h-[440px]">
@@ -57,15 +61,29 @@ export function HeroCarousel({ slides }: { slides: HeroSlide[] }) {
         <div className="absolute inset-0 bg-gradient-to-t from-night via-transparent to-transparent" />
 
         <div className="relative flex min-h-[420px] max-w-xl flex-col justify-end gap-5 px-6 pb-14 md:min-h-[440px] md:px-10">
-          <p className="text-xs font-semibold tracking-[0.25em] text-cream/90">SÉRIE EM DESTAQUE</p>
+          <p className="text-xs font-semibold tracking-[0.25em] text-cream/90">EM DESTAQUE</p>
           <h1 className="font-serif text-5xl leading-[1.02] text-cream md:text-6xl">{slide.title}</h1>
           {slide.tagline && <p className="max-w-md text-lg text-cream/85">{slide.tagline}</p>}
-          <div className="flex items-center gap-3">
+          {(slide.meta || slide.locked) && (
+            <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-cream/80">
+              {slide.meta && (
+                <span className="inline-flex items-center gap-1.5">
+                  <Icon name="clock" className="size-4" /> {slide.meta}
+                </span>
+              )}
+              {slide.locked && (
+                <span className="inline-flex items-center gap-1.5">
+                  <Icon name="lock" className="size-4" /> Amostra grátis
+                </span>
+              )}
+            </p>
+          )}
+          <div className="flex flex-wrap items-center gap-3">
             <Link href={slide.ctaHref} className={buttonStyles.primary}>
               {slide.ctaLabel} <Icon name="arrow-right" />
             </Link>
-            <Link href={`/historia/${slide.slug}`} className={buttonStyles.icon} aria-label={`Ver detalhes de ${slide.title}`}>
-              <Icon name="bookmark" />
+            <Link href={`/historia/${slide.slug}`} className={buttonStyles.outline}>
+              Detalhes<span className="sr-only"> de {slide.title}</span>
             </Link>
           </div>
         </div>
