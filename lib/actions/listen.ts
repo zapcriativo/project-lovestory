@@ -1,13 +1,16 @@
 "use server";
 
+import { publicErrorMessage } from "@/lib/safe-error";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
+import { and, eq } from "drizzle-orm";
 import { requireAdmin } from "@/lib/data";
-import { createClient } from "@/lib/supabase/server";
+import { viewerDb } from "@/lib/db/client";
+import { generation_jobs, stories } from "@/lib/db/schema";
 import { createListenImagesJob, listenImagesInfo } from "@/lib/ai/pipeline";
 import { veniceEnabled } from "@/lib/venice/client";
 
-// Imagens do modo ouvir de uma história existente ("Gerar mais imagens"). Escrito com a sessão do admin (RLS:
+// Imagens do modo ouvir de uma história existente ("Gerar mais imagens"). Escrito como o admin logado (RLS:
 // só admin cria gerações, grava story_assets/story_contents e sobe arquivos em story-media). Histórias
 // publicadas só mudam por esta ação.
 
@@ -36,16 +39,21 @@ export type ListenImagesEstimate =
  * Erros: história inválida/inexistente; sem texto.
  */
 export async function estimateListenImages(storyId: string): Promise<ListenImagesEstimate> {
-  await requireAdmin();
+  const viewer = await requireAdmin();
   const parsed = z.uuid().safeParse(storyId);
   if (!parsed.success) return { ok: false, error: "História inválida." };
-  const supabase = await createClient();
-  const { data: story } = await supabase.from("stories").select("id").eq("id", parsed.data).maybeSingle();
+  const db = viewerDb(viewer.id);
+  const [story] = await db((tx) => tx.select({ id: stories.id }).from(stories).where(eq(stories.id, parsed.data)).limit(1));
   if (!story) return { ok: false, error: "História não encontrada." };
-  const info = await listenImagesInfo(supabase, parsed.data);
+  const info = await listenImagesInfo(db, parsed.data);
   if (!info.hasText) return { ok: false, error: "A história ainda não tem texto." };
-  const { data: running } = await supabase.from("generation_jobs").select("id, settings").eq("story_id", parsed.data).eq("status", "running");
-  const pending = (running ?? []).find((j) => (j.settings as { listenImagesOnly?: boolean } | null)?.listenImagesOnly);
+  const running = await db((tx) =>
+    tx
+      .select({ id: generation_jobs.id, settings: generation_jobs.settings })
+      .from(generation_jobs)
+      .where(and(eq(generation_jobs.story_id, parsed.data), eq(generation_jobs.status, "running"))),
+  );
+  const pending = running.find((j) => (j.settings as { listenImagesOnly?: boolean } | null)?.listenImagesOnly);
   return {
     ok: true,
     count: info.needed,
@@ -87,6 +95,6 @@ export async function generateListenImages(storyId: string): Promise<ListenImage
     revalidatePath(`/admin/historias/${parsed.data}`);
     return { ok: true, jobId, estimatedCostUsd: info.estimatedCostUsd, count: info.needed };
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : "Não foi possível iniciar as imagens do modo ouvir." };
+    return { ok: false, error: publicErrorMessage(e, "Não foi possível iniciar as imagens do modo ouvir.") };
   }
 }

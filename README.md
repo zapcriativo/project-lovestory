@@ -2,7 +2,7 @@
 
 Biblioteca de histórias completas para maiores de 18 anos, em português, com texto e narração, ligadas a personagens. Cada lançamento é agendado pelo admin. Web + PWA instalável.
 
-**Stack:** Next.js 16 (App Router, TypeScript, Tailwind 4) · Supabase (Auth, Postgres com RLS, Storage) · Venice AI (capas no admin).
+**Stack:** Next.js 16 (App Router, TypeScript, Tailwind 4) · Vercel + Railway (Postgres com RLS e bucket S3 privado) · Better Auth (login) · Drizzle · Venice AI (geração no admin). Deploy: [`docs/deploy.md`](docs/deploy.md).
 
 ## Rodar localmente
 
@@ -10,18 +10,19 @@ Pré-requisitos: Node 22+, pnpm, Docker.
 
 ```bash
 pnpm install
-pnpm db:start        # sobe o Supabase local (portas 563xx) e aplica migrations + seed (só as tags; sem histórias de amostra)
-cp .env.example .env.local   # preencha com as chaves impressas pelo db:start
+pnpm db:up           # sobe Postgres (127.0.0.1:56432) e S3 local (127.0.0.1:56900) em Docker
+pnpm db:reset        # aplica roles, compat, auth, migrations e seed (só as tags; sem histórias de amostra)
+cp .env.example .env.local   # use os valores locais comentados no .env.example (logins de desenvolvimento do docker-compose.db.yml)
 pnpm seed:users      # cria as contas de teste (ver scripts/seed-users.mjs)
 pnpm dev             # http://localhost:3100
 ```
 
-- Studio do banco: http://127.0.0.1:56323
-- E-mails de teste (Mailpit): http://127.0.0.1:56324
+- Banco: `psql` via `bash db/pg.sh psql` (container `entrelinhas_pg`); arquivos no S3 local, bucket `entrelinhas-media`.
+- Sem e-mail transacional: o login é e-mail + senha (Better Auth), sem confirmação por e-mail.
 
 ## Regras de negócio
 
-As regras moram no banco (`supabase/migrations`), não só na interface:
+As regras moram no banco (`supabase/migrations`, pasta herdada do início do projeto; hoje é Postgres puro), não só na interface:
 
 | Regra | Onde |
 | --- | --- |
@@ -75,9 +76,14 @@ Regras fixas de segurança ficam no prompt de sistema (`lib/ai/prompts.ts`): só
 ```bash
 pnpm test        # Vitest: amostra, acesso, duração→palavras, vozes, plano de narração, MP3
 pnpm db:test     # pgTAP: cadastro 18+, amostra, grátis do mês, Premium, RLS, Storage e personagens
+pnpm test:integration   # Vitest contra o Postgres e o S3 locais (login, withViewer, arquivos por perfil)
 node --env-file=.env.local scripts/check-storage.mjs   # smoke test do Storage, sempre grátis/grátis do mês e amostra (contas de seed:users; cria e apaga os próprios dados)
 pnpm typecheck && pnpm lint && pnpm build
 ```
+
+## Produção
+
+Vercel (app) + Railway (Postgres e bucket). Scripts em `scripts/prod/` (`pnpm prod:setup-db`, `prod:seed-admin`, `prod:copy-content`, `prod:copy-files`; todos em dry-run por padrão e só com credenciais por variável de ambiente) e passo a passo completo, com a tabela de variáveis da Vercel, em [`docs/deploy.md`](docs/deploy.md).
 
 ## Antes de lançar
 

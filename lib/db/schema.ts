@@ -1,0 +1,303 @@
+/**
+ * Espelho (só para consultas tipadas) do schema `public`. A fonte da verdade continua sendo
+ * `supabase/migrations/` (tabelas, RLS, funções): este arquivo NÃO gera migrations.
+ *
+ * Convenções:
+ *  - nomes das propriedades = nomes das colunas (snake_case), para manter o formato que o app já usava;
+ *  - timestamps viram string ISO (`tstz`), como o PostgREST devolvia;
+ *  - `numeric` vem como string (o código já usa Number(...));
+ *  - views (`story_catalog`, `character_catalog`) são `.existing()`: já existem no banco.
+ */
+import { sql } from "drizzle-orm";
+import {
+  boolean,
+  customType,
+  date,
+  integer,
+  jsonb,
+  numeric,
+  pgEnum,
+  pgTable,
+  pgView,
+  primaryKey,
+  text,
+  uuid,
+} from "drizzle-orm/pg-core";
+
+/** timestamptz como string ISO 8601 ("2026-12-04T10:00:00.000Z"): ordena por texto e o Safari entende. */
+const tstz = customType<{ data: string; driverData: string }>({
+  dataType: () => "timestamp with time zone",
+  fromDriver: (value) => new Date(value).toISOString(),
+  toDriver: (value) => value,
+});
+const now = sql`now()`;
+
+// --- Enums -------------------------------------------------------------------------------
+export const age_verification_status = pgEnum("age_verification_status", ["pending", "self_declared", "verified", "rejected"]);
+export const asset_kind = pgEnum("asset_kind", ["image", "audio", "ambient", "intimate_image", "music", "listen_image"]);
+export const character_kind = pgEnum("character_kind", ["individual", "couple"]);
+export const generation_status = pgEnum("generation_status", ["running", "paused", "done", "failed", "canceled"]);
+export const generation_step_kind = pgEnum("generation_step_kind", [
+  "bible",
+  "cover",
+  "chapter_text",
+  "chapter_image",
+  "narration",
+  "ambient",
+  "outline",
+  "part_text",
+  "scene_image",
+  "avatars",
+  "intimate_scene",
+  "intimate_image",
+  "music",
+  "listen_images",
+]);
+export const generation_step_status = pgEnum("generation_step_status", ["pending", "running", "waiting", "done", "failed", "skipped"]);
+export const story_status = pgEnum("story_status", ["draft", "published"]);
+export const subscription_status = pgEnum("subscription_status", ["active", "canceled", "past_due", "expired"]);
+export const tag_kind = pgEnum("tag_kind", ["representation", "style", "intensity"]);
+export const user_role = pgEnum("user_role", ["reader", "admin"]);
+
+// --- Tabelas -----------------------------------------------------------------------------
+export const profiles = pgTable("profiles", {
+  id: uuid("id").primaryKey().notNull(),
+  display_name: text("display_name"),
+  birth_date: date("birth_date", { mode: "string" }),
+  adult_confirmed_at: tstz("adult_confirmed_at"),
+  terms_accepted_at: tstz("terms_accepted_at"),
+  age_verification_status: age_verification_status("age_verification_status").default("pending").notNull(),
+  role: user_role("role").default("reader").notNull(),
+  created_at: tstz("created_at").default(now).notNull(),
+  updated_at: tstz("updated_at").default(now).notNull(),
+});
+
+export const subscriptions = pgTable("subscriptions", {
+  id: uuid("id").defaultRandom().primaryKey().notNull(),
+  user_id: uuid("user_id").notNull().unique(),
+  provider: text("provider").notNull(),
+  provider_ref: text("provider_ref"),
+  status: subscription_status("status").notNull(),
+  current_period_end: tstz("current_period_end").notNull(),
+  cancel_at_period_end: boolean("cancel_at_period_end").default(false).notNull(),
+  created_at: tstz("created_at").default(now).notNull(),
+  updated_at: tstz("updated_at").default(now).notNull(),
+});
+
+export const stories = pgTable("stories", {
+  id: uuid("id").defaultRandom().primaryKey().notNull(),
+  slug: text("slug").notNull().unique(),
+  title: text("title").notNull(),
+  tagline: text("tagline"),
+  synopsis: text("synopsis").default("").notNull(),
+  cover_path: text("cover_path"),
+  cover_alt: text("cover_alt"),
+  cover_brief: text("cover_brief"),
+  status: story_status("status").default("draft").notNull(),
+  featured: boolean("featured").default(false).notNull(),
+  publish_at: tstz("publish_at"),
+  created_at: tstz("created_at").default(now).notNull(),
+  updated_at: tstz("updated_at").default(now).notNull(),
+  narrator_voice: text("narrator_voice"),
+  target_minutes: integer("target_minutes"),
+  word_count: integer("word_count").default(0).notNull(),
+  narration_path: text("narration_path"),
+  narration_seconds: integer("narration_seconds"),
+  always_free: boolean("always_free").default(false).notNull(),
+});
+
+export const story_contents = pgTable("story_contents", {
+  story_id: uuid("story_id").primaryKey().notNull(),
+  body: text("body").default("").notNull(),
+  /** Coluna gerada pelo banco (story_sample_cut(body)); só leitura. */
+  sample: text("sample").generatedAlwaysAs(sql`story_sample_cut(body)`),
+  updated_at: tstz("updated_at").default(now).notNull(),
+  main_scene: jsonb("main_scene"),
+  listen_plan: jsonb("listen_plan"),
+});
+
+export const story_assets = pgTable("story_assets", {
+  id: uuid("id").defaultRandom().primaryKey().notNull(),
+  story_id: uuid("story_id").notNull(),
+  kind: asset_kind("kind").notNull(),
+  path: text("path").notNull(),
+  caption: text("caption"),
+  created_at: tstz("created_at").default(now).notNull(),
+});
+
+export const monthly_free_stories = pgTable("monthly_free_stories", {
+  id: uuid("id").defaultRandom().primaryKey().notNull(),
+  story_id: uuid("story_id").notNull(),
+  starts_at: tstz("starts_at").notNull(),
+  ends_at: tstz("ends_at").notNull(),
+  created_by: uuid("created_by"),
+  created_at: tstz("created_at").default(now).notNull(),
+});
+
+export const tags = pgTable("tags", {
+  id: uuid("id").defaultRandom().primaryKey().notNull(),
+  slug: text("slug").notNull().unique(),
+  name: text("name").notNull(),
+  kind: tag_kind("kind").notNull(),
+  sort_order: integer("sort_order").default(0).notNull(),
+});
+
+export const story_tags = pgTable(
+  "story_tags",
+  {
+    story_id: uuid("story_id").notNull(),
+    tag_id: uuid("tag_id").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.story_id, t.tag_id] })],
+);
+
+export const characters = pgTable("characters", {
+  id: uuid("id").defaultRandom().primaryKey().notNull(),
+  slug: text("slug").notNull().unique(),
+  name: text("name").notNull(),
+  kind: character_kind("kind").default("individual").notNull(),
+  origin_country: text("origin_country"),
+  age: integer("age"),
+  bio: text("bio").default("").notNull(),
+  personality: text("personality").default("").notNull(),
+  visual: text("visual").default("").notNull(),
+  avatar_path: text("avatar_path"),
+  avatar_alt: text("avatar_alt"),
+  status: story_status("status").default("draft").notNull(),
+  sort_order: integer("sort_order").default(0).notNull(),
+  created_at: tstz("created_at").default(now).notNull(),
+  updated_at: tstz("updated_at").default(now).notNull(),
+  voice: text("voice"),
+});
+
+export const character_members = pgTable(
+  "character_members",
+  {
+    couple_id: uuid("couple_id").notNull(),
+    member_id: uuid("member_id").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.couple_id, t.member_id] })],
+);
+
+export const story_characters = pgTable(
+  "story_characters",
+  {
+    story_id: uuid("story_id").notNull(),
+    character_id: uuid("character_id").notNull(),
+    role: text("role").$type<"protagonist" | "supporting">().default("protagonist").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.story_id, t.character_id] })],
+);
+
+export const character_follows = pgTable(
+  "character_follows",
+  {
+    user_id: uuid("user_id").notNull(),
+    character_id: uuid("character_id").notNull(),
+    created_at: tstz("created_at").default(now).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.user_id, t.character_id] })],
+);
+
+export const library_entries = pgTable(
+  "library_entries",
+  {
+    user_id: uuid("user_id").notNull(),
+    story_id: uuid("story_id").notNull(),
+    followed_at: tstz("followed_at").default(now).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.user_id, t.story_id] })],
+);
+
+export const reading_progress = pgTable(
+  "reading_progress",
+  {
+    user_id: uuid("user_id").notNull(),
+    story_id: uuid("story_id").notNull(),
+    /** numeric(5,4): string. */
+    position: numeric("position", { precision: 5, scale: 4 }).default("0").notNull(),
+    updated_at: tstz("updated_at").default(now).notNull(),
+    /** numeric(10,2): string. */
+    audio_seconds: numeric("audio_seconds", { precision: 10, scale: 2 }).default("0").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.user_id, t.story_id] })],
+);
+
+export const generation_jobs = pgTable("generation_jobs", {
+  id: uuid("id").defaultRandom().primaryKey().notNull(),
+  story_id: uuid("story_id"),
+  created_by: uuid("created_by"),
+  theme: text("theme").notNull(),
+  context_prompt: text("context_prompt").default("").notNull(),
+  settings: jsonb("settings").default({}).notNull(),
+  bible: jsonb("bible"),
+  status: generation_status("status").default("running").notNull(),
+  error: text("error"),
+  /** numeric(10,4): string. */
+  cost_usd: numeric("cost_usd", { precision: 10, scale: 4 }).default("0").notNull(),
+  created_at: tstz("created_at").default(now).notNull(),
+  updated_at: tstz("updated_at").default(now).notNull(),
+});
+
+export const generation_steps = pgTable("generation_steps", {
+  id: uuid("id").defaultRandom().primaryKey().notNull(),
+  job_id: uuid("job_id").notNull(),
+  position: integer("position").notNull(),
+  kind: generation_step_kind("kind").notNull(),
+  part_number: integer("part_number"),
+  status: generation_step_status("status").default("pending").notNull(),
+  attempts: integer("attempts").default(0).notNull(),
+  external_id: text("external_id"),
+  result: jsonb("result"),
+  error: text("error"),
+  started_at: tstz("started_at"),
+  finished_at: tstz("finished_at"),
+});
+
+// --- Views (já existem no banco; security_invoker, então o RLS de quem consulta vale) ---------
+export const character_catalog = pgView("character_catalog", {
+  id: uuid("id").notNull(),
+  slug: text("slug").notNull(),
+  name: text("name").notNull(),
+  kind: character_kind("kind").notNull(),
+  origin_country: text("origin_country"),
+  age: integer("age"),
+  bio: text("bio").notNull(),
+  personality: text("personality").notNull(),
+  visual: text("visual").notNull(),
+  avatar_path: text("avatar_path"),
+  avatar_alt: text("avatar_alt"),
+  status: story_status("status").notNull(),
+  sort_order: integer("sort_order").notNull(),
+  created_at: tstz("created_at").notNull(),
+  updated_at: tstz("updated_at").notNull(),
+  voice: text("voice"),
+  published_stories: integer("published_stories"),
+  origins: text("origins").array(),
+  latest_publish_at: tstz("latest_publish_at"),
+  protagonist_stories: integer("protagonist_stories"),
+}).existing();
+
+export const story_catalog = pgView("story_catalog", {
+  id: uuid("id").notNull(),
+  slug: text("slug").notNull(),
+  title: text("title").notNull(),
+  tagline: text("tagline"),
+  synopsis: text("synopsis").notNull(),
+  cover_path: text("cover_path"),
+  cover_alt: text("cover_alt"),
+  cover_brief: text("cover_brief"),
+  status: story_status("status").notNull(),
+  featured: boolean("featured").notNull(),
+  publish_at: tstz("publish_at"),
+  target_minutes: integer("target_minutes"),
+  word_count: integer("word_count").notNull(),
+  narration_seconds: integer("narration_seconds"),
+  has_narration: boolean("has_narration"),
+  created_at: tstz("created_at").notNull(),
+  updated_at: tstz("updated_at").notNull(),
+  free_since: tstz("free_since"),
+  free_until: tstz("free_until"),
+  is_free_now: boolean("is_free_now"),
+  always_free: boolean("always_free").notNull(),
+}).existing();

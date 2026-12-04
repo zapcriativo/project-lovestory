@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { getAdminCharacters } from "@/lib/data";
-import { createClient } from "@/lib/supabase/server";
+import { getAdminCharacters, getGenerationOverview } from "@/lib/data";
 import { veniceEnabled, veniceModels } from "@/lib/venice/client";
 import { textModelOptions } from "@/lib/ai/models";
 import { formatReleaseDate } from "@/lib/format";
@@ -14,18 +13,8 @@ export const metadata: Metadata = { title: "Gerar com IA" };
 const statusLabel = { running: "Gerando", paused: "Pausada", done: "Pronta para revisar", failed: "Falhou", canceled: "Cancelada" } as const;
 
 export default async function GeneratePage() {
-  const supabase = await createClient();
   const characters = await getAdminCharacters();
-  const { data: tagRows } = await supabase
-    .from("tags")
-    .select("slug, name, kind")
-    .in("kind", [...CHOOSABLE_TAG_KINDS])
-    .order("sort_order");
-  const { data: jobs } = await supabase
-    .from("generation_jobs")
-    .select("id, theme, status, created_at, cost_usd, settings, stories(title)")
-    .order("created_at", { ascending: false })
-    .limit(10);
+  const { tagRows, jobs } = await getGenerationOverview(CHOOSABLE_TAG_KINDS);
 
   return (
     <div className="grid gap-10 lg:grid-cols-[1fr_320px]">

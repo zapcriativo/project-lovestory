@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
-import { createClient } from "@/lib/supabase/server";
+import { getGenerationJob } from "@/lib/data";
 import { cancelGeneration, retryGeneration, skipFailedStep } from "@/lib/actions/generation";
 import type { GenerationSettings } from "@/lib/ai/prompts";
 import { StoryCover } from "@/components/story-cover";
@@ -64,17 +64,11 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
   const { id } = await params;
   if (!z.uuid().safeParse(id).success) notFound();
 
-  const supabase = await createClient();
-  const [{ data: job }, { data: steps }] = await Promise.all([
-    supabase.from("generation_jobs").select("*, stories(id, slug, title, tagline, cover_path, cover_alt, status)").eq("id", id).maybeSingle(),
-    supabase.from("generation_steps").select("*").eq("job_id", id).order("position"),
-  ]);
-  if (!job) notFound();
+  const found = await getGenerationJob(id);
+  if (!found) notFound();
+  const { job, steps, castLinks } = found;
 
   // Elenco da história gerada: existentes (existing_slug) e novas (nascem como rascunho, para revisar).
-  const { data: castLinks } = job.story_id
-    ? await supabase.from("story_characters").select("role, characters(id, name, slug, status, kind)").eq("story_id", job.story_id)
-    : { data: [] };
   const bibleCast = ((job.bible as { characters?: { existing_slug?: string | null }[] } | null)?.characters ?? []);
   const existingSlugs = new Set(bibleCast.flatMap((c) => (c.existing_slug ? [c.existing_slug] : [])));
   const cast = (castLinks ?? []).flatMap((l) => {

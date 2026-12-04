@@ -6,6 +6,7 @@
 // - Prazo por chamada: não começa pedido novo depois do prazo "macio" e não espera além do prazo "duro"
 //   (cada chamada é uma server action com maxDuration de 300 s; passos "running" há 5 min são retomados).
 
+import { publicErrorMessage } from "@/lib/safe-error";
 import { isTransientVeniceError, VeniceError } from "@/lib/venice/errors";
 import type { RateLimitState } from "@/lib/venice/rate-limit";
 import type { TtsRequest } from "@/lib/ai/narration";
@@ -243,5 +244,5 @@ export function narrationErrorMessage(e: unknown): string {
     const wait = e.retryAfterMs !== undefined ? ` A Venice libera de novo em ~${Math.max(1, Math.ceil(e.retryAfterMs / 60_000))} min.` : "";
     return `Limite de requisições da Venice atingido mesmo esperando.${wait} Os trechos já narrados foram guardados; "Tentar de novo" continua de onde parou.`;
   }
-  return e instanceof Error ? e.message : "Falha na narração.";
+  return publicErrorMessage(e, "Falha na narração.");
 }

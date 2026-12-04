@@ -1,5 +1,6 @@
 "use server";
 
+import { publicErrorMessage } from "@/lib/safe-error";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireAdmin } from "@/lib/data";
@@ -34,7 +35,7 @@ export async function generateAmbient(storyId: string): Promise<AmbientActionRes
     revalidatePath(`/admin/historias/${parsed.data}`);
     return { ok: true, jobId, estimatedCostUsd: ambientCostUsd(veniceModels.sfxSeconds()) };
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : "Não foi possível iniciar o som ambiente." };
+    return { ok: false, error: publicErrorMessage(e, "Não foi possível iniciar o som ambiente.") };
   }
 }
 
@@ -68,6 +69,6 @@ export async function generateSceneMusic(storyId: string): Promise<SceneMusicAct
     const music = musicCostUsd(veniceModels.musicSeconds(), veniceModels.music());
     return { ok: true, jobId, analysis, estimatedCostUsd: music + (analysis ? SCENE_ANALYSIS_USD : 0) };
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : "Não foi possível iniciar a música da cena." };
+    return { ok: false, error: publicErrorMessage(e, "Não foi possível iniciar a música da cena.") };
   }
 }

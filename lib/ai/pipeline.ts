@@ -1,8 +1,22 @@
 import "server-only";
+import { publicErrorMessage } from "@/lib/safe-error";
 import { mergeStoryTagIds } from "@/lib/ai/tags";
 import { randomUUID } from "node:crypto";
-import { createClient } from "@/lib/supabase/server";
-import type { Database, Json } from "@/lib/database.types";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql, type InferSelectModel } from "drizzle-orm";
+import { pgErrorCode, pgErrorMessage, viewerDb, type DbRunner, type Tx } from "@/lib/db/client";
+import {
+  character_members,
+  characters,
+  generation_jobs,
+  generation_steps,
+  stories,
+  story_assets,
+  story_characters,
+  story_contents,
+  story_tags,
+  tags,
+} from "@/lib/db/schema";
+import { storage, type StorageBucket } from "@/lib/storage";
 import {
   chat,
   completeAudio,
@@ -107,53 +121,16 @@ import {
 // a página do admin (um passo por chamada), o que funciona em hospedagem serverless sem fila própria.
 // Fechou a aba? Ao voltar, continua. Passos longos (narração) avançam em lotes e se retomam sozinhos.
 
-type Supabase = Awaited<ReturnType<typeof createClient>>;
-type Step = Database["public"]["Tables"]["generation_steps"]["Row"];
-type Job = Database["public"]["Tables"]["generation_jobs"]["Row"];
+type Step = InferSelectModel<typeof generation_steps>;
+type Job = InferSelectModel<typeof generation_jobs>;
 
 export type StepOutcome = { state: "advanced" | "waiting" | "done" | "failed" | "stopped"; message?: string };
 
 const MEDIA_BUCKET = "story-media";
 
 export async function createGenerationJob(input: { theme: string; context: string; settings: GenerationSettings; userId: string }) {
-  const supabase = await createClient();
+  const db = viewerDb(input.userId);
   const { settings } = input;
-
-  const { data: story, error: storyError } = await supabase
-    .from("stories")
-    .insert({
-      slug: `rascunho-${randomUUID().slice(0, 8)}`,
-      title: "Gerando história…",
-      status: "draft",
-      target_minutes: settings.targetMinutes,
-    })
-    .select("id")
-    .single();
-  if (storyError) throw storyError;
-
-  const { data: job, error: jobError } = await supabase
-    .from("generation_jobs")
-    .insert({
-      story_id: story.id,
-      created_by: input.userId,
-      theme: input.theme,
-      context_prompt: input.context,
-      settings: {
-        ...settings,
-        textModel: settings.textModel || veniceModels.text(),
-        models: {
-          text: settings.textModel || veniceModels.text(),
-          image: veniceModels.image(),
-          tts: veniceModels.tts(),
-          sfx: veniceModels.sfx(),
-          ...(hasIntimateMedia(settings.intensity) && settings.images ? { intimateImage: veniceModels.intimateImage() } : {}),
-          ...(hasIntimateMedia(settings.intensity) && settings.ambient ? { music: veniceModels.music() } : {}),
-        },
-      },
-    })
-    .select("id")
-    .single();
-  if (jobError) throw jobError;
 
   // Ordem: bíblia → avatares (com imagens) → capa → partes do texto → imagem de cena → cena íntima (todas as
   // intensidades: análise; com imagens, as imagens íntimas — 1 na leve/média, 2 na intensa) → narração (com
@@ -174,10 +151,44 @@ export async function createGenerationJob(input: { theme: string; context: strin
   if (settings.narration) steps.push({ kind: "narration", part_number: null });
   if (settings.ambient) steps.push({ kind: "ambient", part_number: null });
   if (settings.ambient && hasIntimateMedia(settings.intensity)) steps.push({ kind: "music", part_number: null });
-  const { error: stepsError } = await supabase.from("generation_steps").insert(steps.map((s, i) => ({ ...s, job_id: job.id, position: i })));
-  if (stepsError) throw stepsError;
 
-  return { jobId: job.id, storyId: story.id };
+  // História, geração e passos na mesma transação: falhou em qualquer um, nada fica pela metade.
+  return db(async (tx) => {
+    const [story] = await tx
+      .insert(stories)
+      .values({
+        slug: `rascunho-${randomUUID().slice(0, 8)}`,
+        title: "Gerando história…",
+        status: "draft",
+        target_minutes: settings.targetMinutes,
+      })
+      .returning({ id: stories.id });
+
+    const [job] = await tx
+      .insert(generation_jobs)
+      .values({
+        story_id: story.id,
+        created_by: input.userId,
+        theme: input.theme,
+        context_prompt: input.context,
+        settings: {
+          ...settings,
+          textModel: settings.textModel || veniceModels.text(),
+          models: {
+            text: settings.textModel || veniceModels.text(),
+            image: veniceModels.image(),
+            tts: veniceModels.tts(),
+            sfx: veniceModels.sfx(),
+            ...(hasIntimateMedia(settings.intensity) && settings.images ? { intimateImage: veniceModels.intimateImage() } : {}),
+            ...(hasIntimateMedia(settings.intensity) && settings.ambient ? { music: veniceModels.music() } : {}),
+          },
+        },
+      })
+      .returning({ id: generation_jobs.id });
+
+    await tx.insert(generation_steps).values(steps.map((s, i) => ({ ...s, job_id: job.id, position: i })));
+    return { jobId: job.id, storyId: story.id };
+  });
 }
 
 /**
@@ -185,87 +196,101 @@ export async function createGenerationJob(input: { theme: string; context: strin
  * acompanhada pela mesma página do admin). O áudio antigo é trocado quando o novo fica pronto.
  */
 export async function createNarrationJob(input: { storyId: string; userId: string }) {
-  const supabase = await createClient();
-  const [{ data: story }, { data: last }, { data: tags }, { data: content }] = await Promise.all([
-    supabase.from("stories").select("title, target_minutes").eq("id", input.storyId).single(),
-    supabase
-      .from("generation_jobs")
-      .select("settings")
-      .eq("story_id", input.storyId)
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle(),
-    supabase.from("story_tags").select("tags(slug, kind)").eq("story_id", input.storyId),
-    supabase.from("story_contents").select("body").eq("story_id", input.storyId).maybeSingle(),
-  ]);
-  if (!story) throw new Error("História não encontrada.");
-  if (!plainTextForNarration(content?.body ?? "")) throw new Error("A história ainda não tem texto para narrar.");
+  const db = viewerDb(input.userId);
+  return db(async (tx) => {
+    const [story] = await tx.select({ title: stories.title, target_minutes: stories.target_minutes }).from(stories).where(eq(stories.id, input.storyId)).limit(1);
+    const [last] = await tx
+      .select({ settings: generation_jobs.settings })
+      .from(generation_jobs)
+      .where(eq(generation_jobs.story_id, input.storyId))
+      .orderBy(desc(generation_jobs.created_at))
+      .limit(1);
+    const tagRows = await tx
+      .select({ slug: tags.slug, kind: tags.kind })
+      .from(story_tags)
+      .innerJoin(tags, eq(tags.id, story_tags.tag_id))
+      .where(eq(story_tags.story_id, input.storyId));
+    const [content] = await tx.select({ body: story_contents.body }).from(story_contents).where(eq(story_contents.story_id, input.storyId)).limit(1);
+    if (!story) throw new Error("História não encontrada.");
+    if (!plainTextForNarration(content?.body ?? "")) throw new Error("A história ainda não tem texto para narrar.");
 
-  const previous = (last?.settings ?? {}) as Partial<GenerationSettings>;
-  const tagIntensity = (tags ?? []).map((t) => t.tags).find((t) => t?.kind === "intensity")?.slug;
-  const intensity: Intensity = previous.intensity ?? (["leve", "media", "intensa"].includes(tagIntensity ?? "") ? (tagIntensity as Intensity) : "media");
-  const settings: GenerationSettings = {
-    targetMinutes: story.target_minutes ?? 0,
-    parts: 0,
-    wordsPerPart: 0,
-    intensity,
-    images: false,
-    narration: true,
-    ambient: false,
-    textModel: previous.textModel || veniceModels.text(),
-    narrationOnly: true,
-  };
+    const previous = (last?.settings ?? {}) as Partial<GenerationSettings>;
+    const tagIntensity = tagRows.find((t) => t.kind === "intensity")?.slug;
+    const intensity: Intensity = previous.intensity ?? (["leve", "media", "intensa"].includes(tagIntensity ?? "") ? (tagIntensity as Intensity) : "media");
+    const settings: GenerationSettings = {
+      targetMinutes: story.target_minutes ?? 0,
+      parts: 0,
+      wordsPerPart: 0,
+      intensity,
+      images: false,
+      narration: true,
+      ambient: false,
+      textModel: previous.textModel || veniceModels.text(),
+      narrationOnly: true,
+    };
 
-  const { data: job, error } = await supabase
-    .from("generation_jobs")
-    .insert({
-      story_id: input.storyId,
-      created_by: input.userId,
-      theme: `Narração: ${story.title}`,
-      settings: { ...settings, models: { tts: veniceModels.tts(), text: settings.textModel } } as unknown as NonNullable<Json>,
-    })
-    .select("id")
-    .single();
-  if (error) throw error;
-  const { error: stepError } = await supabase.from("generation_steps").insert({ job_id: job.id, position: 0, kind: "narration" });
-  if (stepError) throw stepError;
-  return { jobId: job.id };
+    const [job] = await tx
+      .insert(generation_jobs)
+      .values({
+        story_id: input.storyId,
+        created_by: input.userId,
+        theme: `Narração: ${story.title}`,
+        settings: { ...settings, models: { tts: veniceModels.tts(), text: settings.textModel } },
+      })
+      .returning({ id: generation_jobs.id });
+    await tx.insert(generation_steps).values({ job_id: job.id, position: 0, kind: "narration" });
+    return { jobId: job.id };
+  });
 }
 
 /**
  * Prompt do som ambiente de uma história já escrita: `ambient_prompt` da parte 1 da geração mais recente
  * que tenha um; senão o cenário da bíblia; senão a sinopse (buildAmbientPrompt).
  */
-export async function ambientPromptForStory(supabase: Supabase, storyId: string): Promise<string> {
-  return buildAmbientPrompt(await storySoundContext(supabase, storyId));
+export async function ambientPromptForStory(db: DbRunner, storyId: string): Promise<string> {
+  return buildAmbientPrompt(await db((tx) => storySoundContext(tx, storyId)));
 }
 
 /** De onde sai a cor local do som (ambiente e música): `ambient_prompt` da parte 1, cenário da bíblia, sinopse. */
-async function storySoundContext(supabase: Supabase, storyId: string) {
-  const [{ data: jobs }, { data: story }] = await Promise.all([
-    supabase.from("generation_jobs").select("id, bible").eq("story_id", storyId).order("created_at", { ascending: false }),
-    supabase.from("stories").select("synopsis").eq("id", storyId).maybeSingle(),
-  ]);
-  const jobIds = (jobs ?? []).map((j) => j.id);
-  const { data: parts } = jobIds.length
-    ? await supabase.from("generation_steps").select("job_id, result").in("job_id", jobIds).eq("kind", "part_text").eq("part_number", 1).eq("status", "done")
-    : { data: [] };
+async function storySoundContext(tx: Tx, storyId: string) {
+  const jobs = await tx
+    .select({ id: generation_jobs.id, bible: generation_jobs.bible })
+    .from(generation_jobs)
+    .where(eq(generation_jobs.story_id, storyId))
+    .orderBy(desc(generation_jobs.created_at));
+  const [story] = await tx.select({ synopsis: stories.synopsis }).from(stories).where(eq(stories.id, storyId)).limit(1);
+  const jobIds = jobs.map((j) => j.id);
+  const parts = jobIds.length
+    ? await tx
+        .select({ job_id: generation_steps.job_id, result: generation_steps.result })
+        .from(generation_steps)
+        .where(
+          and(inArray(generation_steps.job_id, jobIds), eq(generation_steps.kind, "part_text"), eq(generation_steps.part_number, 1), eq(generation_steps.status, "done")),
+        )
+    : [];
   const partPrompt = jobIds
-    .map((id) => (parts ?? []).find((p) => p.job_id === id))
+    .map((id) => parts.find((p) => p.job_id === id))
     .map((p) => (p?.result as { ambient_prompt?: string } | null)?.ambient_prompt?.trim())
     .find(Boolean);
-  const setting = (jobs ?? []).map((j) => (j.bible as { setting?: string } | null)?.setting?.trim()).find(Boolean);
+  const setting = jobs.map((j) => (j.bible as { setting?: string } | null)?.setting?.trim()).find(Boolean);
   return { partPrompt, setting, synopsis: story?.synopsis };
 }
 
 /** Intensidade da história: a da geração mais recente; senão a tag; senão média. */
-async function storyIntensity(supabase: Supabase, storyId: string): Promise<{ intensity: Intensity; textModel?: string }> {
-  const [{ data: last }, { data: tags }] = await Promise.all([
-    supabase.from("generation_jobs").select("settings").eq("story_id", storyId).order("created_at", { ascending: false }).limit(1).maybeSingle(),
-    supabase.from("story_tags").select("tags(slug, kind)").eq("story_id", storyId),
-  ]);
+async function storyIntensity(tx: Tx, storyId: string): Promise<{ intensity: Intensity; textModel?: string }> {
+  const [last] = await tx
+    .select({ settings: generation_jobs.settings })
+    .from(generation_jobs)
+    .where(eq(generation_jobs.story_id, storyId))
+    .orderBy(desc(generation_jobs.created_at))
+    .limit(1);
+  const tagRows = await tx
+    .select({ slug: tags.slug, kind: tags.kind })
+    .from(story_tags)
+    .innerJoin(tags, eq(tags.id, story_tags.tag_id))
+    .where(eq(story_tags.story_id, storyId));
   const previous = (last?.settings ?? {}) as Partial<GenerationSettings>;
-  const tag = (tags ?? []).map((t) => t.tags).find((t) => t?.kind === "intensity")?.slug;
+  const tag = tagRows.find((t) => t.kind === "intensity")?.slug;
   const fromTag = ["leve", "media", "intensa"].includes(tag ?? "") ? (tag as Intensity) : undefined;
   return { intensity: (previous.musicOnly || previous.ambientOnly || previous.listenImagesOnly ? fromTag : previous.intensity) ?? fromTag ?? previous.intensity ?? "media", textModel: previous.textModel };
 }
@@ -277,128 +302,129 @@ async function storyIntensity(supabase: Supabase, storyId: string): Promise<{ in
  * ESTIMADA pela proporção do texto (marcada `estimated`); renarrar dá a marcação exata. A música anterior só
  * é trocada quando a nova fica pronta. Já existe uma em andamento: devolve a mesma.
  */
-export async function createMusicJob(input: { storyId: string; userId: string }, client?: Supabase) {
-  const supabase = client ?? (await createClient());
-  const { data: story } = await supabase.from("stories").select("title, target_minutes").eq("id", input.storyId).maybeSingle();
-  if (!story) throw new Error("História não encontrada.");
-  const { data: running } = await supabase.from("generation_jobs").select("id, settings").eq("story_id", input.storyId).eq("status", "running");
-  const pending = (running ?? []).find((j) => (j.settings as { musicOnly?: boolean } | null)?.musicOnly);
-  if (pending) return { jobId: pending.id, reused: true, analysis: false };
+export async function createMusicJob(input: { storyId: string; userId: string }) {
+  const db = viewerDb(input.userId);
+  return db(async (tx) => {
+    const [story] = await tx.select({ title: stories.title, target_minutes: stories.target_minutes }).from(stories).where(eq(stories.id, input.storyId)).limit(1);
+    if (!story) throw new Error("História não encontrada.");
+    const running = await tx
+      .select({ id: generation_jobs.id, settings: generation_jobs.settings })
+      .from(generation_jobs)
+      .where(and(eq(generation_jobs.story_id, input.storyId), eq(generation_jobs.status, "running")));
+    const pending = running.find((j) => (j.settings as { musicOnly?: boolean } | null)?.musicOnly);
+    if (pending) return { jobId: pending.id, reused: true, analysis: false };
 
-  const analysis = await latestIntimateScene(supabase, input.storyId);
-  if (analysis && !analysis.found) throw new Error("A análise não achou cena íntima nesta história: não há onde pôr a música.");
-  const { intensity, textModel } = await storyIntensity(supabase, input.storyId);
-  let bible: Json | null = null;
-  if (!analysis) {
-    const { data: withBible } = await supabase
-      .from("generation_jobs")
-      .select("bible")
-      .eq("story_id", input.storyId)
-      .not("bible", "is", null)
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    if (!withBible?.bible) throw new Error("A história não tem a análise da cena íntima nem o roteiro da geração para fazê-la.");
-    bible = withBible.bible;
-  }
-  const settings: GenerationSettings = {
-    targetMinutes: story.target_minutes ?? 0,
-    parts: 0,
-    wordsPerPart: 0,
-    intensity,
-    images: false,
-    narration: false,
-    ambient: true,
-    musicOnly: true,
-    textModel: textModel || veniceModels.text(),
-  };
-  const { data: job, error } = await supabase
-    .from("generation_jobs")
-    .insert({
-      story_id: input.storyId,
-      created_by: input.userId,
-      theme: `Música da cena: ${story.title}`,
-      bible,
-      settings: { ...settings, models: { music: veniceModels.music(), text: settings.textModel } } as unknown as NonNullable<Json>,
-    })
-    .select("id")
-    .single();
-  if (error) throw error;
-  const kinds: Step["kind"][] = analysis ? ["music"] : ["intimate_scene", "music"];
-  const { error: stepError } = await supabase.from("generation_steps").insert(kinds.map((kind, position) => ({ job_id: job.id, position, kind })));
-  if (stepError) throw stepError;
-  return { jobId: job.id, reused: false, analysis: !analysis };
+    const analysis = await latestIntimateScene(tx, input.storyId);
+    if (analysis && !analysis.found) throw new Error("A análise não achou cena íntima nesta história: não há onde pôr a música.");
+    const { intensity, textModel } = await storyIntensity(tx, input.storyId);
+    let bible: unknown = null;
+    if (!analysis) {
+      const [withBible] = await tx
+        .select({ bible: generation_jobs.bible })
+        .from(generation_jobs)
+        .where(and(eq(generation_jobs.story_id, input.storyId), isNotNull(generation_jobs.bible)))
+        .orderBy(desc(generation_jobs.created_at))
+        .limit(1);
+      if (!withBible?.bible) throw new Error("A história não tem a análise da cena íntima nem o roteiro da geração para fazê-la.");
+      bible = withBible.bible;
+    }
+    const settings: GenerationSettings = {
+      targetMinutes: story.target_minutes ?? 0,
+      parts: 0,
+      wordsPerPart: 0,
+      intensity,
+      images: false,
+      narration: false,
+      ambient: true,
+      musicOnly: true,
+      textModel: textModel || veniceModels.text(),
+    };
+    const [job] = await tx
+      .insert(generation_jobs)
+      .values({
+        story_id: input.storyId,
+        created_by: input.userId,
+        theme: `Música da cena: ${story.title}`,
+        bible,
+        settings: { ...settings, models: { music: veniceModels.music(), text: settings.textModel } },
+      })
+      .returning({ id: generation_jobs.id });
+    const kinds: Step["kind"][] = analysis ? ["music"] : ["intimate_scene", "music"];
+    await tx.insert(generation_steps).values(kinds.map((kind, position) => ({ job_id: job.id, position, kind })));
+    return { jobId: job.id, reused: false, analysis: !analysis };
+  });
 }
 
 /**
  * Gera (de novo) só o som ambiente de uma história existente: uma geração com um único passo `ambient`,
  * acompanhada pela mesma página do admin (/admin/gerar/<jobId>). O ambiente anterior só é trocado (e
- * apagado) quando o novo fica pronto. `supabase`: cliente com a sessão do admin (padrão).
+ * apagado) quando o novo fica pronto. Roda como a admin `input.userId` (RLS).
  */
-export async function createAmbientJob(input: { storyId: string; userId: string }, client?: Supabase) {
-  const supabase = client ?? (await createClient());
-  const { data: story } = await supabase.from("stories").select("title, target_minutes").eq("id", input.storyId).maybeSingle();
-  if (!story) throw new Error("História não encontrada.");
-  const { data: running } = await supabase
-    .from("generation_jobs")
-    .select("id, settings")
-    .eq("story_id", input.storyId)
-    .eq("status", "running");
-  const pending = (running ?? []).find((j) => (j.settings as { ambientOnly?: boolean } | null)?.ambientOnly);
-  if (pending) return { jobId: pending.id, reused: true };
+export async function createAmbientJob(input: { storyId: string; userId: string }) {
+  const db = viewerDb(input.userId);
+  return db(async (tx) => {
+    const [story] = await tx.select({ title: stories.title, target_minutes: stories.target_minutes }).from(stories).where(eq(stories.id, input.storyId)).limit(1);
+    if (!story) throw new Error("História não encontrada.");
+    const running = await tx
+      .select({ id: generation_jobs.id, settings: generation_jobs.settings })
+      .from(generation_jobs)
+      .where(and(eq(generation_jobs.story_id, input.storyId), eq(generation_jobs.status, "running")));
+    const pending = running.find((j) => (j.settings as { ambientOnly?: boolean } | null)?.ambientOnly);
+    if (pending) return { jobId: pending.id, reused: true };
 
-  const ambientPrompt = await ambientPromptForStory(supabase, input.storyId);
-  const settings: GenerationSettings = {
-    targetMinutes: story.target_minutes ?? 0,
-    parts: 0,
-    wordsPerPart: 0,
-    intensity: "media",
-    images: false,
-    narration: false,
-    ambient: true,
-    ambientOnly: true,
-    ambientPrompt,
-  };
-  const { data: job, error } = await supabase
-    .from("generation_jobs")
-    .insert({
-      story_id: input.storyId,
-      created_by: input.userId,
-      theme: `Som ambiente: ${story.title}`,
-      settings: { ...settings, models: { sfx: veniceModels.sfx() } } as unknown as NonNullable<Json>,
-    })
-    .select("id")
-    .single();
-  if (error) throw error;
-  const { error: stepError } = await supabase.from("generation_steps").insert({ job_id: job.id, position: 0, kind: "ambient" });
-  if (stepError) throw stepError;
-  return { jobId: job.id, reused: false };
+    const ambientPrompt = buildAmbientPrompt(await storySoundContext(tx, input.storyId));
+    const settings: GenerationSettings = {
+      targetMinutes: story.target_minutes ?? 0,
+      parts: 0,
+      wordsPerPart: 0,
+      intensity: "media",
+      images: false,
+      narration: false,
+      ambient: true,
+      ambientOnly: true,
+      ambientPrompt,
+    };
+    const [job] = await tx
+      .insert(generation_jobs)
+      .values({
+        story_id: input.storyId,
+        created_by: input.userId,
+        theme: `Som ambiente: ${story.title}`,
+        settings: { ...settings, models: { sfx: veniceModels.sfx() } },
+      })
+      .returning({ id: generation_jobs.id });
+    await tx.insert(generation_steps).values({ job_id: job.id, position: 0, kind: "ambient" });
+    return { jobId: job.id, reused: false };
+  });
 }
 
 /**
- * Executa o próximo passo pendente (ou consulta um passo em espera). `client`: cliente do Supabase (padrão:
- * sessão do admin; scripts de manutenção podem passar outro).
+ * Executa o próximo passo pendente (ou consulta um passo em espera), como a admin `userId` (RLS de admin).
+ *
+ * Sem transação longa: cada acesso ao banco é uma transação curta (`withViewer`); as chamadas à Venice, a
+ * geração de imagem/áudio e os uploads acontecem FORA de qualquer transação (o pool é pequeno).
  */
-export async function runNextStep(jobId: string, client?: Supabase): Promise<StepOutcome> {
-  const supabase = client ?? (await createClient());
-  const { data: job } = await supabase.from("generation_jobs").select("*").eq("id", jobId).single();
+export async function runNextStep(jobId: string, userId: string): Promise<StepOutcome> {
+  const db = viewerDb(userId);
+  const [job] = await db((tx) => tx.select().from(generation_jobs).where(eq(generation_jobs.id, jobId)).limit(1));
   if (!job) return { state: "failed", message: "Geração não encontrada." };
   if (job.status !== "running") return { state: "stopped" };
 
-  const { data: open } = await supabase
-    .from("generation_steps")
-    .select("*")
-    .eq("job_id", jobId)
-    .in("status", ["pending", "waiting", "running", "failed"])
-    .order("position");
+  const open = await db((tx) =>
+    tx
+      .select()
+      .from(generation_steps)
+      .where(and(eq(generation_steps.job_id, jobId), inArray(generation_steps.status, ["pending", "waiting", "running", "failed"])))
+      .orderBy(asc(generation_steps.position)),
+  );
 
-  if (!open?.length) {
-    await supabase.from("generation_jobs").update({ status: "done" }).eq("id", jobId);
+  if (!open.length) {
+    await db((tx) => tx.update(generation_jobs).set({ status: "done" }).where(eq(generation_jobs.id, jobId)));
     return { state: "done" };
   }
   const failed = open.find((s) => s.status === "failed");
   if (failed) {
-    await supabase.from("generation_jobs").update({ status: "failed", error: failed.error }).eq("id", jobId);
+    await db((tx) => tx.update(generation_jobs).set({ status: "failed", error: failed.error }).where(eq(generation_jobs.id, jobId)));
     return { state: "failed", message: failed.error ?? undefined };
   }
 
@@ -410,43 +436,54 @@ export async function runNextStep(jobId: string, client?: Supabase): Promise<Ste
   if (!step) return { state: "waiting" };
 
   if (step.status !== "waiting") {
-    const { data: claimed } = await supabase
-      .from("generation_steps")
-      .update({ status: "running", started_at: new Date().toISOString(), attempts: step.attempts + 1, error: null })
-      .eq("id", step.id)
-      .eq("status", step.status)
-      .select("id")
-      .maybeSingle();
+    const [claimed] = await db((tx) =>
+      tx
+        .update(generation_steps)
+        .set({ status: "running", started_at: new Date().toISOString(), attempts: step.attempts + 1, error: null })
+        .where(and(eq(generation_steps.id, step.id), eq(generation_steps.status, step.status)))
+        .returning({ id: generation_steps.id }),
+    );
     if (!claimed) return { state: "waiting" };
   }
 
   try {
-    const outcome = await executeStep(supabase, job, step);
+    const outcome = await executeStep(db, userId, job, step);
     if (outcome === "waiting") return { state: "waiting" };
-    await supabase
-      .from("generation_steps")
-      .update(
-        outcome.partial
-          ? // Passo em lotes: guarda o progresso e volta para a fila (a próxima chamada continua).
-            { status: "pending", result: outcome.result as Json }
-          : { status: "done", finished_at: new Date().toISOString(), result: outcome.result as Json },
-      )
-      .eq("id", step.id);
-    await addJobCost(supabase, job.id, outcome.costUsd);
+    await db((tx) =>
+      tx
+        .update(generation_steps)
+        .set(
+          outcome.partial
+            ? // Passo em lotes: guarda o progresso e volta para a fila (a próxima chamada continua).
+              { status: "pending", result: outcome.result }
+            : { status: "done", finished_at: new Date().toISOString(), result: outcome.result },
+        )
+        .where(eq(generation_steps.id, step.id)),
+    );
+    await addJobCost(db, job.id, outcome.costUsd);
     return { state: "advanced" };
   } catch (e) {
-    const message = e instanceof Error ? e.message : "Erro inesperado.";
+    const message = stepErrorMessage(e);
     // O que já foi gasto antes da falha (ex.: parte de um lote de TTS) também entra no custo.
-    if (e instanceof SpentError) await addJobCost(supabase, job.id, e.costUsd);
+    if (e instanceof SpentError) await addJobCost(db, job.id, e.costUsd);
     // Passo em lotes que falhou no meio: o progresso (ex.: trechos de narração já salvos) fica guardado.
-    const progress = e instanceof SpentError && e.result !== undefined ? { result: e.result as Json } : {};
-    await supabase
-      .from("generation_steps")
-      .update({ status: "failed", error: message, finished_at: new Date().toISOString(), ...progress })
-      .eq("id", step.id);
-    await supabase.from("generation_jobs").update({ status: "failed", error: message }).eq("id", job.id);
+    const progress = e instanceof SpentError && e.result !== undefined ? { result: e.result } : {};
+    await db(async (tx) => {
+      await tx
+        .update(generation_steps)
+        .set({ status: "failed", error: message, finished_at: new Date().toISOString(), ...progress })
+        .where(eq(generation_steps.id, step.id));
+      await tx.update(generation_jobs).set({ status: "failed", error: message }).where(eq(generation_jobs.id, job.id));
+    });
     return { state: "failed", message };
   }
+}
+
+/** Texto curto para o admin: erro do banco vira só o código (o `Error.message` do Drizzle traz o SQL e os parâmetros). */
+function stepErrorMessage(e: unknown): string {
+  const code = pgErrorCode(e);
+  if (code) return `Erro no banco de dados (${code}). Tente de novo.`;
+  return publicErrorMessage(e, "Erro inesperado. Tente de novo.");
 }
 
 type Executed = { result: unknown; costUsd?: number; partial?: boolean } | "waiting";
@@ -463,14 +500,17 @@ class SpentError extends Error {
   }
 }
 
-/** Soma atômica em generation_jobs.cost_usd (RPC add_generation_cost; RLS: só admin). */
-async function addJobCost(supabase: Supabase, jobId: string, usd: number | undefined) {
+/** Soma atômica em generation_jobs.cost_usd (RPC add_generation_cost, `security invoker`; RLS: só admin). */
+async function addJobCost(db: DbRunner, jobId: string, usd: number | undefined) {
   if (!usd || !(usd > 0)) return;
-  const { error } = await supabase.rpc("add_generation_cost", { p_job: jobId, p_usd: usd });
-  if (error) console.error("Não foi possível registrar o custo da geração", error.message);
+  try {
+    await db((tx) => tx.execute(sql`select public.add_generation_cost(${jobId}::uuid, ${usd}::numeric)`));
+  } catch (e) {
+    console.error("Não foi possível registrar o custo da geração", pgErrorMessage(e));
+  }
 }
 
-async function executeStep(supabase: Supabase, job: Job, step: Step): Promise<Executed> {
+async function executeStep(db: DbRunner, userId: string, job: Job, step: Step): Promise<Executed> {
   const settings = job.settings as unknown as GenerationSettings;
   const storyId = job.story_id;
   if (!storyId) throw new Error("A história deste rascunho foi excluída.");
@@ -478,27 +518,27 @@ async function executeStep(supabase: Supabase, job: Job, step: Step): Promise<Ex
 
   switch (step.kind) {
     case "bible":
-      return runBible(supabase, job, settings, storyId);
+      return runBible(db, job, settings, storyId);
     case "avatars":
-      return runAvatars(supabase, job, storyId);
+      return runAvatars(db, userId, job, storyId);
     case "cover":
-      return runCover(supabase, requireBible(bible), storyId);
+      return runCover(db, requireBible(bible), storyId);
     case "part_text":
-      return runPartText(supabase, job, requireBible(bible), settings, storyId, step.part_number!);
+      return runPartText(db, job, requireBible(bible), settings, storyId, step.part_number!);
     case "scene_image":
-      return runSceneImage(supabase, job, requireBible(bible), settings, storyId);
+      return runSceneImage(db, job, requireBible(bible), settings, storyId);
     case "intimate_scene":
-      return runIntimateScene(supabase, requireBible(bible), settings, storyId);
+      return runIntimateScene(db, requireBible(bible), settings, storyId);
     case "intimate_image":
-      return runIntimateImage(supabase, job, requireBible(bible), storyId);
+      return runIntimateImage(db, job, requireBible(bible), storyId);
     case "listen_images":
-      return runListenImages(supabase, job, bible, settings, storyId, step);
+      return runListenImages(db, job, bible, settings, storyId, step);
     case "narration":
-      return runNarrationStep(supabase, settings, storyId, step);
+      return runNarrationStep(db, settings, storyId, step);
     case "ambient":
-      return runAmbient(supabase, job, storyId, step);
+      return runAmbient(db, job, storyId, step);
     case "music":
-      return runMusic(supabase, job, storyId, step);
+      return runMusic(db, job, storyId, step);
     default:
       throw new Error("Passo do modelo antigo (capítulos). Crie uma nova geração.");
   }
@@ -510,14 +550,14 @@ function requireBible(bible: Bible | null): Bible {
 }
 
 /** Resultados das partes já escritas nesta geração, por número. */
-async function partResults(supabase: Supabase, jobId: string): Promise<Map<number, PartDraft>> {
-  const { data } = await supabase
-    .from("generation_steps")
-    .select("part_number, result")
-    .eq("job_id", jobId)
-    .eq("kind", "part_text")
-    .eq("status", "done");
-  return new Map((data ?? []).filter((s) => s.part_number && s.result).map((s) => [s.part_number!, s.result as unknown as PartDraft]));
+async function partResults(db: DbRunner, jobId: string): Promise<Map<number, PartDraft>> {
+  const data = await db((tx) =>
+    tx
+      .select({ part_number: generation_steps.part_number, result: generation_steps.result })
+      .from(generation_steps)
+      .where(and(eq(generation_steps.job_id, jobId), eq(generation_steps.kind, "part_text"), eq(generation_steps.status, "done"))),
+  );
+  return new Map(data.filter((s) => s.part_number && s.result).map((s) => [s.part_number!, s.result as unknown as PartDraft]));
 }
 
 // --- Passos -------------------------------------------------------------------------
@@ -526,62 +566,71 @@ async function partResults(supabase: Supabase, jobId: string): Promise<Map<numbe
  * Carrega o elenco escolhido no formulário. Um casal escolhido vira as duas pessoas
  * (cada uma com o `visual` do banco) e o próprio casal também é vinculado à história.
  */
-async function loadExistingCast(supabase: Supabase, castIds: string[]): Promise<{ cast: CastCharacter[]; coupleIds: string[] }> {
+async function loadExistingCast(db: DbRunner, castIds: string[]): Promise<{ cast: CastCharacter[]; coupleIds: string[] }> {
   if (!castIds.length) return { cast: [], coupleIds: [] };
-  const { data: chosen, error } = await supabase
-    .from("characters")
-    .select("id, slug, name, kind, age, origin_country, personality, visual")
-    .in("id", castIds);
-  if (error) throw error;
-  if ((chosen ?? []).length !== new Set(castIds).size) throw new Error("Alguma personagem do elenco não existe mais.");
+  return db(async (tx) => {
+    const castColumns = {
+      id: characters.id,
+      slug: characters.slug,
+      name: characters.name,
+      kind: characters.kind,
+      age: characters.age,
+      origin_country: characters.origin_country,
+      personality: characters.personality,
+      visual: characters.visual,
+    };
+    const chosen = await tx.select(castColumns).from(characters).where(inArray(characters.id, castIds));
+    if (chosen.length !== new Set(castIds).size) throw new Error("Alguma personagem do elenco não existe mais.");
 
-  const couples = (chosen ?? []).filter((c) => c.kind === "couple");
-  const coupleName = new Map<string, string>();
-  const people = new Map((chosen ?? []).filter((c) => c.kind === "individual").map((c) => [c.id, c]));
-  if (couples.length) {
-    const { data: members } = await supabase.from("character_members").select("couple_id, member_id").in("couple_id", couples.map((c) => c.id));
-    const memberIds = [...new Set((members ?? []).map((m) => m.member_id))];
-    const { data: memberRows } = memberIds.length
-      ? await supabase.from("characters").select("id, slug, name, kind, age, origin_country, personality, visual").in("id", memberIds)
-      : { data: [] };
-    for (const m of memberRows ?? []) people.set(m.id, m);
-    for (const link of members ?? []) coupleName.set(link.member_id, couples.find((c) => c.id === link.couple_id)?.name ?? "");
-  }
+    const couples = chosen.filter((c) => c.kind === "couple");
+    const coupleName = new Map<string, string>();
+    const people = new Map(chosen.filter((c) => c.kind === "individual").map((c) => [c.id, c]));
+    if (couples.length) {
+      const members = await tx
+        .select({ couple_id: character_members.couple_id, member_id: character_members.member_id })
+        .from(character_members)
+        .where(inArray(character_members.couple_id, couples.map((c) => c.id)));
+      const memberIds = [...new Set(members.map((m) => m.member_id))];
+      const memberRows = memberIds.length ? await tx.select(castColumns).from(characters).where(inArray(characters.id, memberIds)) : [];
+      for (const m of memberRows) people.set(m.id, m);
+      for (const link of members) coupleName.set(link.member_id, couples.find((c) => c.id === link.couple_id)?.name ?? "");
+    }
 
-  const ids = [...people.keys()];
-  const storyMap = await storyIdsByCharacter(supabase, ids);
-  const allStoryIds = [...new Set([...storyMap.values()].flatMap((set) => [...set]))];
-  const { data: stories } = allStoryIds.length
-    ? await supabase
-        .from("stories")
-        .select("id, title, synopsis, publish_at")
-        .in("id", allStoryIds)
-        .eq("status", "published")
-        .order("publish_at", { ascending: false })
-    : { data: [] };
+    const ids = [...people.keys()];
+    const storyMap = await storyIdsByCharacter(tx, ids);
+    const allStoryIds = [...new Set([...storyMap.values()].flatMap((set) => [...set]))];
+    const published = allStoryIds.length
+      ? await tx
+          .select({ id: stories.id, title: stories.title, synopsis: stories.synopsis, publish_at: stories.publish_at })
+          .from(stories)
+          .where(and(inArray(stories.id, allStoryIds), eq(stories.status, "published")))
+          .orderBy(desc(stories.publish_at))
+      : [];
 
-  const cast: CastCharacter[] = [...people.values()].map((p) => ({
-    id: p.id,
-    slug: p.slug,
-    name: p.name,
-    age: p.age ?? 18,
-    origin: p.origin_country,
-    personality: p.personality,
-    visual: p.visual,
-    coupleName: coupleName.get(p.id) || null,
-    stories: (stories ?? [])
-      .filter((s) => storyMap.get(p.id)?.has(s.id))
-      .slice(0, MAX_CAST_STORIES)
-      .map((s) => ({ title: s.title, synopsis: s.synopsis })),
-  }));
-  return { cast, coupleIds: couples.map((c) => c.id) };
+    const cast: CastCharacter[] = [...people.values()].map((p) => ({
+      id: p.id,
+      slug: p.slug,
+      name: p.name,
+      age: p.age ?? 18,
+      origin: p.origin_country,
+      personality: p.personality,
+      visual: p.visual,
+      coupleName: coupleName.get(p.id) || null,
+      stories: published
+        .filter((s) => storyMap.get(p.id)?.has(s.id))
+        .slice(0, MAX_CAST_STORIES)
+        .map((s) => ({ title: s.title, synopsis: s.synopsis })),
+    }));
+    return { cast, coupleIds: couples.map((c) => c.id) };
+  });
 }
 
-async function runBible(supabase: Supabase, job: Job, settings: GenerationSettings, storyId: string): Promise<Executed> {
-  const { data: tags } = await supabase.from("tags").select("id, slug, kind");
-  const slugs = (tags ?? []).map((t) => t.slug);
-  const { cast, coupleIds } = await loadExistingCast(supabase, settings.castIds ?? []);
+async function runBible(db: DbRunner, job: Job, settings: GenerationSettings, storyId: string): Promise<Executed> {
+  const allTags = await db((tx) => tx.select({ id: tags.id, slug: tags.slug, kind: tags.kind }).from(tags));
+  const slugs = allTags.map((t) => t.slug);
+  const { cast, coupleIds } = await loadExistingCast(db, settings.castIds ?? []);
 
+  // Chamada à IA: FORA de qualquer transação.
   const { content, costUsd } = await chat(biblePrompt(job.theme, job.context_prompt, settings, slugs, cast), {
     jsonSchema: bibleSchema,
     maxTokens: 12_000,
@@ -594,85 +643,84 @@ async function runBible(supabase: Supabase, job: Job, settings: GenerationSettin
   // Partes numeradas em ordem (a IA às vezes repete ou pula números).
   bible.parts = bible.parts.slice(0, settings.parts).map((p, i) => ({ number: i + 1, outline: String(p.outline ?? "") }));
   // Rejeita menores e cruza com o elenco existente (o `visual` do banco vale mais que o da IA).
-  const { assignments, characters } = reconcileCast(bible.characters ?? [], cast);
-  bible.characters = characters;
+  const { assignments, characters: bibleCharacters } = reconcileCast(bible.characters ?? [], cast);
+  bible.characters = bibleCharacters;
 
-  // Slug único a partir do título.
-  const base = slugify(bible.title, "historia");
-  let slug = base;
-  for (let i = 2; ; i++) {
-    const { data: taken } = await supabase.from("stories").select("id").eq("slug", slug).neq("id", storyId).maybeSingle();
-    if (!taken) break;
-    slug = `${base}-${i}`;
-  }
-
-  await supabase
-    .from("stories")
-    .update({
-      title: bible.title.slice(0, 120),
-      slug,
-      tagline: bible.subtitle?.slice(0, 200) || null,
-      synopsis: bible.synopsis?.slice(0, 2000) ?? "",
-      cover_brief: bible.cover_brief?.slice(0, 1500) || null,
-      cover_alt: bible.cover_alt?.slice(0, 200) || null,
-      target_minutes: settings.targetMinutes,
-    })
-    .eq("id", storyId);
-
-  // A intensidade vem do formulário (as tags leve/media/intensa têm o mesmo slug); a IA escolhe o resto.
-  // As escolhidas pelo editor sempre ficam, mesmo que a IA não as devolva.
-  const tagIds = mergeStoryTagIds(tags ?? [], { intensity: settings.intensity, chosen: settings.tagSlugs, fromAi: bible.tags });
-  await supabase.from("story_tags").delete().eq("story_id", storyId);
-  if (tagIds.length) await supabase.from("story_tags").insert(tagIds.map((tag_id) => ({ story_id: storyId, tag_id })));
-
-  // Elenco: vincula as existentes e cria as novas como RASCUNHO (revisão humana antes de publicar).
-  const links: { story_id: string; character_id: string; role: "protagonist" | "supporting" }[] = coupleIds.map((id) => ({
-    story_id: storyId,
-    character_id: id,
-    role: "protagonist",
-  }));
+  // Gravação: uma transação só (história, tags, elenco novo, vínculos, vozes e bíblia). Falhou no meio, nada
+  // fica pela metade (antes, uma nova tentativa duplicava as personagens criadas).
   const fresh = assignments.filter((a) => a.type === "new");
   const newCharacterIds: string[] = [];
-  const takenSlugs = new Set<string>();
-  if (fresh.length) {
-    const { data: existingSlugs } = await supabase.from("characters").select("slug");
-    for (const row of existingSlugs ?? []) takenSlugs.add(row.slug);
-  }
-  for (const a of assignments) {
-    if (a.type === "existing") {
-      links.push({ story_id: storyId, character_id: a.character.id, role: a.role });
-      continue;
+  await db(async (tx) => {
+    // Slug único a partir do título.
+    const base = slugify(bible.title, "historia");
+    let slug = base;
+    for (let i = 2; ; i++) {
+      const [taken] = await tx.select({ id: stories.id }).from(stories).where(and(eq(stories.slug, slug), ne(stories.id, storyId))).limit(1);
+      if (!taken) break;
+      slug = `${base}-${i}`;
     }
-    const characterSlug = nextFreeSlug(slugify(a.character.name, "personagem"), takenSlugs);
-    takenSlugs.add(characterSlug);
-    const { data: created, error: createError } = await supabase
-      .from("characters")
-      .insert({
-        slug: characterSlug,
-        name: a.character.name.trim().slice(0, 80),
-        kind: "individual",
-        age: Math.round(Number(a.character.age)),
-        personality: (a.character.description ?? "").slice(0, 2000),
-        visual: (a.character.visual ?? "").slice(0, 1000),
-        status: "draft",
+
+    await tx
+      .update(stories)
+      .set({
+        title: bible.title.slice(0, 120),
+        slug,
+        tagline: bible.subtitle?.slice(0, 200) || null,
+        synopsis: bible.synopsis?.slice(0, 2000) ?? "",
+        cover_brief: bible.cover_brief?.slice(0, 1500) || null,
+        cover_alt: bible.cover_alt?.slice(0, 200) || null,
+        target_minutes: settings.targetMinutes,
       })
-      .select("id")
-      .single();
-    if (createError) throw createError;
-    newCharacterIds.push(created.id);
-    links.push({ story_id: storyId, character_id: created.id, role: a.role });
-  }
-  await supabase.from("story_characters").delete().eq("story_id", storyId);
-  if (links.length) {
-    const { error: linkError } = await supabase.from("story_characters").insert(links);
-    if (linkError) throw linkError;
-  }
+      .where(eq(stories.id, storyId));
 
-  // Vozes da narração: sugere (e grava) para quem ainda não tem, para o admin poder trocar na revisão.
-  if (settings.narration && isMultiVoiceModel(veniceModels.tts())) await ensureStoryVoices(supabase, storyId, veniceModels.tts());
+    // A intensidade vem do formulário (as tags leve/media/intensa têm o mesmo slug); a IA escolhe o resto.
+    // As escolhidas pelo editor sempre ficam, mesmo que a IA não as devolva.
+    const tagIds = mergeStoryTagIds(allTags, { intensity: settings.intensity, chosen: settings.tagSlugs, fromAi: bible.tags });
+    await tx.delete(story_tags).where(eq(story_tags.story_id, storyId));
+    if (tagIds.length) await tx.insert(story_tags).values(tagIds.map((tag_id) => ({ story_id: storyId, tag_id })));
 
-  await supabase.from("story_contents").upsert({ story_id: storyId }, { onConflict: "story_id", ignoreDuplicates: true });
-  await supabase.from("generation_jobs").update({ bible: bible as unknown as Json }).eq("id", job.id);
+    // Elenco: vincula as existentes e cria as novas como RASCUNHO (revisão humana antes de publicar).
+    const links: { story_id: string; character_id: string; role: "protagonist" | "supporting" }[] = coupleIds.map((id) => ({
+      story_id: storyId,
+      character_id: id,
+      role: "protagonist",
+    }));
+    const takenSlugs = new Set<string>();
+    if (fresh.length) {
+      const existingSlugs = await tx.select({ slug: characters.slug }).from(characters);
+      for (const row of existingSlugs) takenSlugs.add(row.slug);
+    }
+    for (const a of assignments) {
+      if (a.type === "existing") {
+        links.push({ story_id: storyId, character_id: a.character.id, role: a.role });
+        continue;
+      }
+      const characterSlug = nextFreeSlug(slugify(a.character.name, "personagem"), takenSlugs);
+      takenSlugs.add(characterSlug);
+      const [created] = await tx
+        .insert(characters)
+        .values({
+          slug: characterSlug,
+          name: a.character.name.trim().slice(0, 80),
+          kind: "individual",
+          age: Math.round(Number(a.character.age)),
+          personality: (a.character.description ?? "").slice(0, 2000),
+          visual: (a.character.visual ?? "").slice(0, 1000),
+          status: "draft",
+        })
+        .returning({ id: characters.id });
+      newCharacterIds.push(created.id);
+      links.push({ story_id: storyId, character_id: created.id, role: a.role });
+    }
+    await tx.delete(story_characters).where(eq(story_characters.story_id, storyId));
+    if (links.length) await tx.insert(story_characters).values(links);
+
+    // Vozes da narração: sugere (e grava) para quem ainda não tem, para o admin poder trocar na revisão.
+    if (settings.narration && isMultiVoiceModel(veniceModels.tts())) await ensureStoryVoices(tx, storyId, veniceModels.tts());
+
+    await tx.insert(story_contents).values({ story_id: storyId }).onConflictDoNothing({ target: story_contents.story_id });
+    await tx.update(generation_jobs).set({ bible }).where(eq(generation_jobs.id, job.id));
+  });
   // newCharacterIds: personagens criadas por esta geração (o passo de avatares gera a foto só delas).
   return { result: { title: bible.title, parts: bible.parts.length, existingCast: cast.length, newCharacters: fresh.length, newCharacterIds }, costUsd };
 }
@@ -685,30 +733,30 @@ const AVATAR_CONCURRENCY = 2;
  * (avatar_path preenchido) fica de fora numa nova tentativa. Se alguma falhar, o passo falha depois de tentar
  * todas (o custo das imagens geradas entra no job) e o admin escolhe "Tentar de novo" ou "Pular".
  */
-async function runAvatars(supabase: Supabase, job: Job, storyId: string): Promise<Executed> {
-  const { data: bibleStep } = await supabase
-    .from("generation_steps")
-    .select("result")
-    .eq("job_id", job.id)
-    .eq("kind", "bible")
-    .eq("status", "done")
-    .maybeSingle();
-  let ids = (bibleStep?.result as { newCharacterIds?: string[] } | null)?.newCharacterIds;
-  if (!ids) {
-    // Sem a lista (não deveria acontecer): personagens em rascunho ligadas a esta história.
-    const { data: links } = await supabase.from("story_characters").select("character_id, characters(status)").eq("story_id", storyId);
-    ids = (links ?? []).filter((l) => l.characters?.status === "draft").map((l) => l.character_id);
-  }
-  if (!ids.length) return { result: { generated: [] } };
-
-  const { data: pending, error } = await supabase
-    .from("characters")
-    .select("id, name, age, visual")
-    .in("id", ids)
-    .eq("kind", "individual")
-    .is("avatar_path", null);
-  if (error) throw error;
-  if (!pending?.length) return { result: { generated: [] } };
+async function runAvatars(db: DbRunner, userId: string, job: Job, storyId: string): Promise<Executed> {
+  const pending = await db(async (tx) => {
+    const [bibleStep] = await tx
+      .select({ result: generation_steps.result })
+      .from(generation_steps)
+      .where(and(eq(generation_steps.job_id, job.id), eq(generation_steps.kind, "bible"), eq(generation_steps.status, "done")))
+      .limit(1);
+    let ids = (bibleStep?.result as { newCharacterIds?: string[] } | null)?.newCharacterIds;
+    if (!ids) {
+      // Sem a lista (não deveria acontecer): personagens em rascunho ligadas a esta história.
+      const links = await tx
+        .select({ character_id: story_characters.character_id })
+        .from(story_characters)
+        .innerJoin(characters, eq(characters.id, story_characters.character_id))
+        .where(and(eq(story_characters.story_id, storyId), eq(characters.status, "draft")));
+      ids = links.map((l) => l.character_id);
+    }
+    if (!ids.length) return [];
+    return tx
+      .select({ id: characters.id, name: characters.name, age: characters.age, visual: characters.visual })
+      .from(characters)
+      .where(and(inArray(characters.id, ids), eq(characters.kind, "individual"), isNull(characters.avatar_path)));
+  });
+  if (!pending.length) return { result: { generated: [] } };
 
   let images = 0;
   const outcomes = await mapLimited(pending, AVATAR_CONCURRENCY, async (c) => {
@@ -720,7 +768,7 @@ async function runAvatars(supabase: Supabase, job: Job, storyId: string): Promis
       images += generated.billed;
       const [image] = generated.images;
       if (!image) return { name: c.name, error: "a Venice não devolveu a foto" };
-      const stored = await storeCharacterAvatar(supabase, c.id, Buffer.from(image.base64, "base64"), "webp", image.mime);
+      const stored = await storeCharacterAvatar(userId, c.id, Buffer.from(image.base64, "base64"), "webp", image.mime);
       return stored.ok ? { id: c.id, name: c.name, path: stored.path } : { name: c.name, error: stored.error };
     } catch (e) {
       if (e instanceof VeniceBlurredError) {
@@ -740,31 +788,34 @@ async function runAvatars(supabase: Supabase, job: Job, storyId: string): Promis
   return { result: { generated: outcomes }, costUsd };
 }
 
-async function runCover(supabase: Supabase, bible: Bible, storyId: string): Promise<Executed> {
+async function runCover(db: DbRunner, bible: Bible, storyId: string): Promise<Executed> {
   const prompt = buildCoverPrompt({ title: bible.title, brief: `${bible.cover_brief}\nCharacters: ${bible.characters.map((c) => c.visual).join("; ")}`, tags: bible.tags });
   const [image] = await generateImages(prompt, { variants: 1, aspect: "3:4" });
   if (!image) throw new Error("A Venice não devolveu a capa.");
   const path = `${storyId}/${Date.now()}.webp`;
-  const { error } = await supabase.storage.from("covers").upload(path, Buffer.from(image.base64, "base64"), { contentType: image.mime });
+  const { error } = await storage("covers").upload(path, Buffer.from(image.base64, "base64"), { contentType: image.mime });
   if (error) throw new Error("Falha ao salvar a capa.");
-  await supabase.from("stories").update({ cover_path: path }).eq("id", storyId);
+  await db((tx) => tx.update(stories).set({ cover_path: path }).where(eq(stories.id, storyId)));
   return { result: { path }, costUsd: imageCostUsd(veniceModels.image()) };
 }
 
 /** Junta as partes escritas (em ordem) num texto único e grava em story_contents. */
-async function assembleStoryText(supabase: Supabase, storyId: string, parts: Map<number, PartDraft>) {
+async function assembleStoryText(db: DbRunner, storyId: string, parts: Map<number, PartDraft>) {
   const body = [...parts.entries()]
     .sort(([a], [b]) => a - b)
     .map(([, p]) => (p.body ?? "").trim())
     .filter(Boolean)
     .join("\n\n");
-  const { error } = await supabase.from("story_contents").upsert({ story_id: storyId, body }, { onConflict: "story_id" });
-  if (error) throw new Error("Falha ao salvar o texto da história.");
+  try {
+    await db((tx) => tx.insert(story_contents).values({ story_id: storyId, body }).onConflictDoUpdate({ target: story_contents.story_id, set: { body } }));
+  } catch {
+    throw new Error("Falha ao salvar o texto da história.");
+  }
   return body;
 }
 
-async function runPartText(supabase: Supabase, job: Job, bible: Bible, settings: GenerationSettings, storyId: string, number: number): Promise<Executed> {
-  const done = await partResults(supabase, job.id);
+async function runPartText(db: DbRunner, job: Job, bible: Bible, settings: GenerationSettings, storyId: string, number: number): Promise<Executed> {
+  const done = await partResults(db, job.id);
   const summaries: string[] = [];
   for (let n = 1; n < number; n++) {
     const prev = done.get(n);
@@ -788,34 +839,39 @@ async function runPartText(supabase: Supabase, job: Job, bible: Bible, settings:
 
   const result: PartDraft & { words: number } = { body, summary: draft.summary, image_prompt: draft.image_prompt, ambient_prompt: draft.ambient_prompt, words };
   done.set(number, result);
-  const full = await assembleStoryText(supabase, storyId, done);
+  const full = await assembleStoryText(db, storyId, done);
   return { result: { ...result, totalWords: countWords(full) }, costUsd };
 }
 
-async function runSceneImage(supabase: Supabase, job: Job, bible: Bible, settings: GenerationSettings, storyId: string): Promise<Executed> {
+async function runSceneImage(db: DbRunner, job: Job, bible: Bible, settings: GenerationSettings, storyId: string): Promise<Executed> {
   // Leve/média: ~40% do texto. Intensa: na abertura (~12%), antes da cena de sexo.
   const part = sceneImagePart(settings.parts, settings.intensity);
-  const draft = (await partResults(supabase, job.id)).get(part);
+  const draft = (await partResults(db, job.id)).get(part);
   const scene = draft?.image_prompt || bible.parts.find((p) => p.number === part)?.outline || bible.cover_brief;
   const [image] = await generateImages(sceneImagePrompt(scene, bible), { variants: 1, aspect: "16:9" });
   if (!image) throw new Error("A Venice não devolveu a imagem da cena.");
 
+  const media = storage(MEDIA_BUCKET);
   const path = `${storyId}/${randomUUID()}.webp`;
-  const { error } = await supabase.storage.from(MEDIA_BUCKET).upload(path, Buffer.from(image.base64, "base64"), { contentType: image.mime });
+  const { error } = await media.upload(path, Buffer.from(image.base64, "base64"), { contentType: image.mime });
   if (error) throw new Error("Falha ao salvar a imagem da cena.");
-  const { data: asset, error: assetError } = await supabase
-    .from("story_assets")
-    .insert({ story_id: storyId, kind: "image", path, caption: null })
-    .select("id")
-    .single();
-  if (assetError) throw assetError;
-
-  const { data: content } = await supabase.from("story_contents").select("body").eq("story_id", storyId).single();
-  await supabase
-    .from("story_contents")
-    .update({ body: insertAssetMarker(content?.body ?? "", asset.id, sceneImageFraction(settings.intensity)) })
-    .eq("story_id", storyId);
-  return { result: { asset_id: asset.id }, costUsd: imageCostUsd(veniceModels.image()) };
+  // Registro do asset + marcador no texto: atômico (se falhar, o arquivo recém-enviado é removido).
+  let assetId: string;
+  try {
+    assetId = await db(async (tx) => {
+      const [asset] = await tx.insert(story_assets).values({ story_id: storyId, kind: "image", path, caption: null }).returning({ id: story_assets.id });
+      const [content] = await tx.select({ body: story_contents.body }).from(story_contents).where(eq(story_contents.story_id, storyId)).limit(1);
+      await tx
+        .update(story_contents)
+        .set({ body: insertAssetMarker(content?.body ?? "", asset.id, sceneImageFraction(settings.intensity)) })
+        .where(eq(story_contents.story_id, storyId));
+      return asset.id;
+    });
+  } catch (e) {
+    await media.remove([path]);
+    throw e;
+  }
+  return { result: { asset_id: assetId }, costUsd: imageCostUsd(veniceModels.image()) };
 }
 
 /** Cada parágrafo vai cortado na análise da cena íntima (limita o custo em histórias longas). */
@@ -827,9 +883,9 @@ const INTIMATE_PARAGRAPH_CLIP = 420;
  * leve/média, 2 na intensa) e os pontos de efeito sonoro. Não altera o texto. Sem cena: conclui com
  * found=false (imagens e efeitos ficam de fora).
  */
-async function runIntimateScene(supabase: Supabase, bible: Bible, settings: GenerationSettings, storyId: string): Promise<Executed> {
+async function runIntimateScene(db: DbRunner, bible: Bible, settings: GenerationSettings, storyId: string): Promise<Executed> {
   if (!hasIntimateMedia(settings.intensity)) return { result: noScene(settings.intensity) };
-  const { data: content } = await supabase.from("story_contents").select("body").eq("story_id", storyId).maybeSingle();
+  const [content] = await db((tx) => tx.select({ body: story_contents.body }).from(story_contents).where(eq(story_contents.story_id, storyId)).limit(1));
   const paragraphs = storyParagraphs(content?.body ?? "");
   if (!paragraphs.length) throw new Error("A história ainda não tem texto para analisar.");
 
@@ -855,14 +911,12 @@ async function runIntimateScene(supabase: Supabase, bible: Bible, settings: Gene
 }
 
 /** Resultado do passo intimate_scene desta geração (ou null se não rodou/foi pulado). */
-async function intimateSceneOfJob(supabase: Supabase, jobId: string): Promise<IntimateScene | null> {
-  const { data } = await supabase
-    .from("generation_steps")
-    .select("result")
-    .eq("job_id", jobId)
-    .eq("kind", "intimate_scene")
-    .eq("status", "done")
-    .maybeSingle();
+async function intimateSceneOfJob(tx: Tx, jobId: string): Promise<IntimateScene | null> {
+  const [data] = await tx
+    .select({ result: generation_steps.result })
+    .from(generation_steps)
+    .where(and(eq(generation_steps.job_id, jobId), eq(generation_steps.kind, "intimate_scene"), eq(generation_steps.status, "done")))
+    .limit(1);
   return (data?.result as unknown as IntimateScene | null) ?? null;
 }
 
@@ -876,27 +930,33 @@ async function intimateSceneOfJob(supabase: Supabase, jobId: string): Promise<In
  * Idempotente e seguro para regerar ("Tentar de novo"): gera as novas primeiro; só depois de salvas troca
  * os marcadores no texto e apaga as anteriores (texto, banco e Storage). Falhou no meio: as antigas ficam.
  */
-async function runIntimateImage(supabase: Supabase, job: Job, bible: Bible, storyId: string): Promise<Executed> {
-  const scene = await intimateSceneOfJob(supabase, job.id);
-  if (!scene?.found) return { result: { skipped: "A história não tem cena íntima: nenhuma imagem gerada." } };
+async function runIntimateImage(db: DbRunner, job: Job, bible: Bible, storyId: string): Promise<Executed> {
+  // Leituras numa transação curta; a geração das imagens (Venice) e os uploads ficam fora dela.
+  const prep = await db(async (tx) => {
+    const scene = await intimateSceneOfJob(tx, job.id);
+    if (!scene?.found) return null;
+    const olds = await tx
+      .select({ id: story_assets.id, path: story_assets.path })
+      .from(story_assets)
+      .where(and(eq(story_assets.story_id, storyId), eq(story_assets.kind, "intimate_image")));
+    const [content] = await tx.select({ body: story_contents.body }).from(story_contents).where(eq(story_contents.story_id, storyId)).limit(1);
+    const [sceneStep] = await tx
+      .select({ result: generation_steps.result })
+      .from(generation_steps)
+      .where(and(eq(generation_steps.job_id, job.id), eq(generation_steps.kind, "scene_image"), eq(generation_steps.status, "done")))
+      .limit(1);
+    return { scene, olds, body: content?.body ?? "", sceneAssetId: (sceneStep?.result as { asset_id?: string } | null)?.asset_id };
+  });
+  if (!prep) return { result: { skipped: "A história não tem cena íntima: nenhuma imagem gerada." } };
+  const { scene, olds, sceneAssetId } = prep;
 
   // Onde cada imagem entra (no texto atual, sem as íntimas anteriores): decide antes de gerar.
-  const media = supabase.storage.from(MEDIA_BUCKET);
-  const { data: olds } = await supabase.from("story_assets").select("id, path").eq("story_id", storyId).eq("kind", "intimate_image");
-  const { data: content } = await supabase.from("story_contents").select("body").eq("story_id", storyId).single();
-  const stripOlds = (text: string) => (olds ?? []).reduce((b, o) => b.replace(new RegExp(`\\n*\\{\\{asset:${o.id}\\}\\}`, "gi"), ""), text);
-  const baseBody = stripOlds(content?.body ?? "");
+  const media = storage(MEDIA_BUCKET);
+  const stripOlds = (text: string) => olds.reduce((b, o) => b.replace(new RegExp(`\\n*\\{\\{asset:${o.id}\\}\\}`, "gi"), ""), text);
+  const baseBody = stripOlds(prep.body);
   const paragraphs = storyParagraphs(baseBody);
   const start = locateParagraph(paragraphs, scene.startAnchor, scene.start);
   const end = Math.max(start, locateParagraph(paragraphs, scene.endAnchor, scene.end));
-  const sceneStep = await supabase
-    .from("generation_steps")
-    .select("result")
-    .eq("job_id", job.id)
-    .eq("kind", "scene_image")
-    .eq("status", "done")
-    .maybeSingle();
-  const sceneAssetId = (sceneStep.data?.result as { asset_id?: string } | null)?.asset_id;
   // Resultado antigo (sem `moments`) = 1 imagem; a intensa pede 2, a leve/média 1.
   const moments = sceneMoments(scene).slice(0, Math.max(1, imageCount(scene.intensity)));
   const positions = intimateImageParagraphs({
@@ -916,7 +976,7 @@ async function runIntimateImage(supabase: Supabase, job: Job, bible: Bible, stor
   const created: { id: string; path: string; after: number; moment: number }[] = [];
   const cleanup = async () => {
     if (!created.length) return;
-    await supabase.from("story_assets").delete().in("id", created.map((c) => c.id));
+    await db((tx) => tx.delete(story_assets).where(inArray(story_assets.id, created.map((c) => c.id))));
     await media.remove(created.map((c) => c.path));
   };
   const fail = async (message: string): Promise<never> => {
@@ -937,7 +997,7 @@ async function runIntimateImage(supabase: Supabase, job: Job, bible: Bible, stor
         return fail(`${label} veio borrada pela Venice duas vezes (modelo ${model}). Tente de novo, troque VENICE_INTIMATE_IMAGE_MODEL ou pule este passo.`);
       }
       await cleanup();
-      if (billed) throw new SpentError(e instanceof Error ? e.message : "Erro inesperado.", imageCostUsd(model, billed));
+      if (billed) throw new SpentError(publicErrorMessage(e, "Erro inesperado."), imageCostUsd(model, billed));
       throw e;
     }
     billed += generated.billed;
@@ -947,32 +1007,34 @@ async function runIntimateImage(supabase: Supabase, job: Job, bible: Bible, stor
     const path = `${storyId}/intima-${randomUUID()}.webp`;
     const { error } = await media.upload(path, Buffer.from(image.base64, "base64"), { contentType: image.mime });
     if (error) return fail(`Falha ao salvar a imagem íntima${positions.length > 1 ? ` ${i + 1}` : ""}.`);
-    const { data: asset, error: assetError } = await supabase
-      .from("story_assets")
-      .insert({ story_id: storyId, kind: "intimate_image", path, caption: null })
-      .select("id")
-      .single();
-    if (assetError) {
+    let assetId: string | undefined;
+    try {
+      [{ id: assetId }] = await db((tx) => tx.insert(story_assets).values({ story_id: storyId, kind: "intimate_image", path, caption: null }).returning({ id: story_assets.id }));
+    } catch {
+      assetId = undefined;
+    }
+    if (!assetId) {
       await media.remove([path]);
       return fail("Falha ao registrar a imagem íntima.");
     }
-    created.push({ id: asset.id, path, after, moment: i + 1 });
+    created.push({ id: assetId, path, after, moment: i + 1 });
   }
   const costUsd = imageCostUsd(model, billed);
 
   // Troca no texto: tira os marcadores antigos e põe os novos (a contagem de parágrafos ignora marcadores,
-  // então a ordem de inserção não muda a posição).
-  const { data: current } = await supabase.from("story_contents").select("body").eq("story_id", storyId).single();
-  const body = created.reduce((b, c) => insertAssetAfterParagraph(b, c.id, c.after), stripOlds(current?.body ?? baseBody));
-  const { error: bodyError } = await supabase.from("story_contents").update({ body }).eq("story_id", storyId);
-  if (bodyError) {
+  // então a ordem de inserção não muda a posição). Texto e remoção das linhas antigas: atômico.
+  try {
+    await db(async (tx) => {
+      const [current] = await tx.select({ body: story_contents.body }).from(story_contents).where(eq(story_contents.story_id, storyId)).limit(1);
+      const body = created.reduce((b, c) => insertAssetAfterParagraph(b, c.id, c.after), stripOlds(current?.body ?? baseBody));
+      await tx.update(story_contents).set({ body }).where(eq(story_contents.story_id, storyId));
+      if (olds.length) await tx.delete(story_assets).where(inArray(story_assets.id, olds.map((o) => o.id)));
+    });
+  } catch {
     await cleanup();
     throw new SpentError("Falha ao posicionar a imagem íntima no texto.", costUsd);
   }
-  if (olds?.length) {
-    await supabase.from("story_assets").delete().in("id", olds.map((o) => o.id));
-    await media.remove(olds.map((o) => o.path));
-  }
+  if (olds.length) await media.remove(olds.map((o) => o.path));
   return {
     result: {
       // Compatibilidade: 1ª imagem nos campos antigos.
@@ -987,16 +1049,14 @@ async function runIntimateImage(supabase: Supabase, job: Job, bible: Bible, stor
 }
 
 /** Resultado do passo intimate_scene mais recente da história (de qualquer geração), ou null. */
-async function latestIntimateScene(supabase: Supabase, storyId: string): Promise<IntimateScene | null> {
-  const { data } = await supabase
-    .from("generation_steps")
-    .select("result, finished_at, generation_jobs!inner(story_id)")
-    .eq("kind", "intimate_scene")
-    .eq("status", "done")
-    .eq("generation_jobs.story_id", storyId)
-    .order("finished_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
+async function latestIntimateScene(tx: Tx, storyId: string): Promise<IntimateScene | null> {
+  const [data] = await tx
+    .select({ result: generation_steps.result })
+    .from(generation_steps)
+    .innerJoin(generation_jobs, eq(generation_jobs.id, generation_steps.job_id))
+    .where(and(eq(generation_steps.kind, "intimate_scene"), eq(generation_steps.status, "done"), eq(generation_jobs.story_id, storyId)))
+    .orderBy(desc(generation_steps.finished_at))
+    .limit(1);
   return (data?.result as unknown as IntimateScene | null) ?? null;
 }
 
@@ -1116,25 +1176,30 @@ function characterStyle(): CharacterStyle {
 }
 
 /** Plano da narração da história inteira: uma voz por personagem (modelos com vozes) ou voz única. */
-async function planStoryNarration(supabase: Supabase, storyId: string, opts: { intensity?: Intensity; textModel?: string }) {
-  const { data: content } = await supabase.from("story_contents").select("body").eq("story_id", storyId).maybeSingle();
-  const body = content?.body ?? "";
+async function planStoryNarration(db: DbRunner, storyId: string, opts: { intensity?: Intensity; textModel?: string }) {
+  const model = veniceModels.tts();
+  // Leituras (e as vozes sugeridas, que são gravadas) numa transação curta; a IA que resolve falantes ambíguos roda depois.
+  const { body, analysis, cast } = await db(async (tx) => {
+    const [content] = await tx.select({ body: story_contents.body }).from(story_contents).where(eq(story_contents.story_id, storyId)).limit(1);
+    const body = content?.body ?? "";
+    if (!plainTextForNarration(body)) return { body, analysis: null, cast: null };
+    const analysis = await latestIntimateScene(tx, storyId);
+    const cast = isMultiVoiceModel(model) ? await ensureStoryVoices(tx, storyId, model) : null;
+    return { body, analysis, cast };
+  });
   const text = plainTextForNarration(body);
   if (!text) throw new Error("A história ainda não tem texto para narrar.");
 
-  const model = veniceModels.tts();
   const paragraphs = storyParagraphs(body);
-  const analysis = await latestIntimateScene(supabase, storyId);
   const located = locateScene(analysis, paragraphs);
   const scene = located
     ? { ...located, startAnchor: anchorOf(paragraphs[located.start]), endAnchor: anchorOf(paragraphs[located.end]) }
     : null;
-  if (!isMultiVoiceModel(model)) {
+  if (!cast) {
     // Modelo de uma voz só: sem marcadores, a voz vem do .env.
     const requests = splitForTts(text, TTS_MAX_CHARS).map((chunk) => ({ voice: veniceModels.ttsVoice(), text: chunk }));
     return { model, requests, llmCost: 0, voices: [veniceModels.ttsVoice()], ambiguousLeft: 0, effects: 0, format: "mp3" as const, scene: null };
   }
-  const cast = await ensureStoryVoices(supabase, storyId, model);
   const people = cast.members.map((m) => ({ name: m.name, gender: m.gender }));
   const segments = segmentForNarration(body, people);
   const llmCost = await resolveAmbiguousSpeakers(segments, people.map((p) => p.name), opts.textModel);
@@ -1174,11 +1239,11 @@ const partPath = (tmp: string, index: number, format: "wav" | "mp3" = "mp3") => 
 const LIST_PAGE = 1000;
 
 /** Índices dos trechos já salvos na pasta temporária (o que já foi pago não é pedido de novo). */
-async function savedPieces(media: ReturnType<Supabase["storage"]["from"]>, tmp: string, total: number, format: "wav" | "mp3"): Promise<Set<number>> {
+async function savedPieces(media: StorageBucket, tmp: string, total: number, format: "wav" | "mp3"): Promise<Set<number>> {
   const saved = new Set<number>();
   const name = new RegExp(`^(\\d{5})\\.${format}$`);
   for (let offset = 0; ; offset += LIST_PAGE) {
-    const { data, error } = await media.list(tmp, { limit: LIST_PAGE, offset, sortBy: { column: "name", order: "asc" } });
+    const { data, error } = await media.list(tmp, { limit: LIST_PAGE, offset });
     if (error) throw new Error("Não foi possível ler o progresso da narração. Tente de novo.");
     for (const file of data ?? []) {
       const match = name.exec(file.name);
@@ -1203,12 +1268,12 @@ type MainScene = {
   estimated: boolean;
 };
 
-async function saveMainScene(supabase: Supabase, storyId: string, scene: MainScene) {
-  const { error } = await supabase
-    .from("story_contents")
-    .update({ main_scene: scene as unknown as Json })
-    .eq("story_id", storyId);
-  if (error) console.error("Não foi possível gravar a marcação da cena", error.message);
+async function saveMainScene(db: DbRunner, storyId: string, scene: MainScene) {
+  try {
+    await db((tx) => tx.update(story_contents).set({ main_scene: scene }).where(eq(story_contents.story_id, storyId)));
+  } catch (e) {
+    console.error("Não foi possível gravar a marcação da cena", pgErrorMessage(e));
+  }
 }
 
 /**
@@ -1218,11 +1283,12 @@ async function saveMainScene(supabase: Supabase, storyId: string, scene: MainSce
  * troca stories.narration_path (o áudio antigo é apagado), grava a duração e a marcação da cena em segundos.
  * xAI (formato "wav"): cada pedaço é aparado nas pontas e as pausas entre pedaços são as do plano (`gapAfter`),
  * com fade curto nas emendas; o MP3 final é codificado aqui (lib/audio/mp3-encode.ts).
+ * Nenhuma transação fica aberta durante o TTS, o download ou o upload dos pedaços.
  */
-async function runNarrationStep(supabase: Supabase, settings: GenerationSettings, storyId: string, step: Step): Promise<Executed> {
+async function runNarrationStep(db: DbRunner, settings: GenerationSettings, storyId: string, step: Step): Promise<Executed> {
   let progress = step.result as unknown as NarrationProgress | null;
   if (!progress?.plan) {
-    const planned = await planStoryNarration(supabase, storyId, { intensity: settings.intensity, textModel: settings.textModel });
+    const planned = await planStoryNarration(db, storyId, { intensity: settings.intensity, textModel: settings.textModel });
     progress = {
       model: planned.model,
       plan: planned.requests,
@@ -1238,7 +1304,7 @@ async function runNarrationStep(supabase: Supabase, settings: GenerationSettings
     return { partial: true, result: progress, costUsd: planned.llmCost };
   }
 
-  const media = supabase.storage.from(MEDIA_BUCKET);
+  const media = storage(MEDIA_BUCKET);
   const tmp = progress.tmp;
   const format = progress.format ?? "mp3";
   const saved = await savedPieces(media, tmp, progress.plan.length, format);
@@ -1319,16 +1385,25 @@ async function runNarrationStep(supabase: Supabase, settings: GenerationSettings
   if (error) throw new Error("Falha ao salvar a narração.");
   const seconds = Math.round(mp3DurationSeconds(audio));
 
-  const { data: old } = await supabase.from("stories").select("narration_path").eq("id", storyId).single();
-  const { error: updateError } = await supabase.from("stories").update({ narration_path: path, narration_seconds: seconds }).eq("id", storyId);
-  if (updateError) throw new Error("Falha ao registrar a narração.");
+  let old: { narration_path: string | null } | undefined;
+  try {
+    old = await db(async (tx) => {
+      const [found] = await tx.select({ narration_path: stories.narration_path }).from(stories).where(eq(stories.id, storyId)).limit(1);
+      await tx.update(stories).set({ narration_path: path, narration_seconds: seconds }).where(eq(stories.id, storyId));
+      return found;
+    });
+  } catch {
+    // O arquivo novo não ficou registrado em lugar nenhum: não deixa órfão.
+    await media.remove([path]);
+    throw new Error("Falha ao registrar a narração.");
+  }
   await media.remove([...(old?.narration_path ? [old.narration_path] : []), ...paths]);
 
   // Marcação da cena em segundos (exata: o plano é quebrado no começo e depois do fim da cena).
   const scene = progress.scene;
   const sceneSeconds = scene ? sceneSecondsFromTimings(progress.plan, timings, scene) : null;
   if (scene) {
-    await saveMainScene(supabase, storyId, {
+    await saveMainScene(db, storyId, {
       startParagraph: scene.start,
       endParagraph: scene.end,
       startAnchor: scene.startAnchor,
@@ -1340,7 +1415,7 @@ async function runNarrationStep(supabase: Supabase, settings: GenerationSettings
     });
   }
 
-  await saveParagraphSeconds(supabase, storyId, { plan: progress.plan, timings, narrationSeconds: seconds });
+  await saveParagraphSeconds(db, storyId, { plan: progress.plan, timings, narrationSeconds: seconds });
 
   return {
     result: {
@@ -1368,19 +1443,24 @@ async function runNarrationStep(supabase: Supabase, settings: GenerationSettings
  * estimativa proporcional ao texto sobre a duração gravada (`estimated: true`).
  */
 async function saveParagraphSeconds(
-  supabase: Supabase,
+  db: DbRunner,
   storyId: string,
   o: { plan: readonly TtsRequest[]; timings: readonly { start: number; end: number }[]; narrationSeconds: number },
 ) {
-  const { data: content } = await supabase.from("story_contents").select("body, listen_plan").eq("story_id", storyId).maybeSingle();
-  if (!content) return;
-  const paragraphs = storyParagraphs(content.body);
-  const exact = paragraphSecondsFromTimings(o.plan, o.timings, paragraphs.length, paragraphs);
-  const paragraphSeconds = exact ?? estimateParagraphSeconds(paragraphs, o.narrationSeconds);
-  const previous = parseListenPlan(content.listen_plan);
-  const plan: ListenPlan = { images: previous?.images ?? [], paragraphSeconds, estimated: exact === null && paragraphSeconds !== null };
-  const { error } = await supabase.from("story_contents").update({ listen_plan: plan as unknown as Json }).eq("story_id", storyId);
-  if (error) console.error("Não foi possível gravar o tempo dos parágrafos", error.message);
+  try {
+    await db(async (tx) => {
+      const [content] = await tx.select({ body: story_contents.body, listen_plan: story_contents.listen_plan }).from(story_contents).where(eq(story_contents.story_id, storyId)).limit(1);
+      if (!content) return;
+      const paragraphs = storyParagraphs(content.body);
+      const exact = paragraphSecondsFromTimings(o.plan, o.timings, paragraphs.length, paragraphs);
+      const paragraphSeconds = exact ?? estimateParagraphSeconds(paragraphs, o.narrationSeconds);
+      const previous = parseListenPlan(content.listen_plan);
+      const plan: ListenPlan = { images: previous?.images ?? [], paragraphSeconds, estimated: exact === null && paragraphSeconds !== null };
+      await tx.update(story_contents).set({ listen_plan: plan }).where(eq(story_contents.story_id, storyId));
+    });
+  } catch (e) {
+    console.error("Não foi possível gravar o tempo dos parágrafos", pgErrorMessage(e));
+  }
 }
 
 /** O que se sabe sobre as imagens do modo ouvir de uma história (a ação, a estimativa e o passo usam o mesmo cálculo). */
@@ -1409,18 +1489,29 @@ export type ListenImagesInfo = {
   hasListenPlan: boolean;
 };
 
-export async function listenImagesInfo(supabase: Supabase, storyId: string): Promise<ListenImagesInfo> {
-  const [{ data: story }, { data: content }, { data: assets }, { intensity, textModel }] = await Promise.all([
-    supabase.from("stories").select("narration_path, narration_seconds").eq("id", storyId).maybeSingle(),
-    supabase.from("story_contents").select("body, listen_plan, main_scene").eq("story_id", storyId).maybeSingle(),
-    supabase.from("story_assets").select("id, kind").eq("story_id", storyId),
-    storyIntensity(supabase, storyId),
-  ]);
+export async function listenImagesInfo(db: DbRunner, storyId: string): Promise<ListenImagesInfo> {
+  return db((tx) => listenImagesInfoTx(tx, storyId));
+}
+
+async function listenImagesInfoTx(tx: Tx, storyId: string): Promise<ListenImagesInfo> {
+  // Uma conexão atende uma consulta por vez: em sequência na mesma transação.
+  const [story] = await tx
+    .select({ narration_path: stories.narration_path, narration_seconds: stories.narration_seconds })
+    .from(stories)
+    .where(eq(stories.id, storyId))
+    .limit(1);
+  const [content] = await tx
+    .select({ body: story_contents.body, listen_plan: story_contents.listen_plan, main_scene: story_contents.main_scene })
+    .from(story_contents)
+    .where(eq(story_contents.story_id, storyId))
+    .limit(1);
+  const assets = await tx.select({ id: story_assets.id, kind: story_assets.kind }).from(story_assets).where(eq(story_assets.story_id, storyId));
+  const { intensity, textModel } = await storyIntensity(tx, storyId);
   const body = content?.body ?? "";
   const paragraphs = storyParagraphs(body);
   const narrationSeconds = story?.narration_path && story.narration_seconds ? story.narration_seconds : null;
   const minutes = narrationMinutes({ narrationSeconds, words: countWords(body) });
-  const kinds = new Map((assets ?? []).filter((a) => a.kind === "image" || a.kind === "intimate_image").map((a) => [a.id.toLowerCase(), a.kind]));
+  const kinds = new Map(assets.filter((a) => a.kind === "image" || a.kind === "intimate_image").map((a) => [a.id.toLowerCase(), a.kind]));
   const last = Math.max(0, paragraphs.length - 1);
   const existing = assetPositions(body)
     .filter((p) => kinds.has(p.id))
@@ -1429,7 +1520,7 @@ export async function listenImagesInfo(supabase: Supabase, storyId: string): Pro
   const needed = paragraphs.length ? listenImagesNeeded(minutes, existing.length) : 0;
   // Cena principal: a da análise mais recente; história antiga sem análise usa a marcação gravada pela música/narração.
   const marked = resolveMainScene(content?.main_scene, paragraphs, null);
-  const scene = locateScene(await latestIntimateScene(supabase, storyId), paragraphs) ?? (marked ? { start: marked.startParagraph, end: marked.endParagraph } : null);
+  const scene = locateScene(await latestIntimateScene(tx, storyId), paragraphs) ?? (marked ? { start: marked.startParagraph, end: marked.endParagraph } : null);
   const sampleParagraphs = sampleParagraphCount(body);
   const slots = listenSlots({ count: needed, existing, total: paragraphs.length, weights: paragraphs.map((p) => p.length + 1) });
   const intimateAllowed = intensity !== "leve" && scene !== null;
@@ -1464,75 +1555,77 @@ export async function listenImagesInfo(supabase: Supabase, storyId: string): Pro
  * parágrafo estimado (proporcional ao texto sobre a duração da narração gravada). As `listen_image` anteriores só
  * são trocadas quando as novas ficam prontas. Já existe uma em andamento: devolve a mesma.
  */
-export async function createListenImagesJob(input: { storyId: string; userId: string }, client?: Supabase) {
-  const supabase = client ?? (await createClient());
-  const { data: story } = await supabase.from("stories").select("title, target_minutes").eq("id", input.storyId).maybeSingle();
-  if (!story) throw new Error("História não encontrada.");
-  const { data: running } = await supabase.from("generation_jobs").select("id, settings, cost_usd").eq("story_id", input.storyId).eq("status", "running");
-  const pending = (running ?? []).find((j) => (j.settings as { listenImagesOnly?: boolean } | null)?.listenImagesOnly);
-  const info = await listenImagesInfo(supabase, input.storyId);
-  if (pending) return { jobId: pending.id, reused: true, info };
-  if (!info.hasText) throw new Error("A história ainda não tem texto.");
-  if (info.needed <= 0) {
-    throw new Error(`Esta história já tem imagens suficientes para o modo ouvir (${info.existing.length} de ${info.target}).`);
-  }
+export async function createListenImagesJob(input: { storyId: string; userId: string }) {
+  const db = viewerDb(input.userId);
+  return db(async (tx) => {
+    const [story] = await tx.select({ title: stories.title, target_minutes: stories.target_minutes }).from(stories).where(eq(stories.id, input.storyId)).limit(1);
+    if (!story) throw new Error("História não encontrada.");
+    const running = await tx
+      .select({ id: generation_jobs.id, settings: generation_jobs.settings })
+      .from(generation_jobs)
+      .where(and(eq(generation_jobs.story_id, input.storyId), eq(generation_jobs.status, "running")));
+    const pending = running.find((j) => (j.settings as { listenImagesOnly?: boolean } | null)?.listenImagesOnly);
+    const info = await listenImagesInfoTx(tx, input.storyId);
+    if (pending) return { jobId: pending.id, reused: true, info };
+    if (!info.hasText) throw new Error("A história ainda não tem texto.");
+    if (info.needed <= 0) {
+      throw new Error(`Esta história já tem imagens suficientes para o modo ouvir (${info.existing.length} de ${info.target}).`);
+    }
 
-  const { data: withBible } = await supabase
-    .from("generation_jobs")
-    .select("bible")
-    .eq("story_id", input.storyId)
-    .not("bible", "is", null)
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  const settings: GenerationSettings = {
-    targetMinutes: story.target_minutes ?? 0,
-    parts: 0,
-    wordsPerPart: 0,
-    intensity: info.intensity,
-    images: true,
-    narration: false,
-    ambient: false,
-    listenImagesOnly: true,
-    textModel: info.textModel || veniceModels.text(),
-  };
-  const { data: job, error } = await supabase
-    .from("generation_jobs")
-    .insert({
-      story_id: input.storyId,
-      created_by: input.userId,
-      theme: `Imagens do modo ouvir: ${story.title}`,
-      bible: withBible?.bible ?? null,
-      settings: {
-        ...settings,
-        models: { text: settings.textModel, image: veniceModels.image(), intimateImage: veniceModels.intimateImage() },
-      } as unknown as NonNullable<Json>,
-    })
-    .select("id")
-    .single();
-  if (error) throw error;
-  const { error: stepError } = await supabase.from("generation_steps").insert({ job_id: job.id, position: 0, kind: "listen_images" });
-  if (stepError) throw stepError;
+    const [withBible] = await tx
+      .select({ bible: generation_jobs.bible })
+      .from(generation_jobs)
+      .where(and(eq(generation_jobs.story_id, input.storyId), isNotNull(generation_jobs.bible)))
+      .orderBy(desc(generation_jobs.created_at))
+      .limit(1);
+    const settings: GenerationSettings = {
+      targetMinutes: story.target_minutes ?? 0,
+      parts: 0,
+      wordsPerPart: 0,
+      intensity: info.intensity,
+      images: true,
+      narration: false,
+      ambient: false,
+      listenImagesOnly: true,
+      textModel: info.textModel || veniceModels.text(),
+    };
+    const [job] = await tx
+      .insert(generation_jobs)
+      .values({
+        story_id: input.storyId,
+        created_by: input.userId,
+        theme: `Imagens do modo ouvir: ${story.title}`,
+        bible: withBible?.bible ?? null,
+        settings: {
+          ...settings,
+          models: { text: settings.textModel, image: veniceModels.image(), intimateImage: veniceModels.intimateImage() },
+        },
+      })
+      .returning({ id: generation_jobs.id });
+    await tx.insert(generation_steps).values({ job_id: job.id, position: 0, kind: "listen_images" });
 
-  // Sem tempo por parágrafo (história antiga): grava a estimativa agora, sem renarrar.
-  if (!info.hasListenPlan && info.narrationSeconds) {
-    const plan: ListenPlan = { paragraphSeconds: estimateParagraphSeconds(info.paragraphs, info.narrationSeconds), estimated: true, images: [] };
-    await supabase.from("story_contents").update({ listen_plan: plan as unknown as Json }).eq("story_id", input.storyId);
-  }
-  return { jobId: job.id, reused: false, info };
+    // Sem tempo por parágrafo (história antiga): grava a estimativa agora, sem renarrar.
+    if (!info.hasListenPlan && info.narrationSeconds) {
+      const plan: ListenPlan = { paragraphSeconds: estimateParagraphSeconds(info.paragraphs, info.narrationSeconds), estimated: true, images: [] };
+      await tx.update(story_contents).set({ listen_plan: plan }).where(eq(story_contents.story_id, input.storyId));
+    }
+    return { jobId: job.id, reused: false, info };
+  });
 }
 
 /** Elenco (nome, idade e aparência) para as imagens: bíblia da geração; senão, as personagens ligadas à história. */
-async function listenCast(supabase: Supabase, bible: Bible | null, storyId: string) {
+async function listenCast(tx: Tx, bible: Bible | null, storyId: string) {
   if (bible?.characters?.length) {
     return { characters: bible.characters.map((c) => ({ name: c.name, age: c.age, visual: c.visual })), setting: bible.setting ?? "" };
   }
-  const { data: links } = await supabase.from("story_characters").select("character_id").eq("story_id", storyId);
-  const ids = (links ?? []).map((l) => l.character_id);
-  const { data: people } = ids.length ? await supabase.from("characters").select("name, age, visual, kind").in("id", ids) : { data: [] };
-  const characters = (people ?? []).filter((c) => c.kind === "individual").map((c) => ({ name: c.name, age: c.age ?? 30, visual: c.visual }));
-  const context = await storySoundContext(supabase, storyId);
-  return { characters, setting: context.setting || context.synopsis || "" };
+  const people = await tx
+    .select({ name: characters.name, age: characters.age, visual: characters.visual, kind: characters.kind })
+    .from(story_characters)
+    .innerJoin(characters, eq(characters.id, story_characters.character_id))
+    .where(eq(story_characters.story_id, storyId));
+  const cast = people.filter((c) => c.kind === "individual").map((c) => ({ name: c.name, age: c.age ?? 30, visual: c.visual }));
+  const context = await storySoundContext(tx, storyId);
+  return { characters: cast, setting: context.setting || context.synopsis || "" };
 }
 
 /** Pedaços de um lote de imagens: concorrência e tempo (a ação do passo tem teto de 300 s). */
@@ -1558,21 +1651,25 @@ type ListenProgress = {
  * todas geradas; falhou no meio: as `listen_image` antigas ficam e o custo gasto entra no job. Regerar troca as
  * anteriores.
  */
-async function runListenImages(supabase: Supabase, job: Job, bible: Bible | null, settings: GenerationSettings, storyId: string, step: Step): Promise<Executed> {
+async function runListenImages(db: DbRunner, job: Job, bible: Bible | null, settings: GenerationSettings, storyId: string, step: Step): Promise<Executed> {
   let progress = step.result as unknown as ListenProgress | null;
-  const media = supabase.storage.from(MEDIA_BUCKET);
+  const media = storage(MEDIA_BUCKET);
 
   if (!progress?.moments) {
-    const info = await listenImagesInfo(supabase, storyId);
+    const { info, cast } = await db(async (tx) => {
+      const info = await listenImagesInfoTx(tx, storyId);
+      if (!info.hasText || info.needed <= 0) return { info, cast: null };
+      return { info, cast: await listenCast(tx, bible, storyId) };
+    });
     if (!info.hasText) throw new Error("A história ainda não tem texto.");
-    if (info.needed <= 0) return { result: { skipped: `Já há imagens suficientes (${info.existing.length} de ${info.target}).` } };
-    const { characters, setting } = await listenCast(supabase, bible, storyId);
+    if (info.needed <= 0 || !cast) return { result: { skipped: `Já há imagens suficientes (${info.existing.length} de ${info.target}).` } };
+    const { characters: people, setting } = cast;
     const intensity = settings.intensity ?? info.intensity;
     const clip = (t: string) => (t.length > INTIMATE_PARAGRAPH_CLIP ? t.slice(0, INTIMATE_PARAGRAPH_CLIP) + "…" : t);
     const { content: answer, costUsd } = await chat(
       listenMomentsPrompt({
         paragraphs: info.paragraphs.map(clip),
-        characters,
+        characters: people,
         setting,
         intensity,
         targets: info.slots,
@@ -1594,16 +1691,16 @@ async function runListenImages(supabase: Supabase, job: Job, bible: Bible | null
         weights: info.paragraphs.map((p) => p.length + 1),
       });
     } catch (e) {
-      throw new SpentError(e instanceof Error ? e.message : "Resposta da IA inválida.", costUsd);
+      throw new SpentError(publicErrorMessage(e, "Resposta da IA inválida."), costUsd);
     }
     progress = { moments, minutes: info.minutes, generated: {}, sceneModel: veniceModels.image(), intimateModel: veniceModels.intimateImage() };
     return { partial: true, result: progress, costUsd };
   }
 
-  const { characters, setting } = await listenCast(supabase, bible, storyId);
-  const sceneRow = await latestIntimateScene(supabase, storyId);
-  const people = characters.filter((c) => !sceneRow?.participants?.length || sceneRow.participants.includes(c.name));
-  const subjects = (people.length ? people : characters).map((c) => ({ name: c.name, age: c.age, visual: c.visual }));
+  const { cast, sceneRow } = await db(async (tx) => ({ cast: await listenCast(tx, bible, storyId), sceneRow: await latestIntimateScene(tx, storyId) }));
+  const { characters: castPeople, setting } = cast;
+  const people = castPeople.filter((c) => !sceneRow?.participants?.length || sceneRow.participants.includes(c.name));
+  const subjects = (people.length ? people : castPeople).map((c) => ({ name: c.name, age: c.age, visual: c.visual }));
   const generated = { ...progress.generated };
   const pending = progress.moments.map((_, i) => i).filter((i) => !generated[String(i)]);
   let billedScene = 0;
@@ -1623,7 +1720,7 @@ async function runListenImages(supabase: Supabase, job: Job, bible: Bible | null
           ? buildIntimatePrompt({ scene: moment.prompt, setting, subjects, format: "square" })
           : sceneImagePrompt(
               `${sanitizeIntimateScene(moment.prompt)}${moment.converted ? ", both fully clothed, tender and romantic, no nudity" : ""}`,
-              { characters, setting },
+              { characters: castPeople, setting },
               "square",
             );
         try {
@@ -1656,51 +1753,64 @@ async function runListenImages(supabase: Supabase, job: Job, bible: Bible | null
 
   const costUsd = imageCostUsd(progress.sceneModel, billedScene) + imageCostUsd(progress.intimateModel, billedIntimate);
   const next: ListenProgress = { ...progress, generated };
-  if (failure) throw new SpentError((failure as Error).message, costUsd, next);
+  if (failure) throw new SpentError(publicErrorMessage(failure, "Falha ao gerar as imagens."), costUsd, next);
   if (progress.moments.some((_, i) => !generated[String(i)])) return { partial: true, result: next, costUsd };
 
-  // Todas geradas: só agora registra os assets e o plano, e troca as imagens anteriores do modo ouvir.
+  // Todas geradas: só agora registra os assets e o plano, e troca as imagens anteriores do modo ouvir. Tudo numa
+  // transação (se qualquer parte falhar, nenhuma linha fica registrada e os arquivos novos são removidos).
   const paths = progress.moments.map((_, i) => generated[String(i)]);
   const cleanupNew = async () => {
     await media.remove(paths);
   };
-  const { data: olds } = await supabase.from("story_assets").select("id, path").eq("story_id", storyId).eq("kind", "listen_image");
-  const { data: rows, error: insertError } = await supabase
-    .from("story_assets")
-    .insert(paths.map((path) => ({ story_id: storyId, kind: "listen_image" as const, path, caption: null })))
-    .select("id, path");
-  if (insertError || !rows) {
+  let stage: "assets" | "plan" = "assets";
+  let registered: { olds: { id: string; path: string }[]; plan: ListenPlan };
+  try {
+    registered = await db(async (tx) => {
+      const olds = await tx
+        .select({ id: story_assets.id, path: story_assets.path })
+        .from(story_assets)
+        .where(and(eq(story_assets.story_id, storyId), eq(story_assets.kind, "listen_image")));
+      const rows = await tx
+        .insert(story_assets)
+        .values(paths.map((path) => ({ story_id: storyId, kind: "listen_image" as const, path, caption: null })))
+        .returning({ id: story_assets.id, path: story_assets.path });
+      stage = "plan";
+      const idByPath = new Map(rows.map((r) => [r.path, r.id]));
+      const [content] = await tx.select({ body: story_contents.body, listen_plan: story_contents.listen_plan }).from(story_contents).where(eq(story_contents.story_id, storyId)).limit(1);
+      const paragraphs = storyParagraphs(content?.body ?? "");
+      const previous = parseListenPlan(content?.listen_plan);
+      let paragraphSeconds = previous?.paragraphSeconds ?? null;
+      let estimated = previous?.estimated ?? false;
+      if (!paragraphSeconds || paragraphSeconds.length !== paragraphs.length) {
+        const [story] = await tx
+          .select({ narration_path: stories.narration_path, narration_seconds: stories.narration_seconds })
+          .from(stories)
+          .where(eq(stories.id, storyId))
+          .limit(1);
+        paragraphSeconds = story?.narration_path && story.narration_seconds ? estimateParagraphSeconds(paragraphs, story.narration_seconds) : null;
+        estimated = paragraphSeconds !== null;
+      }
+      const plan: ListenPlan = {
+        paragraphSeconds,
+        estimated,
+        images: progress!.moments
+          .map((m, i) => ({ assetId: idByPath.get(paths[i])!, paragraph: m.paragraph, intimate: m.kind === "intimate" }))
+          .sort((a, b) => a.paragraph - b.paragraph),
+      };
+      await tx.update(story_contents).set({ listen_plan: plan }).where(eq(story_contents.story_id, storyId));
+      if (olds.length) await tx.delete(story_assets).where(inArray(story_assets.id, olds.map((o) => o.id)));
+      return { olds, plan };
+    });
+  } catch {
     await cleanupNew();
-    throw new SpentError("Falha ao registrar as imagens do modo ouvir.", costUsd, { ...next, generated: {} });
+    throw new SpentError(
+      stage === "assets" ? "Falha ao registrar as imagens do modo ouvir." : "Falha ao gravar o plano do modo ouvir.",
+      costUsd,
+      { ...next, generated: {} },
+    );
   }
-  const idByPath = new Map(rows.map((r) => [r.path, r.id]));
-  const { data: content } = await supabase.from("story_contents").select("body, listen_plan").eq("story_id", storyId).maybeSingle();
-  const paragraphs = storyParagraphs(content?.body ?? "");
-  const previous = parseListenPlan(content?.listen_plan);
-  let paragraphSeconds = previous?.paragraphSeconds ?? null;
-  let estimated = previous?.estimated ?? false;
-  if (!paragraphSeconds || paragraphSeconds.length !== paragraphs.length) {
-    const { data: story } = await supabase.from("stories").select("narration_path, narration_seconds").eq("id", storyId).maybeSingle();
-    paragraphSeconds = story?.narration_path && story.narration_seconds ? estimateParagraphSeconds(paragraphs, story.narration_seconds) : null;
-    estimated = paragraphSeconds !== null;
-  }
-  const plan: ListenPlan = {
-    paragraphSeconds,
-    estimated,
-    images: progress.moments
-      .map((m, i) => ({ assetId: idByPath.get(paths[i])!, paragraph: m.paragraph, intimate: m.kind === "intimate" }))
-      .sort((a, b) => a.paragraph - b.paragraph),
-  };
-  const { error: planError } = await supabase.from("story_contents").update({ listen_plan: plan as unknown as Json }).eq("story_id", storyId);
-  if (planError) {
-    await supabase.from("story_assets").delete().in("id", rows.map((r) => r.id));
-    await cleanupNew();
-    throw new SpentError("Falha ao gravar o plano do modo ouvir.", costUsd, { ...next, generated: {} });
-  }
-  if (olds?.length) {
-    await supabase.from("story_assets").delete().in("id", olds.map((o) => o.id));
-    await media.remove(olds.map((o) => o.path));
-  }
+  const { olds, plan } = registered;
+  if (olds.length) await media.remove(olds.map((o) => o.path));
   return {
     result: {
       images: plan.images,
@@ -1715,16 +1825,18 @@ async function runListenImages(supabase: Supabase, job: Job, bible: Bible | null
   };
 }
 
-async function runAmbient(supabase: Supabase, job: Job, storyId: string, step: Step): Promise<Executed> {
+async function runAmbient(db: DbRunner, job: Job, storyId: string, step: Step): Promise<Executed> {
   const settings = job.settings as unknown as GenerationSettings;
   if (!step.external_id) {
     // Só ambiente (generateAmbient): prompt montado na criação do job. Geração completa: da parte 1.
-    const prompt = settings.ambientPrompt || buildAmbientPrompt({ partPrompt: (await partResults(supabase, job.id)).get(1)?.ambient_prompt });
+    const prompt = settings.ambientPrompt || buildAmbientPrompt({ partPrompt: (await partResults(db, job.id)).get(1)?.ambient_prompt });
     const queueId = await queueAudio(prompt, veniceModels.sfxSeconds());
-    await supabase
-      .from("generation_steps")
-      .update({ status: "waiting", external_id: queueId, result: { prompt, seconds: veniceModels.sfxSeconds() } })
-      .eq("id", step.id);
+    await db((tx) =>
+      tx
+        .update(generation_steps)
+        .set({ status: "waiting", external_id: queueId, result: { prompt, seconds: veniceModels.sfxSeconds() } })
+        .where(eq(generation_steps.id, step.id)),
+    );
     return "waiting";
   }
 
@@ -1733,21 +1845,27 @@ async function runAmbient(supabase: Supabase, job: Job, storyId: string, step: S
 
   const ext = audio.mime.includes("wav") ? "wav" : audio.mime.includes("ogg") ? "ogg" : "mp3";
   const path = `${storyId}/ambiente-${randomUUID().slice(0, 8)}.${ext}`;
-  const media = supabase.storage.from(MEDIA_BUCKET);
+  const media = storage(MEDIA_BUCKET);
   const { error } = await media.upload(path, audio.data, { contentType: audio.mime });
   if (error) throw new Error("Falha ao salvar o som ambiente.");
   // Um som ambiente por história: registra o novo e só então apaga o anterior (se o registro falhar, o
   // antigo continua tocando).
-  const { data: olds } = await supabase.from("story_assets").select("id, path").eq("story_id", storyId).eq("kind", "ambient");
-  const { error: insertError } = await supabase.from("story_assets").insert({ story_id: storyId, kind: "ambient", path, caption: "Som ambiente" });
-  if (insertError) {
+  let olds: { id: string; path: string }[];
+  try {
+    olds = await db(async (tx) => {
+      const previous = await tx
+        .select({ id: story_assets.id, path: story_assets.path })
+        .from(story_assets)
+        .where(and(eq(story_assets.story_id, storyId), eq(story_assets.kind, "ambient")));
+      await tx.insert(story_assets).values({ story_id: storyId, kind: "ambient", path, caption: "Som ambiente" });
+      if (previous.length) await tx.delete(story_assets).where(inArray(story_assets.id, previous.map((o) => o.id)));
+      return previous;
+    });
+  } catch {
     await media.remove([path]);
     throw new Error("Falha ao registrar o som ambiente.");
   }
-  if (olds?.length) {
-    await supabase.from("story_assets").delete().in("id", olds.map((o) => o.id));
-    await media.remove(olds.map((o) => o.path));
-  }
+  if (olds.length) await media.remove(olds.map((o) => o.path));
   await completeAudio(step.external_id);
   const queued = (step.result ?? {}) as { prompt?: string; seconds?: number };
   const seconds = queued.seconds ?? veniceModels.sfxSeconds();
@@ -1770,8 +1888,8 @@ function audioFile(mime: string, fallback: { ext: string; contentType: string })
  * narração); senão, estimada pela proporção do texto sobre a narração gravada (sem renarrar); sem narração,
  * só os parágrafos.
  */
-async function mainSceneForMusic(supabase: Supabase, storyId: string, paragraphs: string[], scene: { start: number; end: number }, current: MainScene | null): Promise<MainScene> {
-  const { data: story } = await supabase.from("stories").select("narration_path, narration_seconds").eq("id", storyId).single();
+async function mainSceneForMusic(tx: Tx, storyId: string, paragraphs: string[], scene: { start: number; end: number }, current: MainScene | null): Promise<MainScene> {
+  const [story] = await tx.select({ narration_path: stories.narration_path, narration_seconds: stories.narration_seconds }).from(stories).where(eq(stories.id, storyId)).limit(1);
   const anchors = { startAnchor: anchorOf(paragraphs[scene.start]), endAnchor: anchorOf(paragraphs[scene.end]) };
   if (
     current &&
@@ -1800,27 +1918,33 @@ async function mainSceneForMusic(supabase: Supabase, storyId: string, paragraphs
  * e um story_asset `music` (mesmo acesso das outras mídias: só acesso completo). Uma música por história: a
  * anterior só sai quando a nova está registrada.
  */
-async function runMusic(supabase: Supabase, job: Job, storyId: string, step: Step): Promise<Executed> {
+async function runMusic(db: DbRunner, job: Job, storyId: string, step: Step): Promise<Executed> {
   const settings = job.settings as unknown as GenerationSettings;
   if (!step.external_id) {
-    const { data: content } = await supabase.from("story_contents").select("body, main_scene").eq("story_id", storyId).maybeSingle();
-    const paragraphs = storyParagraphs(content?.body ?? "");
-    const scene = locateScene(await latestIntimateScene(supabase, storyId), paragraphs);
-    if (!scene) return { result: { skipped: "A história não tem cena íntima: nenhuma música gerada." } };
-    const cue = await mainSceneForMusic(supabase, storyId, paragraphs, scene, (content?.main_scene ?? null) as unknown as MainScene | null);
-    await saveMainScene(supabase, storyId, cue);
+    const prep = await db(async (tx) => {
+      const [content] = await tx.select({ body: story_contents.body, main_scene: story_contents.main_scene }).from(story_contents).where(eq(story_contents.story_id, storyId)).limit(1);
+      const paragraphs = storyParagraphs(content?.body ?? "");
+      const scene = locateScene(await latestIntimateScene(tx, storyId), paragraphs);
+      if (!scene) return null;
+      const cue = await mainSceneForMusic(tx, storyId, paragraphs, scene, (content?.main_scene ?? null) as unknown as MainScene | null);
+      return { cue, context: await storySoundContext(tx, storyId) };
+    });
+    if (!prep) return { result: { skipped: "A história não tem cena íntima: nenhuma música gerada." } };
+    const { cue, context } = prep;
+    await saveMainScene(db, storyId, cue);
 
     const model = veniceModels.music();
     const spec = musicSpec(model);
-    const context = await storySoundContext(supabase, storyId);
     const prompt = buildMusicPrompt({ intensity: settings.intensity, place: context.partPrompt || context.setting, limit: spec.promptLimit });
     const sceneLength = cue.startSeconds !== null && cue.endSeconds !== null ? cue.endSeconds - cue.startSeconds : null;
     const seconds = musicSeconds(model, veniceModels.musicSeconds(), sceneLength);
     const queueId = await queueMusic(prompt, { model, seconds });
-    await supabase
-      .from("generation_steps")
-      .update({ status: "waiting", external_id: queueId, result: { prompt, seconds, model, scene: cue } as unknown as Json })
-      .eq("id", step.id);
+    await db((tx) =>
+      tx
+        .update(generation_steps)
+        .set({ status: "waiting", external_id: queueId, result: { prompt, seconds, model, scene: cue } })
+        .where(eq(generation_steps.id, step.id)),
+    );
     return "waiting";
   }
 
@@ -1831,19 +1955,25 @@ async function runMusic(supabase: Supabase, job: Job, storyId: string, step: Ste
 
   const file = audioFile(audio.mime, musicSpec(model).file);
   const path = `${storyId}/musica-${randomUUID().slice(0, 8)}.${file.ext}`;
-  const media = supabase.storage.from(MEDIA_BUCKET);
+  const media = storage(MEDIA_BUCKET);
   const { error } = await media.upload(path, audio.data, { contentType: file.contentType });
   if (error) throw new Error("Falha ao salvar a música da cena.");
-  const { data: olds } = await supabase.from("story_assets").select("id, path").eq("story_id", storyId).eq("kind", "music");
-  const { error: insertError } = await supabase.from("story_assets").insert({ story_id: storyId, kind: "music", path, caption: "Música da cena" });
-  if (insertError) {
+  let olds: { id: string; path: string }[];
+  try {
+    olds = await db(async (tx) => {
+      const previous = await tx
+        .select({ id: story_assets.id, path: story_assets.path })
+        .from(story_assets)
+        .where(and(eq(story_assets.story_id, storyId), eq(story_assets.kind, "music")));
+      await tx.insert(story_assets).values({ story_id: storyId, kind: "music", path, caption: "Música da cena" });
+      if (previous.length) await tx.delete(story_assets).where(inArray(story_assets.id, previous.map((o) => o.id)));
+      return previous;
+    });
+  } catch {
     await media.remove([path]);
     throw new Error("Falha ao registrar a música da cena.");
   }
-  if (olds?.length) {
-    await supabase.from("story_assets").delete().in("id", olds.map((o) => o.id));
-    await media.remove(olds.map((o) => o.path));
-  }
+  if (olds.length) await media.remove(olds.map((o) => o.path));
   await completeAudio(step.external_id, model);
   const seconds = queued.seconds ?? veniceModels.musicSeconds();
   return { result: { path, prompt: queued.prompt ?? null, seconds, model, scene: queued.scene ?? null }, costUsd: musicCostUsd(seconds, model) };

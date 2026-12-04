@@ -2,8 +2,10 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { createClient } from "@/lib/supabase/server";
-import { isSessionOrphaned } from "@/lib/supabase/session";
+import { and, eq } from "drizzle-orm";
+import { pgErrorCode, withViewer } from "@/lib/db/client";
+import { library_entries, reading_progress } from "@/lib/db/schema";
+import { getSessionUserId, isSessionOrphaned } from "@/lib/auth-session";
 
 // Biblioteca (salvar história) e progresso. Sessão da pessoa: o RLS só aceita as próprias linhas e
 // histórias que ela enxerga. Não há mais vagas grátis: salvar não muda o que se pode ler.
@@ -17,15 +19,17 @@ export type FollowResult = { ok: true } | { ok: false; error: "not_signed_in" | 
 /** Salva a história na biblioteca (idempotente). */
 export async function followStory(storyId: string): Promise<FollowResult> {
   const id = z.uuid().parse(storyId);
-  const supabase = await createClient();
-  const { data: claims } = await supabase.auth.getClaims();
-  const userId = claims?.claims?.sub;
+  const userId = await getSessionUserId();
   if (!userId) return { ok: false, error: "not_signed_in" };
-  const { error } = await supabase.from("library_entries").insert({ user_id: userId, story_id: id });
-  // 23505: já estava salva. 42501: RLS (história invisível ou inexistente). 23503: perfil não existe mais.
-  if (error && error.code !== "23505") {
-    if (await isSessionOrphaned(supabase, userId)) return { ok: false, error: "session_expired" };
-    return { ok: false, error: error.code === "42501" ? "not_found" : "unknown" };
+  try {
+    await withViewer(userId, (tx) => tx.insert(library_entries).values({ user_id: userId, story_id: id }));
+  } catch (error) {
+    // 23505: já estava salva (ok). 42501: RLS (história invisível ou inexistente). 23503: perfil não existe mais.
+    const code = pgErrorCode(error);
+    if (code !== "23505") {
+      if (await isSessionOrphaned(userId)) return { ok: false, error: "session_expired" };
+      return { ok: false, error: code === "42501" ? "not_found" : "unknown" };
+    }
   }
   revalidatePath("/", "layout");
   return { ok: true };
@@ -36,19 +40,23 @@ export type UnfollowResult = { ok: true } | { ok: false; error: "not_signed_in" 
 /** Tira a história da biblioteca (idempotente: se já não estava, ok). */
 export async function unfollowStory(storyId: string): Promise<UnfollowResult> {
   const id = z.uuid().parse(storyId);
-  const supabase = await createClient();
-  const { data: claims } = await supabase.auth.getClaims();
-  const userId = claims?.claims?.sub;
+  const userId = await getSessionUserId();
   if (!userId) return { ok: false, error: "not_signed_in" };
-  const { data: removed, error } = await supabase
-    .from("library_entries")
-    .delete()
-    .eq("story_id", id)
-    .eq("user_id", userId)
-    .select("story_id");
+  let removed: { story_id: string }[] = [];
+  let failed = false;
+  try {
+    removed = await withViewer(userId, (tx) =>
+      tx
+        .delete(library_entries)
+        .where(and(eq(library_entries.story_id, id), eq(library_entries.user_id, userId)))
+        .returning({ story_id: library_entries.story_id }),
+    );
+  } catch {
+    failed = true;
+  }
   // Nada apagado é normal (já tinha saído); só então vale conferir se a conta ainda existe.
-  if ((error || !removed?.length) && (await isSessionOrphaned(supabase, userId))) return { ok: false, error: "session_expired" };
-  if (error) return { ok: false, error: "unknown" };
+  if ((failed || !removed.length) && (await isSessionOrphaned(userId))) return { ok: false, error: "session_expired" };
+  if (failed) return { ok: false, error: "unknown" };
   revalidatePath("/", "layout");
   return { ok: true };
 }
@@ -73,22 +81,25 @@ export async function saveProgress(input: { storyId: string; position?: number; 
   const parsed = progressSchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: "invalid" };
   const { storyId, position, audioSeconds } = parsed.data;
-  const supabase = await createClient();
-  const { data: claims } = await supabase.auth.getClaims();
-  const userId = claims?.claims?.sub;
+  const userId = await getSessionUserId();
   if (!userId) return { ok: false, error: "not_signed_in" };
 
-  const row = {
-    user_id: userId,
-    story_id: storyId,
+  // numeric vem como string no Drizzle. Só o que veio é atualizado em caso de conflito.
+  const changes = {
     updated_at: new Date().toISOString(),
-    ...(position !== undefined ? { position: Math.round(position * 10000) / 10000 } : {}),
-    ...(audioSeconds !== undefined ? { audio_seconds: Math.round(audioSeconds * 100) / 100 } : {}),
+    ...(position !== undefined ? { position: String(Math.round(position * 10000) / 10000) } : {}),
+    ...(audioSeconds !== undefined ? { audio_seconds: String(Math.round(audioSeconds * 100) / 100) } : {}),
   };
-  // RLS: só da própria pessoa e de história que ela enxerga (amostra ou completa).
-  const { error } = await supabase.from("reading_progress").upsert(row, { onConflict: "user_id,story_id" });
-  if (error) {
-    if (await isSessionOrphaned(supabase, userId)) return { ok: false, error: "session_expired" };
+  try {
+    // RLS: só da própria pessoa e de história que ela enxerga (amostra ou completa).
+    await withViewer(userId, (tx) =>
+      tx
+        .insert(reading_progress)
+        .values({ user_id: userId, story_id: storyId, ...changes })
+        .onConflictDoUpdate({ target: [reading_progress.user_id, reading_progress.story_id], set: changes }),
+    );
+  } catch {
+    if (await isSessionOrphaned(userId)) return { ok: false, error: "session_expired" };
     return { ok: false, error: "not_allowed" };
   }
   return { ok: true };

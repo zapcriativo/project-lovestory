@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { createClient } from "@/lib/supabase/server";
+import { getAdminStoryList } from "@/lib/data";
 import { StoryCover } from "@/components/story-cover";
 import { Badge, buttonStyles } from "@/components/ui";
 import { formatReleaseDate } from "@/lib/format";
@@ -9,8 +9,7 @@ import { durationLabel } from "@/components/story-meta";
 export const metadata: Metadata = { title: "Admin" };
 
 export default async function AdminHome() {
-  const supabase = await createClient();
-  const { data: stories } = await supabase.from("story_catalog").select("*").order("created_at", { ascending: false });
+  const stories = await getAdminStoryList();
   const now = new Date();
 
   return (

@@ -1,12 +1,13 @@
 import "server-only";
-import type { createClient } from "@/lib/supabase/server";
+import { eq } from "drizzle-orm";
+import { withViewer } from "@/lib/db/client";
+import { characters } from "@/lib/db/schema";
+import { storage } from "@/lib/storage";
 
 // Foto de perfil das personagens: grava no Storage (bucket público character-avatars). Usado pela action
 // do admin (upload/escolha manual) e pelo pipeline de geração (avatares automáticos das personagens
-// novas). Sempre com o cliente da sessão do admin: o RLS de `characters`
-// e a policy "character-avatars: admin write" só deixam o admin escrever.
-
-type Supabase = Awaited<ReturnType<typeof createClient>>;
+// novas). O banco é escrito como a admin logada (`withViewer`): o RLS de `characters` só deixa o admin escrever.
+// Nenhuma transação fica aberta durante o upload: lê, sobe o arquivo, e só então grava o caminho.
 
 export const AVATAR_BUCKET = "character-avatars";
 
@@ -17,25 +18,39 @@ export type StoredAvatar = { ok: true; path: string } | { ok: false; error: stri
  * preenche avatar_alt ("Foto de perfil de {nome}") se estiver vazio e apaga o arquivo antigo.
  */
 export async function storeCharacterAvatar(
-  supabase: Supabase,
+  viewerId: string,
   characterId: string,
   data: Blob | Buffer,
   ext: string,
   contentType: string,
 ): Promise<StoredAvatar> {
-  const { data: character } = await supabase.from("characters").select("name, avatar_path, avatar_alt").eq("id", characterId).maybeSingle();
+  const [character] = await withViewer(viewerId, (tx) =>
+    tx
+      .select({ name: characters.name, avatar_path: characters.avatar_path, avatar_alt: characters.avatar_alt })
+      .from(characters)
+      .where(eq(characters.id, characterId))
+      .limit(1),
+  );
   if (!character) return { ok: false, error: "Personagem não encontrada." };
 
   const path = `${characterId}/${Date.now()}.${ext}`;
-  const bucket = supabase.storage.from(AVATAR_BUCKET);
+  const bucket = storage(AVATAR_BUCKET);
   const { error } = await bucket.upload(path, data, { contentType, upsert: false });
   if (error) return { ok: false, error: "Falha ao salvar a foto." };
 
-  const { error: updateError } = await supabase
-    .from("characters")
-    .update({ avatar_path: path, avatar_alt: character.avatar_alt || `Foto de perfil de ${character.name}` })
-    .eq("id", characterId);
-  if (updateError) {
+  let updated: { id: string }[] = [];
+  try {
+    updated = await withViewer(viewerId, (tx) =>
+      tx
+        .update(characters)
+        .set({ avatar_path: path, avatar_alt: character.avatar_alt || `Foto de perfil de ${character.name}` })
+        .where(eq(characters.id, characterId))
+        .returning({ id: characters.id }),
+    );
+  } catch {
+    /* tratado abaixo */
+  }
+  if (!updated.length) {
     await bucket.remove([path]);
     return { ok: false, error: "Falha ao registrar a foto." };
   }

@@ -1,5 +1,6 @@
 import "server-only";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { withServiceDb } from "@/lib/db/client";
+import { subscriptions } from "@/lib/db/schema";
 import { FakeBillingProvider } from "@/lib/billing/fake";
 import type { BillingEvent, BillingProvider } from "@/lib/billing/provider";
 
@@ -26,17 +27,18 @@ export function premiumPriceCents() {
 
 /** Grava o evento normalizado. Única porta de escrita em `subscriptions`. */
 export async function applyBillingEvent(event: BillingEvent) {
-  const admin = createAdminClient();
-  const { error } = await admin.from("subscriptions").upsert(
-    {
-      user_id: event.userId,
-      provider: event.provider,
-      provider_ref: event.providerRef,
-      status: event.status,
-      current_period_end: event.currentPeriodEnd.toISOString(),
-      cancel_at_period_end: event.cancelAtPeriodEnd,
-    },
-    { onConflict: "user_id" },
+  const values = {
+    provider: event.provider,
+    provider_ref: event.providerRef,
+    status: event.status,
+    current_period_end: event.currentPeriodEnd.toISOString(),
+    cancel_at_period_end: event.cancelAtPeriodEnd,
+  };
+  // Login `app_service` (papel service_role): a regra de quem pode assinar já foi checada pelo chamador.
+  await withServiceDb((tx) =>
+    tx
+      .insert(subscriptions)
+      .values({ user_id: event.userId, ...values })
+      .onConflictDoUpdate({ target: subscriptions.user_id, set: values }),
   );
-  if (error) throw error;
 }

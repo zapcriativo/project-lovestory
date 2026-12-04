@@ -3,8 +3,10 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
+import { and, eq, inArray } from "drizzle-orm";
 import { requireAdmin } from "@/lib/data";
-import { createClient } from "@/lib/supabase/server";
+import { withViewer } from "@/lib/db/client";
+import { characters, generation_jobs, generation_steps, tags } from "@/lib/db/schema";
 import { veniceEnabled, veniceModels } from "@/lib/venice/client";
 import { isAllowedTextModel } from "@/lib/ai/models";
 import { planParts } from "@/lib/ai/length";
@@ -29,15 +31,15 @@ export async function startGeneration(_prev: FormState, formData: FormData): Pro
   if (!isAllowedTextModel(textModel, envModel)) return { error: "Modelo de texto inválido." };
 
   if (d.castIds.length) {
-    const supabase = await createClient();
-    const { data: found } = await supabase.from("characters").select("id").in("id", d.castIds);
-    if ((found ?? []).length !== d.castIds.length) return { error: "Alguma personagem do elenco não existe mais." };
+    const found = await withViewer(viewer.id, (tx) => tx.select({ id: characters.id }).from(characters).where(inArray(characters.id, d.castIds)));
+    if (found.length !== d.castIds.length) return { error: "Alguma personagem do elenco não existe mais." };
   }
 
   if (d.tagSlugs.length) {
-    const supabase = await createClient();
-    const { data: found } = await supabase.from("tags").select("slug").in("slug", d.tagSlugs).in("kind", [...CHOOSABLE_TAG_KINDS]);
-    if ((found ?? []).length !== d.tagSlugs.length) return { error: "Alguma tag escolhida não existe." };
+    const found = await withViewer(viewer.id, (tx) =>
+      tx.select({ slug: tags.slug }).from(tags).where(and(inArray(tags.slug, d.tagSlugs), inArray(tags.kind, [...CHOOSABLE_TAG_KINDS]))),
+    );
+    if (found.length !== d.tagSlugs.length) return { error: "Alguma tag escolhida não existe." };
   }
 
   const length = planParts(d.minutes, d.intensity);
@@ -68,39 +70,55 @@ export async function startGeneration(_prev: FormState, formData: FormData): Pro
 
 /** Chamado em loop pela página da geração: executa um passo (ou um lote da narração) por vez. */
 export async function runGenerationStep(jobId: string): Promise<StepOutcome> {
-  await requireAdmin();
-  const outcome = await runNextStep(z.uuid().parse(jobId));
+  const viewer = await requireAdmin();
+  const outcome = await runNextStep(z.uuid().parse(jobId), viewer.id);
   if (outcome.state === "advanced" || outcome.state === "done") revalidatePath("/admin", "layout");
   return outcome;
 }
 
 /** Tenta de novo o passo que falhou. A narração continua do lote em que parou. */
 export async function retryGeneration(formData: FormData) {
-  await requireAdmin();
+  const viewer = await requireAdmin();
   const jobId = z.uuid().parse(formData.get("job_id"));
-  const supabase = await createClient();
-  await supabase.from("generation_steps").update({ status: "pending", error: null, external_id: null }).eq("job_id", jobId).eq("status", "failed");
-  await supabase.from("generation_jobs").update({ status: "running", error: null }).eq("id", jobId);
+  await withViewer(viewer.id, async (tx) => {
+    await tx
+      .update(generation_steps)
+      .set({ status: "pending", error: null, external_id: null })
+      .where(and(eq(generation_steps.job_id, jobId), eq(generation_steps.status, "failed")));
+    await tx.update(generation_jobs).set({ status: "running", error: null }).where(eq(generation_jobs.id, jobId));
+  });
   revalidatePath(`/admin/gerar/${jobId}`);
 }
 
 /** Pula um passo que falhou (ex.: narração) e segue com o resto. Bíblia e partes do texto não podem ser puladas. */
 export async function skipFailedStep(formData: FormData) {
-  await requireAdmin();
+  const viewer = await requireAdmin();
   const jobId = z.uuid().parse(formData.get("job_id"));
-  const supabase = await createClient();
-  const { data: failed } = await supabase.from("generation_steps").select("kind").eq("job_id", jobId).eq("status", "failed").maybeSingle();
-  if (failed && (failed.kind === "bible" || failed.kind === "part_text")) return;
-  await supabase.from("generation_steps").update({ status: "skipped", finished_at: new Date().toISOString() }).eq("job_id", jobId).eq("status", "failed");
-  await supabase.from("generation_jobs").update({ status: "running", error: null }).eq("id", jobId);
+  await withViewer(viewer.id, async (tx) => {
+    const [failed] = await tx
+      .select({ kind: generation_steps.kind })
+      .from(generation_steps)
+      .where(and(eq(generation_steps.job_id, jobId), eq(generation_steps.status, "failed")))
+      .limit(1);
+    if (failed && (failed.kind === "bible" || failed.kind === "part_text")) return;
+    await tx
+      .update(generation_steps)
+      .set({ status: "skipped", finished_at: new Date().toISOString() })
+      .where(and(eq(generation_steps.job_id, jobId), eq(generation_steps.status, "failed")));
+    await tx.update(generation_jobs).set({ status: "running", error: null }).where(eq(generation_jobs.id, jobId));
+  });
   revalidatePath(`/admin/gerar/${jobId}`);
 }
 
 export async function cancelGeneration(formData: FormData) {
-  await requireAdmin();
+  const viewer = await requireAdmin();
   const jobId = z.uuid().parse(formData.get("job_id"));
-  const supabase = await createClient();
-  await supabase.from("generation_jobs").update({ status: "canceled" }).eq("id", jobId);
-  await supabase.from("generation_steps").update({ status: "skipped" }).eq("job_id", jobId).in("status", ["pending", "waiting", "running"]);
+  await withViewer(viewer.id, async (tx) => {
+    await tx.update(generation_jobs).set({ status: "canceled" }).where(eq(generation_jobs.id, jobId));
+    await tx
+      .update(generation_steps)
+      .set({ status: "skipped" })
+      .where(and(eq(generation_steps.job_id, jobId), inArray(generation_steps.status, ["pending", "waiting", "running"])));
+  });
   revalidatePath(`/admin/gerar/${jobId}`);
 }

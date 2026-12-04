@@ -1,0 +1,9 @@
+{
+  "identities": [
+    {
+      "name": "entrelinhas-dev",
+      "credentials": [{ "accessKey": "entrelinhas-dev", "secretKey": "entrelinhas-dev-local-secret" }],
+      "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+    }
+  ]
+}

@@ -1,8 +1,8 @@
 import "server-only";
-import type { createClient } from "@/lib/supabase/server";
+import { asc, eq } from "drizzle-orm";
+import type { Tx } from "@/lib/db/client";
+import { characters, stories, story_characters } from "@/lib/db/schema";
 import { assignCastVoices, inferGender, isVoiceFor } from "@/lib/ai/voices";
-
-type Supabase = Awaited<ReturnType<typeof createClient>>;
 
 export type StoryVoiceMember = {
   id: string;
@@ -24,15 +24,24 @@ export type StoryVoices = { model: string; narrator: string; narratorSuggested: 
  * (ex.: MiniMax guardada e o .env agora em xAI): a sugestão vale só nesta narração e a voz antiga
  * fica guardada, para voltar a valer se o .env voltar ao modelo dela. Salvar no painel de vozes troca.
  */
-export async function ensureStoryVoices(supabase: Supabase, storyId: string, model: string): Promise<StoryVoices> {
-  const [{ data: story }, { data: links }] = await Promise.all([
-    supabase.from("stories").select("narrator_voice").eq("id", storyId).single(),
-    supabase.from("story_characters").select("role, characters(id, name, kind, age, personality, visual, voice)").eq("story_id", storyId),
-  ]);
-  const people = (links ?? [])
-    .map((l) => l.characters)
-    .filter((c): c is NonNullable<typeof c> => !!c && c.kind === "individual")
-    .sort((a, b) => a.name.localeCompare(b.name));
+export async function ensureStoryVoices(tx: Tx, storyId: string, model: string): Promise<StoryVoices> {
+  // Uma conexão atende uma consulta por vez: em sequência na mesma transação (sem chamadas externas aqui dentro).
+  const [story] = await tx.select({ narrator_voice: stories.narrator_voice }).from(stories).where(eq(stories.id, storyId)).limit(1);
+  const links = await tx
+    .select({
+      id: characters.id,
+      name: characters.name,
+      kind: characters.kind,
+      age: characters.age,
+      personality: characters.personality,
+      visual: characters.visual,
+      voice: characters.voice,
+    })
+    .from(story_characters)
+    .innerJoin(characters, eq(characters.id, story_characters.character_id))
+    .where(eq(story_characters.story_id, storyId))
+    .orderBy(asc(characters.name));
+  const people = links.filter((c) => c.kind === "individual").sort((a, b) => a.name.localeCompare(b.name));
 
   const profiles = people.map((c) => ({
     id: c.id,
@@ -46,13 +55,13 @@ export async function ensureStoryVoices(supabase: Supabase, storyId: string, mod
   const { narrator, voices } = assignCastVoices(profiles, story?.narrator_voice, model);
 
   const narratorSuggested = !isVoiceFor(model, story?.narrator_voice);
-  if (narratorSuggested && !story?.narrator_voice) await supabase.from("stories").update({ narrator_voice: narrator }).eq("id", storyId);
+  if (narratorSuggested && !story?.narrator_voice) await tx.update(stories).set({ narrator_voice: narrator }).where(eq(stories.id, storyId));
 
   const members: StoryVoiceMember[] = [];
   for (const p of profiles) {
     const voice = voices.get(p.id)!;
     const suggested = !isVoiceFor(model, p.voice);
-    if (suggested && !p.voice) await supabase.from("characters").update({ voice }).eq("id", p.id);
+    if (suggested && !p.voice) await tx.update(characters).set({ voice }).where(eq(characters.id, p.id));
     members.push({ id: p.id, name: p.name, age: p.age, voice, gender: p.gender, suggested });
   }
   return { model, narrator, narratorSuggested, members };

@@ -1,11 +1,15 @@
 "use server";
 
+import { publicErrorMessage } from "@/lib/safe-error";
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
+import { and, asc, eq, gt, inArray, lt } from "drizzle-orm";
 import { requireAdmin } from "@/lib/data";
-import { createClient } from "@/lib/supabase/server";
+import { pgErrorCode, withViewer, type Tx } from "@/lib/db/client";
+import { monthly_free_stories, stories, story_assets, story_characters, story_contents, story_tags, tags as tagsTable } from "@/lib/db/schema";
+import { storage } from "@/lib/storage";
 import { brtInputToIso } from "@/lib/datetime";
 import { clampFreeWindow, freeMonthClashMessage, monthWindow, monthWindowFor } from "@/lib/schedule";
 import { countWords, sampleCut } from "@/lib/story-text";
@@ -14,7 +18,7 @@ import { buildCoverPrompt } from "@/lib/venice/cover-prompt";
 import { generateCoverImages, veniceEnabled } from "@/lib/venice/client";
 import type { FormState } from "@/lib/actions/auth";
 
-// Todas as escritas usam a sessão da pessoa: o RLS só deixa passar admin.
+// Todas as escritas rodam como a admin logada (`withViewer`): o RLS só deixa passar admin.
 
 const storySchema = z.object({
   id: z.uuid().optional().or(z.literal("")),
@@ -47,9 +51,9 @@ const castEntrySchema = z
 const PUBLISH_NEEDS = "Para publicar, a história precisa de texto e de data de lançamento.";
 
 /** Publicar exige texto salvo e publish_at. */
-async function canPublish(supabase: Awaited<ReturnType<typeof createClient>>, storyId: string | null, publishAt: string | null) {
+async function canPublish(tx: Tx, storyId: string | null, publishAt: string | null) {
   if (!publishAt || !storyId) return false;
-  const { data } = await supabase.from("story_contents").select("body").eq("story_id", storyId).maybeSingle();
+  const [data] = await tx.select({ body: story_contents.body }).from(story_contents).where(eq(story_contents.story_id, storyId)).limit(1);
   return Boolean(data?.body?.trim());
 }
 
@@ -60,7 +64,7 @@ async function canPublish(supabase: Awaited<ReturnType<typeof createClient>>, st
  * Publicar exige texto e publish_at. O texto é salvo por saveStoryText.
  */
 export async function saveStory(_prev: FormState, formData: FormData): Promise<FormState> {
-  await requireAdmin();
+  const viewer = await requireAdmin();
   const raw = Object.fromEntries([...formData.entries()].filter(([k]) => k !== "tags" && k !== "cast"));
   const parsed = storySchema.safeParse(raw);
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Confira os campos." };
@@ -73,9 +77,8 @@ export async function saveStory(_prev: FormState, formData: FormData): Promise<F
   const touchCast = formData.has("cast") || formData.has("cast_edited");
   const cast = [...new Map(castParsed.data.map((c) => [c.characterId, c])).values()];
 
-  const supabase = await createClient();
   const publishAt = brtInputToIso(publish_at);
-  if (fields.status === "published" && !(await canPublish(supabase, id || null, publishAt))) return { error: PUBLISH_NEEDS };
+  if (fields.status === "published" && !(await withViewer(viewer.id, (tx) => canPublish(tx, id || null, publishAt)))) return { error: PUBLISH_NEEDS };
 
   const row = {
     ...fields,
@@ -88,27 +91,38 @@ export async function saveStory(_prev: FormState, formData: FormData): Promise<F
     target_minutes: typeof target_minutes === "number" ? target_minutes : null,
   };
 
-  const { data, error } = id
-    ? await supabase.from("stories").update(row).eq("id", id).select("id").single()
-    : await supabase.from("stories").insert(row).select("id").single();
-  if (error) {
-    return { error: error.code === "23505" ? "Já existe uma história com esse slug." : "Não foi possível salvar." };
+  let storyId: string;
+  try {
+    storyId = await withViewer(viewer.id, async (tx) => {
+      const [saved] = id
+        ? await tx.update(stories).set(row).where(eq(stories.id, id)).returning({ id: stories.id })
+        : await tx.insert(stories).values(row).returning({ id: stories.id });
+      // Atualizar uma história que não existe (ou que o RLS esconde) não é "salvo": mesmo erro de antes.
+      if (!saved) throw new Error("história não encontrada");
+      await tx.insert(story_contents).values({ story_id: saved.id }).onConflictDoNothing({ target: story_contents.story_id });
+      return saved.id;
+    });
+  } catch (e) {
+    return { error: pgErrorCode(e) === "23505" ? "Já existe uma história com esse slug." : "Não foi possível salvar." };
   }
 
-  const storyId = data.id;
-  await supabase.from("story_contents").upsert({ story_id: storyId }, { onConflict: "story_id", ignoreDuplicates: true });
-  await supabase.from("story_tags").delete().eq("story_id", storyId);
-  if (tags.length) {
-    await supabase.from("story_tags").insert(tags.map((tag_id) => ({ story_id: storyId, tag_id })));
+  try {
+    await withViewer(viewer.id, async (tx) => {
+      await tx.delete(story_tags).where(eq(story_tags.story_id, storyId));
+      if (tags.length) await tx.insert(story_tags).values(tags.map((tag_id) => ({ story_id: storyId, tag_id })));
+    });
+  } catch {
+    return { error: "A história foi salva, mas não foi possível salvar as tags." };
   }
 
   if (touchCast) {
-    await supabase.from("story_characters").delete().eq("story_id", storyId);
-    if (cast.length) {
-      const { error: castError } = await supabase
-        .from("story_characters")
-        .insert(cast.map((c) => ({ story_id: storyId, character_id: c.characterId, role: c.role })));
-      if (castError) return { error: "A história foi salva, mas não foi possível salvar o elenco." };
+    try {
+      await withViewer(viewer.id, async (tx) => {
+        await tx.delete(story_characters).where(eq(story_characters.story_id, storyId));
+        if (cast.length) await tx.insert(story_characters).values(cast.map((c) => ({ story_id: storyId, character_id: c.characterId, role: c.role })));
+      });
+    } catch {
+      return { error: "A história foi salva, mas não foi possível salvar o elenco." };
     }
   }
 
@@ -118,16 +132,16 @@ export async function saveStory(_prev: FormState, formData: FormData): Promise<F
 }
 
 export async function deleteStory(formData: FormData) {
-  await requireAdmin();
+  const viewer = await requireAdmin();
   const id = z.uuid().parse(formData.get("id"));
-  const supabase = await createClient();
-  const [{ data: story }, { data: assets }] = await Promise.all([
-    supabase.from("stories").select("narration_path").eq("id", id).maybeSingle(),
-    supabase.from("story_assets").select("path").eq("story_id", id),
-  ]);
-  const files = [...(assets ?? []).map((a) => a.path), ...(story?.narration_path ? [story.narration_path] : [])];
-  if (files.length) await supabase.storage.from(MEDIA_BUCKET).remove(files);
-  await supabase.from("stories").delete().eq("id", id);
+  const { story, assets } = await withViewer(viewer.id, async (tx) => {
+    const [story] = await tx.select({ narration_path: stories.narration_path }).from(stories).where(eq(stories.id, id)).limit(1);
+    const assets = await tx.select({ path: story_assets.path }).from(story_assets).where(eq(story_assets.story_id, id));
+    return { story, assets };
+  });
+  const files = [...assets.map((a) => a.path), ...(story?.narration_path ? [story.narration_path] : [])];
+  if (files.length) await storage(MEDIA_BUCKET).remove(files);
+  await withViewer(viewer.id, (tx) => tx.delete(stories).where(eq(stories.id, id)));
   revalidatePath("/", "layout");
   redirect("/admin");
 }
@@ -145,17 +159,21 @@ const textSchema = z.object({
  * Texto mudou depois da narração? A narração antiga continua até o admin renarrar (renarrateStory).
  */
 export async function saveStoryText(_prev: FormState, formData: FormData): Promise<FormState> {
-  await requireAdmin();
+  const viewer = await requireAdmin();
   const parsed = textSchema.safeParse(Object.fromEntries(formData));
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Confira o texto." };
   const { story_id, body } = parsed.data;
-  const supabase = await createClient();
-  const { data: story } = await supabase.from("stories").select("status").eq("id", story_id).maybeSingle();
+  const [story] = await withViewer(viewer.id, (tx) => tx.select({ status: stories.status }).from(stories).where(eq(stories.id, story_id)).limit(1));
   if (!story) return { error: "História não encontrada." };
   if (story.status === "published" && !body.trim()) return { error: "Uma história publicada não pode ficar sem texto." };
 
-  const { error } = await supabase.from("story_contents").upsert({ story_id, body }, { onConflict: "story_id" });
-  if (error) return { error: "Não foi possível salvar o texto." };
+  try {
+    await withViewer(viewer.id, (tx) =>
+      tx.insert(story_contents).values({ story_id, body }).onConflictDoUpdate({ target: story_contents.story_id, set: { body } }),
+    );
+  } catch {
+    return { error: "Não foi possível salvar o texto." };
+  }
   revalidatePath("/", "layout");
   return { success: `Texto salvo · ${countWords(body)} palavras · amostra grátis: ${countWords(sampleCut(body).sample)} palavras.` };
 }
@@ -177,21 +195,23 @@ const scheduleSchema = z.object({
  * quando está publicada e publish_at <= agora. Erros: "História não encontrada.", PUBLISH_NEEDS, data inválida.
  */
 export async function scheduleStory(input: { storyId: string; publishAt?: string | null; publish?: boolean }): Promise<AdminResult<{ publishAt: string | null }>> {
-  await requireAdmin();
+  const viewer = await requireAdmin();
   const parsed = scheduleSchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: "Dados inválidos." };
   const { storyId, publishAt: raw, publish } = parsed.data;
   const publishAt = raw ? brtInputToIso(raw) : null;
   if (raw && !publishAt) return { ok: false, error: "Data de lançamento inválida." };
 
-  const supabase = await createClient();
-  const { data: story } = await supabase.from("stories").select("status").eq("id", storyId).maybeSingle();
+  const [story] = await withViewer(viewer.id, (tx) => tx.select({ status: stories.status }).from(stories).where(eq(stories.id, storyId)).limit(1));
   if (!story) return { ok: false, error: "História não encontrada." };
   const status = publish === undefined ? story.status : publish ? "published" : "draft";
-  if (status === "published" && !(await canPublish(supabase, storyId, publishAt))) return { ok: false, error: PUBLISH_NEEDS };
+  if (status === "published" && !(await withViewer(viewer.id, (tx) => canPublish(tx, storyId, publishAt)))) return { ok: false, error: PUBLISH_NEEDS };
 
-  const { error } = await supabase.from("stories").update({ publish_at: publishAt, status }).eq("id", storyId);
-  if (error) return { ok: false, error: "Não foi possível agendar." };
+  try {
+    await withViewer(viewer.id, (tx) => tx.update(stories).set({ publish_at: publishAt, status }).where(eq(stories.id, storyId)));
+  } catch {
+    return { ok: false, error: "Não foi possível agendar." };
+  }
   revalidatePath("/", "layout");
   return { ok: true, publishAt };
 }
@@ -230,28 +250,31 @@ export async function setFreeMonth(input: { storyId: string; startsAt?: string; 
   // Nunca começa no passado: no mês corrente vai de agora até o fim do mês (ver clampFreeWindow).
   const { startsAt } = clampFreeWindow({ startsAt: requestedStart, endsAt }, now);
 
-  const supabase = await createClient();
-  const { data: story } = await supabase.from("stories").select("status").eq("id", storyId).maybeSingle();
+  const [story] = await withViewer(viewer.id, (tx) => tx.select({ status: stories.status }).from(stories).where(eq(stories.id, storyId)).limit(1));
   if (!story) return { ok: false, error: "História não encontrada." };
   if (story.status !== "published") return { ok: false, error: "Publique a história antes de marcá-la como grátis do mês." };
 
-  const { data, error } = await supabase
-    .from("monthly_free_stories")
-    .insert({ story_id: storyId, starts_at: startsAt, ends_at: endsAt, created_by: viewer.id })
-    .select("id, starts_at, ends_at")
-    .single();
-  if (error) {
-    if (error.code === "23P01") {
-      // Só sobra conflito com janela vigente ou futura (a nova não começa no passado).
-      const { data: clash } = await supabase
-        .from("monthly_free_stories")
-        .select("starts_at, ends_at, stories(title)")
-        .lt("starts_at", endsAt)
-        .gt("ends_at", startsAt)
-        .order("starts_at")
-        .limit(1)
-        .maybeSingle();
-      return { ok: false, error: freeMonthClashMessage(clash ? { title: clash.stories?.title ?? null, startsAt: clash.starts_at, endsAt: clash.ends_at } : null, now) };
+  let data: { id: string; starts_at: string; ends_at: string };
+  try {
+    [data] = await withViewer(viewer.id, (tx) =>
+      tx
+        .insert(monthly_free_stories)
+        .values({ story_id: storyId, starts_at: startsAt, ends_at: endsAt, created_by: viewer.id })
+        .returning({ id: monthly_free_stories.id, starts_at: monthly_free_stories.starts_at, ends_at: monthly_free_stories.ends_at }),
+    );
+  } catch (e) {
+    if (pgErrorCode(e) === "23P01") {
+      // Só sobra conflito com janela vigente ou futura (a nova não começa no passado). Outra transação: a anterior abortou.
+      const [clash] = await withViewer(viewer.id, (tx) =>
+        tx
+          .select({ starts_at: monthly_free_stories.starts_at, ends_at: monthly_free_stories.ends_at, title: stories.title })
+          .from(monthly_free_stories)
+          .leftJoin(stories, eq(stories.id, monthly_free_stories.story_id))
+          .where(and(lt(monthly_free_stories.starts_at, endsAt), gt(monthly_free_stories.ends_at, startsAt)))
+          .orderBy(asc(monthly_free_stories.starts_at))
+          .limit(1),
+      );
+      return { ok: false, error: freeMonthClashMessage(clash ? { title: clash.title ?? null, startsAt: clash.starts_at, endsAt: clash.ends_at } : null, now) };
     }
     return { ok: false, error: "Não foi possível marcar como grátis do mês." };
   }
@@ -264,20 +287,25 @@ export async function setFreeMonth(input: { storyId: string; startsAt?: string; 
  * Já encerrada: erro. Quem estava lendo volta para a amostra, com o progresso preservado.
  */
 export async function unsetFreeMonth(windowId: string): Promise<AdminResult<{ action: "ended" | "deleted" }>> {
-  await requireAdmin();
+  const viewer = await requireAdmin();
   const id = z.uuid().safeParse(windowId);
   if (!id.success) return { ok: false, error: "Janela inválida." };
-  const supabase = await createClient();
-  const { data: row } = await supabase.from("monthly_free_stories").select("starts_at, ends_at").eq("id", id.data).maybeSingle();
+  const [row] = await withViewer(viewer.id, (tx) =>
+    tx.select({ starts_at: monthly_free_stories.starts_at, ends_at: monthly_free_stories.ends_at }).from(monthly_free_stories).where(eq(monthly_free_stories.id, id.data)).limit(1),
+  );
   if (!row) return { ok: false, error: "Janela não encontrada." };
   const now = new Date();
   if (new Date(row.ends_at) <= now) return { ok: false, error: "Essa janela já terminou." };
   const action = new Date(row.starts_at) > now ? "deleted" : "ended";
-  const { error } =
-    action === "deleted"
-      ? await supabase.from("monthly_free_stories").delete().eq("id", id.data)
-      : await supabase.from("monthly_free_stories").update({ ends_at: now.toISOString() }).eq("id", id.data);
-  if (error) return { ok: false, error: "Não foi possível desmarcar." };
+  try {
+    await withViewer(viewer.id, (tx) =>
+      action === "deleted"
+        ? tx.delete(monthly_free_stories).where(eq(monthly_free_stories.id, id.data))
+        : tx.update(monthly_free_stories).set({ ends_at: now.toISOString() }).where(eq(monthly_free_stories.id, id.data)),
+    );
+  } catch {
+    return { ok: false, error: "Não foi possível desmarcar." };
+  }
   revalidatePath("/", "layout");
   return { ok: true, action };
 }
@@ -292,17 +320,17 @@ const alwaysFreeSchema = z.object({ storyId: z.uuid(), on: z.boolean() });
  * Erros: "Dados inválidos.", "História não encontrada.", "Não foi possível salvar."
  */
 export async function setAlwaysFree(storyId: string, on: boolean): Promise<AdminResult<{ alwaysFree: boolean }>> {
-  await requireAdmin();
+  const viewer = await requireAdmin();
   const parsed = alwaysFreeSchema.safeParse({ storyId, on });
   if (!parsed.success) return { ok: false, error: "Dados inválidos." };
-  const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("stories")
-    .update({ always_free: parsed.data.on })
-    .eq("id", parsed.data.storyId)
-    .select("always_free")
-    .maybeSingle();
-  if (error) return { ok: false, error: "Não foi possível salvar." };
+  let data: { always_free: boolean } | undefined;
+  try {
+    [data] = await withViewer(viewer.id, (tx) =>
+      tx.update(stories).set({ always_free: parsed.data.on }).where(eq(stories.id, parsed.data.storyId)).returning({ always_free: stories.always_free }),
+    );
+  } catch {
+    return { ok: false, error: "Não foi possível salvar." };
+  }
   if (!data) return { ok: false, error: "História não encontrada." };
   revalidatePath("/", "layout");
   return { ok: true, alwaysFree: data.always_free };
@@ -323,9 +351,10 @@ function extension(file: File) {
  * Envia mídia da história. Campos: story_id, purpose (image|audio|ambient|narration), caption, file.
  * image/audio: devolve o marcador para colar no texto ({{asset:<id>}}). ambient: um por história (substitui).
  * narration: troca a narração única (o arquivo antigo é apagado). Duração: lida do arquivo se for MP3.
+ * O arquivo sobe primeiro; a linha no banco só é gravada depois (e, se o registro falhar, o arquivo é removido).
  */
 export async function uploadStoryAsset(_prev: FormState, formData: FormData): Promise<FormState> {
-  await requireAdmin();
+  const viewer = await requireAdmin();
   const storyId = z.uuid().parse(formData.get("story_id"));
   const purpose = z.enum(["image", "audio", "ambient", "narration"]).parse(formData.get("purpose"));
   const caption = String(formData.get("caption") ?? "").trim().slice(0, 200) || null;
@@ -335,117 +364,139 @@ export async function uploadStoryAsset(_prev: FormState, formData: FormData): Pr
   const allowed = purpose === "image" ? IMAGE_TYPES : AUDIO_TYPES;
   if (!allowed.includes(file.type)) return { error: `Formato não aceito (${file.type || "desconhecido"}).` };
 
-  const supabase = await createClient();
-  const media = supabase.storage.from(MEDIA_BUCKET);
+  const media = storage(MEDIA_BUCKET);
   const path = `${storyId}/${randomUUID()}.${extension(file)}`;
   const { error: upErr } = await media.upload(path, file, { contentType: file.type });
   if (upErr) return { error: "Falha no upload." };
 
   if (purpose === "narration") {
     const seconds = file.type === "audio/mpeg" ? Math.round(mp3DurationSeconds(new Uint8Array(await file.arrayBuffer()))) : null;
-    const { data: old } = await supabase.from("stories").select("narration_path").eq("id", storyId).single();
-    await supabase.from("stories").update({ narration_path: path, narration_seconds: seconds }).eq("id", storyId);
+    const [old] = await withViewer(viewer.id, async (tx) => {
+      const found = await tx.select({ narration_path: stories.narration_path }).from(stories).where(eq(stories.id, storyId)).limit(1);
+      await tx.update(stories).set({ narration_path: path, narration_seconds: seconds }).where(eq(stories.id, storyId));
+      return found;
+    });
     if (old?.narration_path) await media.remove([old.narration_path]);
     revalidatePath("/", "layout");
     return { success: "Narração enviada." };
   }
 
   if (purpose === "ambient") {
-    const { data: olds } = await supabase.from("story_assets").select("id, path").eq("story_id", storyId).eq("kind", "ambient");
-    if (olds?.length) {
+    const olds = await withViewer(viewer.id, (tx) =>
+      tx.select({ id: story_assets.id, path: story_assets.path }).from(story_assets).where(and(eq(story_assets.story_id, storyId), eq(story_assets.kind, "ambient"))),
+    );
+    if (olds.length) {
       await media.remove(olds.map((o) => o.path));
-      await supabase.from("story_assets").delete().in("id", olds.map((o) => o.id));
+      await withViewer(viewer.id, (tx) => tx.delete(story_assets).where(inArray(story_assets.id, olds.map((o) => o.id))));
     }
   }
 
-  const { data: asset, error } = await supabase
-    .from("story_assets")
-    .insert({ story_id: storyId, kind: purpose, path, caption: purpose === "ambient" ? (caption ?? "Som ambiente") : caption })
-    .select("id")
-    .single();
-  if (error) return { error: "Falha ao registrar o arquivo." };
+  let asset: { id: string } | undefined;
+  try {
+    [asset] = await withViewer(viewer.id, (tx) =>
+      tx
+        .insert(story_assets)
+        .values({ story_id: storyId, kind: purpose, path, caption: purpose === "ambient" ? (caption ?? "Som ambiente") : caption })
+        .returning({ id: story_assets.id }),
+    );
+  } catch {
+    asset = undefined;
+  }
+  if (!asset) {
+    await media.remove([path]);
+    return { error: "Falha ao registrar o arquivo." };
+  }
   revalidatePath("/", "layout");
   if (purpose === "ambient") return { success: "Som ambiente enviado. Toca junto com a leitura/narração." };
   return { success: `Enviado. Cole no texto: {{asset:${asset.id}}}` };
 }
 
 export async function deleteStoryAsset(formData: FormData) {
-  await requireAdmin();
+  const viewer = await requireAdmin();
   const id = z.uuid().parse(formData.get("asset_id"));
-  const supabase = await createClient();
-  const { data: asset } = await supabase.from("story_assets").select("path").eq("id", id).single();
-  if (asset) await supabase.storage.from(MEDIA_BUCKET).remove([asset.path]);
-  await supabase.from("story_assets").delete().eq("id", id);
+  const [asset] = await withViewer(viewer.id, (tx) => tx.select({ path: story_assets.path }).from(story_assets).where(eq(story_assets.id, id)).limit(1));
+  if (asset) await storage(MEDIA_BUCKET).remove([asset.path]);
+  await withViewer(viewer.id, (tx) => tx.delete(story_assets).where(eq(story_assets.id, id)));
   revalidatePath("/", "layout");
 }
 
 export async function removeNarration(formData: FormData) {
-  await requireAdmin();
+  const viewer = await requireAdmin();
   const storyId = z.uuid().parse(formData.get("story_id"));
-  const supabase = await createClient();
-  const { data: story } = await supabase.from("stories").select("narration_path").eq("id", storyId).single();
-  if (story?.narration_path) await supabase.storage.from(MEDIA_BUCKET).remove([story.narration_path]);
-  await supabase.from("stories").update({ narration_path: null, narration_seconds: null }).eq("id", storyId);
+  const [story] = await withViewer(viewer.id, (tx) => tx.select({ narration_path: stories.narration_path }).from(stories).where(eq(stories.id, storyId)).limit(1));
+  if (story?.narration_path) await storage(MEDIA_BUCKET).remove([story.narration_path]);
+  await withViewer(viewer.id, (tx) => tx.update(stories).set({ narration_path: null, narration_seconds: null }).where(eq(stories.id, storyId)));
   revalidatePath("/", "layout");
 }
 
 // --- Capas -------------------------------------------------------------------------
 
-async function storeCover(storyId: string, data: Blob, ext: string, contentType: string) {
-  const supabase = await createClient();
+async function storeCover(viewerId: string, storyId: string, data: Blob, ext: string, contentType: string) {
+  const covers = storage("covers");
   const path = `${storyId}/${Date.now()}.${ext}`;
-  const { error } = await supabase.storage.from("covers").upload(path, data, { contentType, upsert: false });
+  const { error } = await covers.upload(path, data, { contentType, upsert: false });
   if (error) return { error: "Falha ao salvar a capa." };
 
-  const { data: old } = await supabase.from("stories").select("cover_path").eq("id", storyId).single();
-  await supabase.from("stories").update({ cover_path: path }).eq("id", storyId);
-  if (old?.cover_path) await supabase.storage.from("covers").remove([old.cover_path]);
+  const [old] = await withViewer(viewerId, async (tx) => {
+    const found = await tx.select({ cover_path: stories.cover_path }).from(stories).where(eq(stories.id, storyId)).limit(1);
+    await tx.update(stories).set({ cover_path: path }).where(eq(stories.id, storyId));
+    return found;
+  });
+  if (old?.cover_path) await covers.remove([old.cover_path]);
   revalidatePath("/", "layout");
   return { success: "Capa atualizada." };
 }
 
 export async function uploadCover(_prev: FormState, formData: FormData): Promise<FormState> {
-  await requireAdmin();
+  const viewer = await requireAdmin();
   const storyId = z.uuid().parse(formData.get("story_id"));
   const file = formData.get("file");
   if (!(file instanceof File) || file.size === 0) return { error: "Escolha uma imagem." };
   if (!IMAGE_TYPES.includes(file.type)) return { error: "Use PNG, JPG ou WEBP." };
-  return storeCover(storyId, file, extension(file), file.type);
+  return storeCover(viewer.id, storyId, file, extension(file), file.type);
 }
 
 export type GeneratedCovers = { images: string[]; prompt: string } | { error: string };
 
 export async function generateCovers(storyId: string, brief: string): Promise<GeneratedCovers> {
-  await requireAdmin();
+  const viewer = await requireAdmin();
   if (!veniceEnabled()) return { error: "Configure VENICE_API_KEY para gerar capas." };
   const id = z.uuid().parse(storyId);
   const sceneBrief = z.string().trim().min(10, "Descreva a cena com mais detalhes.").max(1500).safeParse(brief);
   if (!sceneBrief.success) return { error: sceneBrief.error.issues[0].message };
 
-  const supabase = await createClient();
-  const { data: story } = await supabase.from("stories").select("title, story_tags(tags(name))").eq("id", id).single();
-  if (!story) return { error: "História não encontrada." };
-  await supabase.from("stories").update({ cover_brief: sceneBrief.data }).eq("id", id);
+  const loaded = await withViewer(viewer.id, async (tx) => {
+    const [story] = await tx.select({ title: stories.title }).from(stories).where(eq(stories.id, id)).limit(1);
+    if (!story) return null;
+    await tx.update(stories).set({ cover_brief: sceneBrief.data }).where(eq(stories.id, id));
+    const tagNames = await tx
+      .select({ name: tagsTable.name })
+      .from(story_tags)
+      .innerJoin(tagsTable, eq(tagsTable.id, story_tags.tag_id))
+      .where(eq(story_tags.story_id, id));
+    return { story, tags: tagNames.map((t) => t.name) };
+  });
+  if (!loaded) return { error: "História não encontrada." };
+  const { story, tags } = loaded;
 
-  const tags = (story.story_tags as { tags: { name: string } | null }[]).flatMap((t) => (t.tags ? [t.tags.name] : []));
   const prompt = buildCoverPrompt({ title: story.title, brief: sceneBrief.data, tags });
   try {
     const images = await generateCoverImages(prompt, 2);
     if (!images.length) return { error: "A Venice não devolveu imagens. Tente de novo." };
     return { images: images.map((img) => `data:${img.mime};base64,${img.base64}`), prompt };
   } catch (e) {
-    return { error: e instanceof Error ? e.message : "Falha ao gerar capa." };
+    return { error: publicErrorMessage(e, "Falha ao gerar capa.") };
   }
 }
 
 export async function saveGeneratedCover(storyId: string, dataUrl: string): Promise<FormState> {
-  await requireAdmin();
+  const viewer = await requireAdmin();
   const id = z.uuid().parse(storyId);
   const match = dataUrl.match(/^data:(image\/(webp|png|jpeg));base64,([A-Za-z0-9+/=]+)$/);
   if (!match) return { error: "Imagem inválida." };
   const bytes = Buffer.from(match[3], "base64");
   if (bytes.byteLength > 10 * 1024 * 1024) return { error: "Imagem grande demais." };
-  return storeCover(id, new Blob([bytes], { type: match[1] }), match[2] === "jpeg" ? "jpg" : match[2], match[1]);
+  return storeCover(viewer.id, id, new Blob([bytes], { type: match[1] }), match[2] === "jpeg" ? "jpg" : match[2], match[1]);
 }
 
 // --- Tags --------------------------------------------------------------------------
@@ -458,20 +509,21 @@ const tagSchema = z.object({
 });
 
 export async function createTag(_prev: FormState, formData: FormData): Promise<FormState> {
-  await requireAdmin();
+  const viewer = await requireAdmin();
   const parsed = tagSchema.safeParse(Object.fromEntries(formData));
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Confira os campos." };
-  const supabase = await createClient();
-  const { error } = await supabase.from("tags").insert(parsed.data);
-  if (error) return { error: error.code === "23505" ? "Slug já existe." : "Não foi possível criar." };
+  try {
+    await withViewer(viewer.id, (tx) => tx.insert(tagsTable).values(parsed.data));
+  } catch (e) {
+    return { error: pgErrorCode(e) === "23505" ? "Slug já existe." : "Não foi possível criar." };
+  }
   revalidatePath("/", "layout");
   return { success: "Tag criada." };
 }
 
 export async function deleteTag(formData: FormData) {
-  await requireAdmin();
+  const viewer = await requireAdmin();
   const id = z.uuid().parse(formData.get("id"));
-  const supabase = await createClient();
-  await supabase.from("tags").delete().eq("id", id);
+  await withViewer(viewer.id, (tx) => tx.delete(tagsTable).where(eq(tagsTable.id, id)));
   revalidatePath("/", "layout");
 }

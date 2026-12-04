@@ -1,16 +1,20 @@
 "use server";
 
+import { publicErrorMessage } from "@/lib/safe-error";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
+import { eq, inArray } from "drizzle-orm";
 import { requireAdmin } from "@/lib/data";
-import { createClient } from "@/lib/supabase/server";
+import { pgErrorCode, pgErrorMessage, withViewer } from "@/lib/db/client";
+import { character_members, characters } from "@/lib/db/schema";
+import { storage } from "@/lib/storage";
 import { buildPortraitPrompt } from "@/lib/venice/portrait-prompt";
 import { generateImages, veniceEnabled } from "@/lib/venice/client";
 import { storeCharacterAvatar } from "@/lib/ai/avatar";
 import type { FormState } from "@/lib/actions/auth";
 
-// Escritas com a sessão da pessoa: o RLS só deixa passar admin.
+// Escritas como a admin logada (`withViewer`): o RLS só deixa passar admin.
 
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
 const MAX_AVATAR_BYTES = 10 * 1024 * 1024;
@@ -55,21 +59,22 @@ const characterSchema = z
  * (exatamente 2 individuais quando kind = couple). Casal não guarda origem nem idade.
  */
 export async function saveCharacter(_prev: FormState, formData: FormData): Promise<FormState> {
-  await requireAdmin();
+  const viewer = await requireAdmin();
   const raw = Object.fromEntries([...formData.entries()].filter(([k]) => k !== "member_ids"));
   const parsed = characterSchema.safeParse(raw);
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Confira os campos." };
   const { id, age, origin_country, avatar_alt, ...fields } = parsed.data;
   const memberIds = [...new Set(formData.getAll("member_ids").map(String).filter(Boolean))];
 
-  const supabase = await createClient();
   if (fields.kind === "couple") {
     if (memberIds.length !== 2 || !memberIds.every((m) => z.uuid().safeParse(m).success)) {
       return { error: "Escolha exatamente 2 personagens individuais para formar o casal." };
     }
     if (id && memberIds.includes(id)) return { error: "Um casal não pode ser membro de si mesmo." };
-    const { data: members } = await supabase.from("characters").select("id, kind").in("id", memberIds);
-    if ((members ?? []).length !== 2 || members!.some((m) => m.kind !== "individual")) {
+    const members = await withViewer(viewer.id, (tx) =>
+      tx.select({ id: characters.id, kind: characters.kind }).from(characters).where(inArray(characters.id, memberIds)),
+    );
+    if (members.length !== 2 || members.some((m) => m.kind !== "individual")) {
       return { error: "Casal só aceita personagens individuais." };
     }
   }
@@ -80,22 +85,29 @@ export async function saveCharacter(_prev: FormState, formData: FormData): Promi
     age: fields.kind === "couple" ? null : Number(age),
     avatar_alt: avatar_alt || null,
   };
-  const { data, error } = id
-    ? await supabase.from("characters").update(row).eq("id", id).select("id").single()
-    : await supabase.from("characters").insert(row).select("id").single();
-  if (error) {
-    if (error.code === "23505") return { error: "Já existe uma personagem com esse slug." };
-    if (error.code === "23514") return { error: error.message.includes("vínculos") ? "Esta personagem já tem vínculos de casal; não dá para mudar o tipo." : "Confira os campos: idade 18+ e origem com 2 letras." };
+  let characterId: string;
+  try {
+    characterId = await withViewer(viewer.id, async (tx) => {
+      const [saved] = id
+        ? await tx.update(characters).set(row).where(eq(characters.id, id)).returning({ id: characters.id })
+        : await tx.insert(characters).values(row).returning({ id: characters.id });
+      if (!saved) throw new Error("personagem não encontrada");
+      return saved.id;
+    });
+  } catch (e) {
+    const code = pgErrorCode(e);
+    if (code === "23505") return { error: "Já existe uma personagem com esse slug." };
+    if (code === "23514") return { error: pgErrorMessage(e).includes("vínculos") ? "Esta personagem já tem vínculos de casal; não dá para mudar o tipo." : "Confira os campos: idade 18+ e origem com 2 letras." };
     return { error: "Não foi possível salvar." };
   }
 
-  const characterId = data.id;
-  await supabase.from("character_members").delete().eq("couple_id", characterId);
-  if (fields.kind === "couple") {
-    const { error: memberError } = await supabase
-      .from("character_members")
-      .insert(memberIds.map((member_id) => ({ couple_id: characterId, member_id })));
-    if (memberError) return { error: "Não foi possível vincular os membros do casal." };
+  try {
+    await withViewer(viewer.id, async (tx) => {
+      await tx.delete(character_members).where(eq(character_members.couple_id, characterId));
+      if (fields.kind === "couple") await tx.insert(character_members).values(memberIds.map((member_id) => ({ couple_id: characterId, member_id })));
+    });
+  } catch {
+    return { error: "Não foi possível vincular os membros do casal." };
   }
 
   revalidatePath("/", "layout");
@@ -104,12 +116,11 @@ export async function saveCharacter(_prev: FormState, formData: FormData): Promi
 }
 
 export async function deleteCharacter(formData: FormData) {
-  await requireAdmin();
+  const viewer = await requireAdmin();
   const id = z.uuid().parse(formData.get("id"));
-  const supabase = await createClient();
-  const { data: character } = await supabase.from("characters").select("avatar_path").eq("id", id).maybeSingle();
-  await supabase.from("characters").delete().eq("id", id);
-  if (character?.avatar_path) await supabase.storage.from("character-avatars").remove([character.avatar_path]);
+  const [character] = await withViewer(viewer.id, (tx) => tx.select({ avatar_path: characters.avatar_path }).from(characters).where(eq(characters.id, id)).limit(1));
+  await withViewer(viewer.id, (tx) => tx.delete(characters).where(eq(characters.id, id)));
+  if (character?.avatar_path) await storage("character-avatars").remove([character.avatar_path]);
   revalidatePath("/", "layout");
   redirect("/admin/personagens");
 }
@@ -121,9 +132,8 @@ function extension(file: File) {
   return fromName && /^[a-z0-9]{2,5}$/.test(fromName) ? fromName : "bin";
 }
 
-async function storeAvatar(characterId: string, data: Blob, ext: string, contentType: string): Promise<FormState> {
-  const supabase = await createClient();
-  const stored = await storeCharacterAvatar(supabase, characterId, data, ext, contentType);
+async function storeAvatar(viewerId: string, characterId: string, data: Blob, ext: string, contentType: string): Promise<FormState> {
+  const stored = await storeCharacterAvatar(viewerId, characterId, data, ext, contentType);
   if (!stored.ok) return { error: stored.error };
   revalidatePath("/", "layout");
   return { success: "Foto atualizada." };
@@ -131,31 +141,45 @@ async function storeAvatar(characterId: string, data: Blob, ext: string, content
 
 /** Campos: character_id, file (png/jpeg/webp, até 10 MB). */
 export async function uploadCharacterAvatar(_prev: FormState, formData: FormData): Promise<FormState> {
-  await requireAdmin();
+  const viewer = await requireAdmin();
   const characterId = z.uuid().parse(formData.get("character_id"));
   const file = formData.get("file");
   if (!(file instanceof File) || file.size === 0) return { error: "Escolha uma imagem." };
   if (!IMAGE_TYPES.includes(file.type)) return { error: "Use PNG, JPG ou WEBP." };
   if (file.size > MAX_AVATAR_BYTES) return { error: "Imagem grande demais (máximo 10 MB)." };
-  return storeAvatar(characterId, file, extension(file), file.type);
+  return storeAvatar(viewer.id, characterId, file, extension(file), file.type);
 }
 
 export type GeneratedAvatars = { images: string[]; prompt: string } | { error: string };
 
 /** Gera 2 retratos 1:1 na Venice (data URLs) a partir da aparência cadastrada; o casal usa a aparência dos dois membros. */
 export async function generateCharacterAvatars(characterId: string): Promise<GeneratedAvatars> {
-  await requireAdmin();
+  const viewer = await requireAdmin();
   if (!veniceEnabled()) return { error: "Configure VENICE_API_KEY para gerar fotos." };
   const id = z.uuid().parse(characterId);
 
-  const supabase = await createClient();
-  const { data: character } = await supabase.from("characters").select("name, kind, age, visual").eq("id", id).maybeSingle();
-  if (!character) return { error: "Personagem não encontrada." };
+  const loaded = await withViewer(viewer.id, async (tx) => {
+    const [character] = await tx
+      .select({ name: characters.name, kind: characters.kind, age: characters.age, visual: characters.visual })
+      .from(characters)
+      .where(eq(characters.id, id))
+      .limit(1);
+    if (!character) return null;
+    const members =
+      character.kind === "couple"
+        ? await tx
+            .select({ name: characters.name, age: characters.age, visual: characters.visual })
+            .from(character_members)
+            .innerJoin(characters, eq(characters.id, character_members.member_id))
+            .where(eq(character_members.couple_id, id))
+        : [];
+    return { character, members };
+  });
+  if (!loaded) return { error: "Personagem não encontrada." };
+  const { character, members } = loaded;
 
   let prompt: string;
   if (character.kind === "couple") {
-    const { data: links } = await supabase.from("character_members").select("member:characters!character_members_member_id_fkey(name, age, visual)").eq("couple_id", id);
-    const members = (links ?? []).flatMap((l) => (l.member ? [l.member] : []));
     if (members.length < 2 || members.some((m) => !m.visual.trim())) {
       return { error: "Cadastre os 2 membros do casal, cada um com a aparência (visual), antes de gerar a foto." };
     }
@@ -170,17 +194,17 @@ export async function generateCharacterAvatars(characterId: string): Promise<Gen
     if (!images.length) return { error: "A Venice não devolveu imagens. Tente de novo." };
     return { images: images.map((img) => `data:${img.mime};base64,${img.base64}`), prompt };
   } catch (e) {
-    return { error: e instanceof Error ? e.message : "Falha ao gerar a foto." };
+    return { error: publicErrorMessage(e, "Falha ao gerar a foto.") };
   }
 }
 
 /** Salva como foto de perfil uma das opções devolvidas por generateCharacterAvatars. */
 export async function saveGeneratedCharacterAvatar(characterId: string, dataUrl: string): Promise<FormState> {
-  await requireAdmin();
+  const viewer = await requireAdmin();
   const id = z.uuid().parse(characterId);
   const match = dataUrl.match(/^data:(image\/(webp|png|jpeg));base64,([A-Za-z0-9+/=]+)$/);
   if (!match) return { error: "Imagem inválida." };
   const bytes = Buffer.from(match[3], "base64");
   if (bytes.byteLength > MAX_AVATAR_BYTES) return { error: "Imagem grande demais." };
-  return storeAvatar(id, new Blob([bytes], { type: match[1] }), match[2] === "jpeg" ? "jpg" : match[2], match[1]);
+  return storeAvatar(viewer.id, id, new Blob([bytes], { type: match[1] }), match[2] === "jpeg" ? "jpg" : match[2], match[1]);
 }

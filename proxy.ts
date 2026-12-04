@@ -1,39 +1,22 @@
-import { createServerClient } from "@supabase/ssr";
+import { getSessionCookie } from "better-auth/cookies";
 import { NextResponse, type NextRequest } from "next/server";
 import { AGE_GATE_COOKIE } from "@/lib/constants";
 
-// Rotas abertas sem login. Todo o catálogo e a leitura exigem conta.
+// Rotas abertas sem login. Todo o catálogo e a leitura exigem conta. `/media/` serve só capas e fotos de personagem
+// (rota do app com lista fechada de buckets públicos; `story-media` nunca passa por ali).
 const PUBLIC_PATHS = ["/", "/entrar", "/cadastro", "/maiores", "/offline", "/termos"];
 const AUTH_PAGES = ["/entrar", "/cadastro"];
 
 function isPublic(pathname: string) {
-  return PUBLIC_PATHS.includes(pathname) || pathname.startsWith("/auth/") || pathname.startsWith("/api/billing/webhook");
+  return PUBLIC_PATHS.includes(pathname) || pathname.startsWith("/auth/") || pathname.startsWith("/api/auth/") || pathname.startsWith("/media/") || pathname.startsWith("/api/billing/webhook");
 }
 
 export async function proxy(request: NextRequest) {
-  let response = NextResponse.next({ request });
+  const response = NextResponse.next({ request });
 
-  const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
-    {
-      cookies: {
-        getAll() {
-          return request.cookies.getAll();
-        },
-        setAll(cookiesToSet, headers) {
-          cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
-          response = NextResponse.next({ request });
-          cookiesToSet.forEach(({ name, value, options }) => response.cookies.set(name, value, options));
-          Object.entries(headers ?? {}).forEach(([key, value]) => response.headers.set(key, value));
-        },
-      },
-    },
-  );
-
-  // Renova a sessão; checagem otimista — a autorização real fica no RLS e nas páginas.
-  const { data } = await supabase.auth.getClaims();
-  const signedIn = Boolean(data?.claims?.sub);
+  // Checagem otimista: só vê se o cookie de sessão existe (não consulta o banco). A validação real fica em
+  // getViewer/requireViewer e no RLS.
+  const signedIn = Boolean(getSessionCookie(request));
   const { pathname, search } = request.nextUrl;
 
   const redirect = (to: string) => {
@@ -42,18 +25,20 @@ export async function proxy(request: NextRequest) {
     url.pathname = path;
     url.search = query ? `?${query}` : "";
     const res = NextResponse.redirect(url);
-    response.cookies.getAll().forEach((c) => res.cookies.set(c));
     return res;
   };
 
   if (signedIn) {
+    // Cookie otimista pode estar inválido (adulterado, expirado, banco recriado). Quem valida é requireViewer, que manda
+    // para /auth/sair; depois dela o formulário precisa abrir mesmo se o cookie ainda estiver aqui (sem loop).
+    if (pathname === "/entrar" && request.nextUrl.searchParams.get("sessao") === "expirada") return response;
     if (pathname === "/" || AUTH_PAGES.includes(pathname)) return redirect("/descobrir");
     return response;
   }
 
   // Visitante: primeiro confirma ter 18+, depois precisa entrar.
   const next = encodeURIComponent(pathname + search);
-  const gateExempt = ["/maiores", "/offline", "/termos"].includes(pathname) || pathname.startsWith("/api/");
+  const gateExempt = ["/maiores", "/offline", "/termos"].includes(pathname) || pathname.startsWith("/api/") || pathname.startsWith("/media/");
   if (!request.cookies.get(AGE_GATE_COOKIE) && !gateExempt) {
     return redirect(`/maiores?next=${next}`);
   }

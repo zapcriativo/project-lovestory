@@ -2,9 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
-import { getAdminCharacter, getAdminCharacters } from "@/lib/data";
+import { getAdminCharacter, getAdminCharacters, getStoryTitles } from "@/lib/data";
 import { veniceEnabled } from "@/lib/venice/client";
-import { createClient } from "@/lib/supabase/server";
 import { CharacterAvatar } from "@/components/character-avatar";
 import { buttonStyles } from "@/components/ui";
 import { CharacterForm } from "../character-form";
@@ -20,10 +19,7 @@ export default async function EditCharacterPage({ params }: PageProps<"/admin/pe
   if (!data) notFound();
   const { character: c, memberIds, stories: links } = data;
 
-  const supabase = await createClient();
-  const { data: linked } = links.length
-    ? await supabase.from("stories").select("id, title").in("id", links.map((l) => l.story_id))
-    : { data: [] };
+  const linked = await getStoryTitles(links.map((l) => l.story_id));
   const roleById = new Map(links.map((l) => [l.story_id, l.role]));
 
   return (

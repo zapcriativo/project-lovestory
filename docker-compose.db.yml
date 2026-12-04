@@ -1,0 +1,41 @@
+# Banco local (Postgres 17 + pgTAP). Porta no host: 56432 (o Supabase local usa 563xx/5432x).
+# Senhas abaixo são SÓ de desenvolvimento local; nunca reutilize em produção.
+name: entrelinhas-db
+services:
+  db:
+    build: ./db
+    container_name: entrelinhas_pg
+    ports:
+      - "127.0.0.1:56432:5432"
+    environment:
+      POSTGRES_PASSWORD: dev-postgres-local
+      APP_AUTHENTICATOR_PASSWORD: dev-authenticator-local
+      APP_SERVICE_PASSWORD: dev-service-local
+      APP_AUTH_PASSWORD: dev-auth-local
+    volumes:
+      - entrelinhas_pgdata:/var/lib/postgresql/data
+      - ./db:/db:ro
+      - ./supabase:/supabase:ro
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Armazenamento S3-compatível local (SeaweedFS): faz o papel do Railway Bucket no dev e nos testes.
+  # API S3 em 127.0.0.1:56900. Credenciais SÓ de desenvolvimento local (db/s3/seaweed-s3.json).
+  # O bucket `entrelinhas-media` é criado por `node scripts/s3-init.mjs` (chamado por `pnpm db:pg:up`/`db:pg:reset`).
+  # A imagem pode ser trocada por S3_LOCAL_IMAGE (precisa aceitar o mesmo comando; outro S3 exige ajustar `command`).
+  s3:
+    image: ${S3_LOCAL_IMAGE:-chrislusf/seaweedfs:latest}
+    container_name: entrelinhas_s3
+    command: server -dir=/data -ip.bind=0.0.0.0 -master.volumeSizeLimitMB=256 -volume.max=50 -s3 -s3.port=9000 -s3.config=/etc/seaweedfs/s3.json
+    ports:
+      - "127.0.0.1:56900:9000"
+    volumes:
+      - entrelinhas_s3data:/data
+      - ./db/s3/seaweed-s3.json:/etc/seaweedfs/s3.json:ro
+volumes:
+  entrelinhas_pgdata:
+  entrelinhas_s3data:

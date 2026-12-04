@@ -1,7 +1,7 @@
 # Entrelinhas — instruções para agentes
 
 Catálogo de histórias completas (texto + narração) para maiores de 18 anos, em português do Brasil, organizado por personagens. Web + PWA.
-Stack: Next.js 16 (App Router, TypeScript, Tailwind 4) · Supabase (Auth, Postgres com RLS, Storage) · Venice AI (texto, imagem, voz, som).
+Stack: Next.js 16 (App Router, TypeScript, Tailwind 4) na **Vercel** · **Railway** (Postgres com RLS + bucket S3 privado) · login com **Better Auth** · acesso a dados com **Drizzle** (`pg`) · Venice AI (texto, imagem, voz, som). Local: Postgres 17 e S3 (SeaweedFS) em Docker. A pasta `supabase/` guarda só migrations, seed e testes pgTAP (fonte do schema); o Supabase em si não é mais usado.
 
 ## Como este time funciona
 
@@ -51,10 +51,12 @@ O PO não implementa features. Pode fazer ajustes triviais (erro de digitação,
 
 | Área | Onde | Dono |
 | --- | --- | --- |
-| Schema, RLS, funções, seed | `supabase/migrations/`, `supabase/seed.sql` | Back-end |
+| Schema, RLS, funções, seed | `supabase/migrations/`, `supabase/seed.sql` (só o nome da pasta é herdado) | Back-end |
 | Testes de banco (pgTAP) | `supabase/tests/` | QA (Back-end mantém junto com mudanças de regra) |
 | Server actions | `lib/actions/` | Back-end |
-| Dados/consultas, sessão | `lib/data.ts`, `lib/supabase/`, `proxy.ts` | Back-end |
+| Dados/consultas, sessão, login | `lib/data.ts`, `lib/db/` (Drizzle, `withViewer`), `lib/auth*.ts` (Better Auth), `proxy.ts` | Back-end |
+| Arquivos (S3) | `lib/storage.ts`, `lib/story-media.ts`, `app/media/` | Back-end |
+| Banco/S3 locais e produção | `db/` (roles, compat, auth, `pg.sh`), `docker-compose.db.yml`, `scripts/prod/`, `docs/deploy.md` | Back-end |
 | Pagamento | `lib/billing/`, `app/api/billing/` | Back-end |
 | IA (Venice) | `lib/venice/`, `lib/ai/` | Back-end |
 | Regras puras compartilhadas | `lib/access.ts`, `lib/schedule.ts`, `lib/story-text.ts`, `lib/format.ts` | Back-end (Front-end consome) |
@@ -68,19 +70,23 @@ O PO não implementa features. Pode fazer ajustes triviais (erro de digitação,
 - Esta versão do Next.js tem mudanças incompatíveis (ex.: `proxy.ts` no lugar de middleware, `params` assíncrono). Consulte `node_modules/next/dist/docs/` antes de usar uma API.
 - Textos de interface e comentários em **português do Brasil**.
 - **O banco é a fonte da verdade de acesso** (RLS + funções). `lib/access.ts` só decide o que mostrar. Nunca libere conteúdo só pela UI.
-- Código que usa chave secreta fica em módulos `server-only`. Chave secreta (`SUPABASE_SECRET_KEY`) só em `lib/supabase/admin.ts` e `lib/billing/index.ts`.
-- Migrations: sempre um arquivo novo em `supabase/migrations/`; nunca editar migration já aplicada. Depois: `pnpm exec supabase migration up` e `pnpm db:types`.
+- Código que usa segredo fica em módulos `server-only`. O login `app_service` (`DATABASE_URL_SERVICE`, papel `service_role`, ignora RLS) só é usado por `withServiceDb` em `lib/billing/index.ts` e por scripts; as telas usam `withViewer(userId, fn)` (`lib/db/client.ts`), que abre a transação com o papel `authenticated`/`anon` para o RLS valer. Nunca importe `withServiceDb` em telas/actions de usuária.
+- Arquivos: tudo passa por `lib/storage.ts` (um bucket S3 privado, prefixos `story-media/`, `covers/`, `character-avatars/`). Capas e avatares saem por `/media`; `story-media` **só** por URL assinada, gerada depois de `can_read_story_media` (`lib/story-media.ts`). Nunca assine URL sem checar o acesso no banco.
+- Migrations: sempre um arquivo novo em `supabase/migrations/`; nunca editar migration já aplicada (o `setup-db` de produção recusa). Depois: `pnpm db:reset` (recria o banco local) e `pnpm db:test`. Tipos/tabelas do app ficam em `lib/db/schema.ts` (Drizzle; atualize junto).
+- Produção: scripts em `scripts/prod/` (`pnpm prod:setup-db|seed-admin|copy-content|copy-files`), sempre `--dry-run` por padrão, credenciais só por variáveis de ambiente, nunca em arquivo. Passo a passo e variáveis da Vercel em `docs/deploy.md`. Nunca rode scripts contra produção sem a pessoa usuária pedir.
 - Não commitar `.env.local`. Commits só quando a pessoa usuária pedir.
 
 ## Comandos
 
 ```bash
-pnpm db:start            # Supabase local (portas 563xx)
+pnpm db:up               # Postgres local (127.0.0.1:56432) + S3 local (127.0.0.1:56900); alias de db:pg:up
+pnpm db:reset            # recria o banco: roles, compat, auth, migrations e seed (alias de db:pg:reset)
 pnpm seed:users          # contas de teste locais (ver scripts/seed-users.mjs)
 pnpm dev                 # http://localhost:3100
 pnpm typecheck && pnpm lint
 pnpm test                # Vitest
-pnpm db:test             # pgTAP
+pnpm db:test             # pgTAP (alias de db:pg:test)
+pnpm test:integration    # Vitest contra o Postgres/S3 locais
 pnpm build
 node scripts/mock-venice.mjs   # Venice falsa para testar IA sem custo
 ```
