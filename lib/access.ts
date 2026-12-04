@@ -2,6 +2,7 @@
 // A decisão que vale é a do banco (RLS + story_sample); isto só escolhe o que mostrar.
 //
 //   Premium (ou cancelada dentro do período) ......... completo (texto + áudio)
+//   sempre grátis (stories.always_free) .............. completo (texto + áudio) para qualquer conta logada, sem prazo
 //   grátis do mês, com a janela vigente .............. completo (texto + áudio) para qualquer conta logada
 //   conta grátis ...................................... amostra (~25% do texto), sem áudio
 //   história não lançada / sem conta / sem 18+ ....... nada
@@ -10,6 +11,7 @@ export type AccessLevel = "full" | "sample" | "none";
 export type AccessReason =
   | "admin"
   | "premium"
+  | "always_free" // sempre grátis (sem prazo); vence o grátis do mês quando as duas valem
   | "free_month" // grátis do mês dentro da janela
   | "free_plan" // conta grátis: só a amostra
   | "not_released" // rascunho ou publish_at no futuro
@@ -34,6 +36,8 @@ export interface AccessInput {
   publishAt: string | null;
   /** Janela da grátis do mês desta história (a vigente, se houver). */
   freeWindow?: FreeWindow | null;
+  /** História sempre grátis (stories.always_free / story_catalog.always_free). */
+  alwaysFree?: boolean;
 }
 
 export function isReleased(story: { status: string | null; publishAt: string | null }, now: Date = new Date()) {
@@ -52,6 +56,7 @@ export function storyAccess(input: AccessInput, now: Date = new Date()): StoryAc
   if (input.isAdult === false) return { level: "none", reason: "signed_out", audio: false };
   if (!isReleased({ status: input.status, publishAt: input.publishAt }, now)) return { level: "none", reason: "not_released", audio: false };
   if (input.hasPremium) return full("premium");
+  if (input.alwaysFree) return full("always_free");
   if (isFreeWindowActive(input.freeWindow, now)) return full("free_month");
   return { level: "sample", reason: "free_plan", audio: false };
 }

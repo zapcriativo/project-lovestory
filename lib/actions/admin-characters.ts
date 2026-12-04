@@ -7,6 +7,7 @@ import { requireAdmin } from "@/lib/data";
 import { createClient } from "@/lib/supabase/server";
 import { buildPortraitPrompt } from "@/lib/venice/portrait-prompt";
 import { generateImages, veniceEnabled } from "@/lib/venice/client";
+import { storeCharacterAvatar } from "@/lib/ai/avatar";
 import type { FormState } from "@/lib/actions/auth";
 
 // Escritas com a sessão da pessoa: o RLS só deixa passar admin.
@@ -122,18 +123,8 @@ function extension(file: File) {
 
 async function storeAvatar(characterId: string, data: Blob, ext: string, contentType: string): Promise<FormState> {
   const supabase = await createClient();
-  const { data: character } = await supabase.from("characters").select("name, avatar_path, avatar_alt").eq("id", characterId).maybeSingle();
-  if (!character) return { error: "Personagem não encontrada." };
-
-  const path = `${characterId}/${Date.now()}.${ext}`;
-  const { error } = await supabase.storage.from("character-avatars").upload(path, data, { contentType, upsert: false });
-  if (error) return { error: "Falha ao salvar a foto." };
-
-  await supabase
-    .from("characters")
-    .update({ avatar_path: path, avatar_alt: character.avatar_alt || `Foto de perfil de ${character.name}` })
-    .eq("id", characterId);
-  if (character.avatar_path) await supabase.storage.from("character-avatars").remove([character.avatar_path]);
+  const stored = await storeCharacterAvatar(supabase, characterId, data, ext, contentType);
+  if (!stored.ok) return { error: stored.error };
   revalidatePath("/", "layout");
   return { success: "Foto atualizada." };
 }

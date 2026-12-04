@@ -42,6 +42,9 @@ export function ReaderProgress({
       if (scrollable <= 0) return 1;
       return Math.min(1, Math.max(0, (viewport * 0.4 - rect.top) / scrollable));
     };
+    // Linha de leitura (40% da tela) ainda acima do texto: a pessoa está no cabeçalho/player, não lendo.
+    // Ex.: "Ouvir" rola até o player, ou ela sobe para dar play. Não salva nada aí, senão o progresso vira 0.
+    const aboveText = () => body.getBoundingClientRect().top > window.innerHeight * 0.4;
 
     const flush = (value: number) => {
       if (Math.abs(value - lastSaved.current) < 0.01) return;
@@ -67,13 +70,15 @@ export function ReaderProgress({
     }
 
     const onScroll = () => {
+      // Acima do texto, a barra mantém o último ponto lido (é o que está salvo).
+      if (timer.current) clearTimeout(timer.current);
+      if (aboveText()) return;
       const value = measure();
       setPosition(value);
-      if (timer.current) clearTimeout(timer.current);
       timer.current = setTimeout(() => flush(value), SAVE_DELAY_MS);
     };
     const onHide = () => {
-      if (document.visibilityState === "hidden") flush(measure());
+      if (document.visibilityState === "hidden" && !aboveText()) flush(measure());
     };
 
     window.addEventListener("scroll", onScroll, { passive: true });

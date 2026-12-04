@@ -1,32 +1,34 @@
 import Link from "next/link";
 import type { StoryRow } from "@/lib/data";
 import { StoryCover } from "@/components/story-cover";
-import { DurationPill } from "@/components/story-meta";
-import { Badge, Icon } from "@/components/ui";
+import { DurationPill, FreeBadge, freeKind, freeRing, IntensityStars } from "@/components/story-meta";
+import { Icon } from "@/components/ui";
 
 export type StoryCardStory = Pick<
   StoryRow,
-  "slug" | "title" | "cover_path" | "cover_alt" | "is_free_now" | "narration_seconds" | "target_minutes" | "word_count" | "has_narration"
->;
+  "slug" | "title" | "cover_path" | "cover_alt" | "is_free_now" | "always_free" | "narration_seconds" | "target_minutes" | "word_count" | "has_narration"
+> & {
+  /** Tags da história; só a de intensidade é usada aqui (estrelas). Sem tags, as estrelas não aparecem. */
+  tags?: { slug: string; name: string; kind: string }[];
+};
 
 /**
  * Cartão do catálogo. `locked` = a pessoa só tem a amostra grátis (cadeado no canto).
- * Abaixo da capa: duração (fone quando há narração) e, opcionalmente, um rodapé (progresso, motivo).
+ * Selo no canto: "Grátis" (sempre grátis, lilás) ou "Grátis do mês" (âmbar); com selo, sem cadeado.
+ * Abaixo da capa: duração (fone quando há narração), intensidade em estrelas e, opcionalmente, um rodapé (progresso, motivo).
  */
 export function StoryCard({ story, locked, footer }: { story: StoryCardStory; locked?: boolean; footer?: React.ReactNode }) {
-  const free = Boolean(story.is_free_now);
+  const free = freeKind(story) !== null;
   return (
     <Link
       href={`/historia/${story.slug}`}
       className="group block space-y-2 rounded-xl focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-rose"
     >
       <div className="relative transition duration-300 group-hover:-translate-y-1">
-        <StoryCover story={story} className={free ? "ring-2 ring-amber/70" : "ring-1 ring-line/60 group-hover:ring-rose/60"} />
+        <StoryCover story={story} className={freeRing(story) ?? "ring-1 ring-line/60 group-hover:ring-rose/60"} />
         {free && (
           <span className="absolute left-2 top-2">
-            <Badge tone="amber">
-              <Icon name="gift" className="size-3.5" /> Grátis do mês
-            </Badge>
+            <FreeBadge story={story} />
           </span>
         )}
         {locked && !free && (
@@ -37,7 +39,10 @@ export function StoryCard({ story, locked, footer }: { story: StoryCardStory; lo
         )}
       </div>
       <div className="flex min-h-5 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-0.5">
-        <DurationPill story={story} narrated={story.has_narration} />
+        <span className="inline-flex items-center gap-2">
+          <DurationPill story={story} narrated={story.has_narration} />
+          <IntensityStars tags={story.tags} size="xs" />
+        </span>
         {locked && !free && <span className="text-[11px] text-muted">Amostra</span>}
       </div>
       {footer && <div className="flex">{footer}</div>}

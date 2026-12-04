@@ -12,6 +12,7 @@ Stack: Next.js 16 (App Router, TypeScript, Tailwind 4) · Supabase (Auth, Postgr
 | Front-end developer | `.claude/agents/frontend-developer.md` | Telas, componentes, layout, estados de UI, acessibilidade, PWA, textos de interface |
 | Back-end developer | `.claude/agents/backend-developer.md` | Banco (migrations, RLS, funções SQL), server actions, regras de negócio, pagamento, Venice/IA, Storage |
 | QA | `.claude/agents/qa.md` | Validar entregas contra os critérios de aceite, escrever/rodar testes, testar no navegador, reportar bugs |
+| Redator | `.claude/agents/redator.md` | Criar ideias e briefings de histórias (Tema + Contexto do prompt, intensidade, duração) para o "Gerar com IA" da Venice |
 
 Só o PO delega (subagentes não chamam outros subagentes). Os especialistas devolvem um relatório ao PO, nunca à pessoa usuária.
 
@@ -38,8 +39,11 @@ O PO não implementa features. Pode fazer ajustes triviais (erro de digitação,
 - História visível quando publicada e `publish_at <= now()`; o admin agenda data e hora manualmente.
 - Plano grátis (conta logada): lê uma **amostra** de toda história (início até ~25% do texto, cortada em fim de parágrafo), **sem áudio**.
 - **Grátis do mês:** o admin escolhe uma história, aberta inteira (texto + áudio) para todas as contas durante a janela do mês; fora dela volta a ser amostra, com progresso preservado.
+- **Sempre grátis:** o admin marca histórias (`stories.always_free`) que ficam inteiras (texto + áudio) para todas as contas logadas, sem prazo — selo "Grátis", diferente do "Grátis do mês". O catálogo inicial (uma história por intensidade) é sempre grátis.
 - Premium libera tudo (texto e áudio); cancelada vale até o fim do período; expirada → volta às regras grátis com progresso preservado; ao reativar, retoma de onde parou.
-- Áudio só para quem tem acesso completo (Premium ou grátis do mês na janela).
+- Áudio só para quem tem acesso completo (Premium, sempre grátis ou grátis do mês na janela).
+- Cena íntima na geração com IA (todas as intensidades): leve e média ganham 1 imagem íntima e efeitos de narração suaves (sem gemido); a intensa vai até **10 minutos**, com abertura curta, cena de sexo longa no meio e desfecho curto (~20/65/15%), **2 imagens íntimas** dentro da cena e gemidos. Imagens íntimas sempre depois da amostra grátis, só com acesso completo. Histórias já publicadas não mudam.
+- Personagens criadas pela IA ganham avatar gerado na Venice (passo `avatars` da geração); o admin pode regerar em `/admin/personagens`.
 - Conteúdo gerado por IA nasce como **rascunho** e passa por revisão humana antes de publicar. As regras de segurança dos prompts (`lib/ai/prompts.ts`: só adultos, consentimento, sem pessoas reais) não podem ser enfraquecidas.
 
 ## Mapa do código

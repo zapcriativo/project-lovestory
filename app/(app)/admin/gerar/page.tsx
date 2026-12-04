@@ -39,13 +39,14 @@ export default async function GeneratePage() {
           textModels={textModelOptions(veniceModels.text())}
           defaultTextModel={veniceModels.text()}
           imageModel={veniceModels.image()}
+          intimateImageModel={veniceModels.intimateImage()}
           ttsModel={veniceModels.tts()}
           characters={characters
             .filter((c) => c.kind === "individual")
             .map((c) => ({ id: c.id, name: c.name, kind: c.kind, status: c.status, stories: c.published_stories ?? 0 }))}
         />
         <p className="text-xs text-muted">
-          Outros modelos: imagem <code>{veniceModels.image()}</code> · voz <code>{veniceModels.tts()}</code> (
+          Outros modelos: imagem <code>{veniceModels.image()}</code> · imagem íntima <code>{veniceModels.intimateImage()}</code> · voz <code>{veniceModels.tts()}</code> (
           {veniceModels.ttsVoice()}) · som <code>{veniceModels.sfx()}</code>. Troque no .env.local.
         </p>
       </div>

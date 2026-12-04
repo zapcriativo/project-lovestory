@@ -1,0 +1,26 @@
+// Validação do formulário "Gerar com IA" (server action startGeneration). Módulo puro, testável.
+import { z } from "zod";
+import { MAX_MINUTES, MIN_MINUTES, maxMinutesFor } from "@/lib/ai/length";
+
+export const startGenerationSchema = z.object({
+  theme: z.string().trim().min(10, "Descreva o tema com pelo menos 10 caracteres.").max(500),
+  context: z.string().trim().max(4000).optional().default(""),
+  /** Duração alvo da narração em minutos (o texto sai com ~150 palavras por minuto). */
+  minutes: z.coerce
+    .number()
+    .int("Duração em minutos inteiros.")
+    .min(MIN_MINUTES, `Duração mínima: ${MIN_MINUTES} minutos.`)
+    .max(MAX_MINUTES, `Duração máxima: ${MAX_MINUTES} minutos.`),
+  intensity: z.enum(["leve", "media", "intensa"]),
+  images: z.literal("on").optional(),
+  narration: z.literal("on").optional(),
+  ambient: z.literal("on").optional(),
+  text_model: z.string().trim().optional(),
+  /** Personagens já cadastradas que voltam nesta história (campo repetido `cast_ids` no formulário). */
+  castIds: z.array(z.uuid()).max(4, "Escolha no máximo 4 personagens do elenco.").default([]),
+}).refine((d) => d.minutes <= maxMinutesFor(d.intensity), {
+  // Só a intensa tem teto menor que o geral (abertura curta, cena longa, desfecho curto).
+  path: ["minutes"],
+  message: `Intensidade intensa: no máximo ${maxMinutesFor("intensa")} minutos.`,
+});
+

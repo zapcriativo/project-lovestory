@@ -46,11 +46,13 @@ export function Chip({ active, href, children }: { active?: boolean; href: strin
   );
 }
 
-export function Badge({ children, tone = "muted" }: { children: ReactNode; tone?: "muted" | "rose" | "amber" }) {
+export function Badge({ children, tone = "muted" }: { children: ReactNode; tone?: "muted" | "rose" | "amber" | "lilac" }) {
   const tones = {
     muted: "bg-wine-soft/80 text-cream",
     rose: "bg-rose text-night",
     amber: "bg-amber text-night",
+    // Lilás = "Grátis" (sempre grátis); âmbar fica para a "Grátis do mês".
+    lilac: "bg-lilac text-night",
   };
   return <span className={cx("inline-flex items-center gap-1 rounded-md px-2.5 py-0.5 text-xs font-medium", tones[tone])}>{children}</span>;
 }
@@ -95,6 +97,8 @@ export function Icon({ name, className = "size-5" }: { name: IconName; className
       return <svg viewBox="0 0 24 24" {...common}><path d="M12 5v14M6 13l6 6 6-6" /></svg>;
     case "lock":
       return <svg viewBox="0 0 24 24" {...common}><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg>;
+    case "unlock":
+      return <svg viewBox="0 0 24 24" {...common}><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 7.7-1.5" /></svg>;
     case "play":
       return <svg viewBox="0 0 24 24" {...common} fill="currentColor"><path d="M7 4v16l13-8z" /></svg>;
     case "pause":
@@ -129,10 +133,18 @@ export function Icon({ name, className = "size-5" }: { name: IconName; className
       return <svg viewBox="0 0 24 24" {...common}><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M3 10h18M8 3v4M16 3v4" /></svg>;
     case "mic":
       return <svg viewBox="0 0 24 24" {...common}><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>;
+    case "star":
+      return <svg viewBox="0 0 24 24" {...common}><path d="M12 3.5l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z" /></svg>;
+    case "star-filled":
+      return <svg viewBox="0 0 24 24" {...common} fill="currentColor"><path d="M12 3.5l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z" /></svg>;
+    case "eye":
+      return <svg viewBox="0 0 24 24" {...common}><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></svg>;
+    case "eye-off":
+      return <svg viewBox="0 0 24 24" {...common}><path d="M10.6 5.1A9.8 9.8 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-2.6 3.5M6.6 6.6C3.7 8.4 2 12 2 12s3.6 7 10 7a9.6 9.6 0 0 0 5.4-1.6" /><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2M3 3l18 18" /></svg>;
   }
 }
 
 export type IconName =
   | "search" | "bell" | "user" | "bookmark" | "bookmark-filled" | "arrow-right" | "arrow-left" | "arrow-down"
-  | "lock" | "play" | "pause" | "book" | "refresh" | "check" | "headphones" | "home" | "sparkle" | "users" | "heart" | "heart-filled"
-  | "clock" | "back-15" | "forward-15" | "gift" | "calendar" | "mic";
+  | "lock" | "unlock" | "play" | "pause" | "book" | "refresh" | "check" | "headphones" | "home" | "sparkle" | "users" | "heart" | "heart-filled"
+  | "clock" | "back-15" | "forward-15" | "gift" | "calendar" | "mic" | "star" | "star-filled" | "eye" | "eye-off";

@@ -282,6 +282,32 @@ export async function unsetFreeMonth(windowId: string): Promise<AdminResult<{ ac
   return { ok: true, action };
 }
 
+const alwaysFreeSchema = z.object({ storyId: z.uuid(), on: z.boolean() });
+
+/**
+ * Liga/desliga "sempre grátis": a história fica aberta inteira (texto + áudio) para qualquer conta logada 18+,
+ * sem prazo, assim que estiver lançada (rascunho/agendada continua invisível para leitoras). Pode ser marcada
+ * antes de publicar. Desligar devolve as leitoras grátis à amostra, com o progresso preservado.
+ * Sessão órfã/sem admin: requireAdmin redireciona (mesmo padrão das actions vizinhas).
+ * Erros: "Dados inválidos.", "História não encontrada.", "Não foi possível salvar."
+ */
+export async function setAlwaysFree(storyId: string, on: boolean): Promise<AdminResult<{ alwaysFree: boolean }>> {
+  await requireAdmin();
+  const parsed = alwaysFreeSchema.safeParse({ storyId, on });
+  if (!parsed.success) return { ok: false, error: "Dados inválidos." };
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("stories")
+    .update({ always_free: parsed.data.on })
+    .eq("id", parsed.data.storyId)
+    .select("always_free")
+    .maybeSingle();
+  if (error) return { ok: false, error: "Não foi possível salvar." };
+  if (!data) return { ok: false, error: "História não encontrada." };
+  revalidatePath("/", "layout");
+  return { ok: true, alwaysFree: data.always_free };
+}
+
 // --- Mídia da história -----------------------------------------------------------
 
 const MEDIA_BUCKET = "story-media";

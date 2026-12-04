@@ -10,7 +10,7 @@ Pré-requisitos: Node 22+, pnpm, Docker.
 
 ```bash
 pnpm install
-pnpm db:start        # sobe o Supabase local (portas 563xx) e aplica migrations + seed
+pnpm db:start        # sobe o Supabase local (portas 563xx) e aplica migrations + seed (só as tags; sem histórias de amostra)
 cp .env.example .env.local   # preencha com as chaves impressas pelo db:start
 pnpm seed:users      # cria as contas de teste (ver scripts/seed-users.mjs)
 pnpm dev             # http://localhost:3100
@@ -29,6 +29,7 @@ As regras moram no banco (`supabase/migrations`), não só na interface:
 | História visível quando publicada e `publish_at <= now()` (data e hora livres, horário de Brasília) | `story_is_released`, RLS em `stories` |
 | Plano grátis (conta logada): **amostra** de toda história lançada, do início até ~25% do texto, cortada em fim de parágrafo, sem áudio | `story_sample_cut` (coluna gerada `story_contents.sample`), `story_sample()` |
 | **Grátis do mês**: uma história por vez, numa janela início/fim (padrão: mês corrente em Brasília), completa (texto + áudio) para qualquer conta; fora da janela volta à amostra | `monthly_free_stories` (sem sobreposição), `is_free_now` |
+| **Sempre grátis**: o admin liga/desliga por história (`setAlwaysFree`); lançada, fica completa (texto + áudio) para qualquer conta 18+, sem prazo | `stories.always_free`, `is_free_now` |
 | Premium libera tudo; cancelada vale até o fim do período; expirada volta à amostra, com progresso salvo | `has_premium`, `story_access` |
 | Texto completo, imagens e áudios só saem do banco com acesso completo | RLS em `story_contents`, `story_assets` e no bucket `story-media` (`can_read_story_media`) |
 | Progresso (posição no texto completo + segundos ouvidos) por pessoa e história | `reading_progress` |
@@ -41,7 +42,7 @@ As regras moram no banco (`supabase/migrations`), não só na interface:
 
 ## Admin
 
-Contas com `profiles.role = 'admin'` veem `/admin`: criar/editar histórias e tags, editar o texto único (`/admin/historias/<id>/texto`, markdown simples com prévia e prévia da amostra grátis), enviar a narração e imagens/áudios de cena (`{{asset:<id>}}` no texto), agendar o lançamento (`publish_at`), marcar a grátis do mês (`setFreeMonth`/`unsetFreeMonth` em `lib/actions/admin.ts`), trocar vozes e renarrar (`lib/actions/voices.ts`) e gerar capas com a Venice AI (`VENICE_API_KEY`, opcional `VENICE_IMAGE_MODEL`). Publicar exige texto e data de lançamento.
+Contas com `profiles.role = 'admin'` veem `/admin`: criar/editar histórias e tags, editar o texto único (`/admin/historias/<id>/texto`, markdown simples com prévia e prévia da amostra grátis), enviar a narração e imagens/áudios de cena (`{{asset:<id>}}` no texto), agendar o lançamento (`publish_at`), marcar a grátis do mês (`setFreeMonth`/`unsetFreeMonth` em `lib/actions/admin.ts`) ou sempre grátis (`setAlwaysFree`), trocar vozes e renarrar (`lib/actions/voices.ts`) e gerar capas com a Venice AI (`VENICE_API_KEY`, opcional `VENICE_IMAGE_MODEL`). Publicar exige texto e data de lançamento.
 
 Marcação do texto: parágrafos separados por linha em branco, `*itálico*`, `**negrito**`, `## subtítulo`, `---` para troca de cena.
 
@@ -55,23 +56,26 @@ Personagens são a entidade central do catálogo: uma personagem tem várias his
 
 ### Gerar com IA (`/admin/gerar`)
 
-O admin informa **tema**, **contexto do prompt**, **duração da narração** (5, 10, 15, 20 ou 30 min; convertida em palavras a **150 palavras/min**, `WORDS_PER_MINUTE` em `lib/story-text.ts`) e intensidade, e a Venice gera, em etapas:
+O admin informa **tema**, **contexto do prompt**, **duração da narração** (3 a 60 min — a **intensa vai até 10 min**, `maxMinutesFor(intensity)` em `lib/ai/length.ts`, validado no formulário e na server action; convertida em palavras a **150 palavras/min**, `WORDS_PER_MINUTE` em `lib/story-text.ts`) e intensidade, e a Venice gera, em etapas:
 
-1. **Bíblia** — título, subtítulo, sinopse, tags, personagens (todos 18+), roteiro em partes e descrição da capa.
-2. **Capa** (3:4).
-3. **Texto** em partes internas de até 1.500 palavras (`lib/ai/length.ts`), cada uma com o resumo e o final da anterior; as partes viram **um texto único**, com diálogos em travessão.
-4. **Imagem de cena** inserida depois de ~40% do texto (fora da amostra grátis), **narração única** da história inteira em MP3 (em lotes de 12 pedidos por chamada, retomável; um arquivo só no fim) e **som ambiente** em loop (fila assíncrona da Venice).
+1. **Bíblia** — título, subtítulo, sinopse, tags, personagens (todos 18+), roteiro em partes e descrição da capa. Na **intensa** a bíblia e a escrita seguem uma estrutura própria: abertura curta (~20%), cena de sexo longa no meio (~65%) e desfecho curto (~15%) (`INTENSA_ARC` em `lib/ai/length.ts`).
+2. **Avatares das personagens** (com imagens ligadas): 1 retrato 1:1 de cada personagem **criada** por esta geração (as que já existiam não são tocadas), salvo em `character-avatars`.
+3. **Capa** (3:4).
+4. **Texto** em partes internas de até 1.500 palavras (`lib/ai/length.ts`), cada uma com o resumo e o final da anterior; as partes viram **um texto único**, com diálogos em travessão.
+5. **Imagem de cena** inserida depois de ~40% do texto (fora da amostra grátis); na **intensa**, na abertura (~12% do texto, antes da cena de sexo, com um momento ainda sem intimidade física — a amostra nunca mostra mídia); em **todas as intensidades** (leve, média e intensa), uma **análise da cena íntima** (IA de texto, ~US$ 0,008: onde começa/termina a cena de sexo, quem participa, os momentos que viram imagem e pontos de efeito sonoro) e, com imagens ligadas, a **imagem íntima do casal** (`story_assets.kind = 'intimate_image'`, erótica e artística, sem explícito, `safe_mode` desligado, modelo `VENICE_INTIMATE_IMAGE_MODEL`, padrão `seedream-v4`; mesmo acesso das outras mídias: só acesso completo). **Leve e média: 1 imagem**, no começo da cena; **intensa: 2 imagens** dentro da cena (1º e 2º terço, poses diferentes). Sempre depois da amostra grátis e longe da imagem suave; a posição é o marcador `{{asset:id}}` no texto, e o leitor recebe a lista ordenada em `getStoryReading().intimateImages`. Histórias antigas (1 imagem) continuam iguais. Imagem borrada pela Venice (`x-venice-is-blurred`) é refeita uma vez; borrada de novo, o passo falha e pode ser pulado (vale também para os avatares); **narração única** da história inteira em MP3 (em lotes de até 30 trechos por chamada, retomável; cada trecho é salvo assim que fica pronto e nunca é pedido de novo; um arquivo só no fim) e **som ambiente** em loop (fila assíncrona da Venice).
 
-Tudo nasce como **rascunho** e sem data: revise, ajuste, defina o lançamento e publique. A página da geração dirige um passo por vez (funciona em serverless); se fechar, ao voltar ela continua. Em caso de erro: "Tentar de novo" (a narração continua do lote em que parou) ou "Pular esta etapa" (imagem, narração e som podem ser pulados). Para renarrar uma história com outras vozes: `renarrateStory` cria uma geração só de narração; o áudio antigo só é trocado quando o novo fica pronto.
+Tudo nasce como **rascunho** e sem data: revise, ajuste, defina o lançamento e publique. A página da geração dirige um passo por vez (funciona em serverless); se fechar, ao voltar ela continua. Em caso de erro: "Tentar de novo" (a narração continua dos trechos que faltam; o que já foi narrado e pago fica salvo) ou "Pular esta etapa" (avatares, imagem, narração e som podem ser pulados). Para renarrar uma história com outras vozes: `renarrateStory` cria uma geração só de narração; o áudio antigo só é trocado quando o novo fica pronto.
 
-Regras fixas de segurança ficam no prompt de sistema (`lib/ai/prompts.ts`): só adultos, consentimento claro, sem pessoas reais. Modelos e voz são configuráveis no `.env.local` (`VENICE_TEXT_MODEL`, `VENICE_TTS_MODEL`, `VENICE_TTS_VOICE`, `VENICE_SFX_MODEL`…). Padrões: texto `deepseek-v4-1-flash-1017-uncensored`, imagem `flux-2-pro`, voz **`tts-xai-v1`** (US$ 18,75/1M caracteres, ~US$ 0,17 por 10 min de história; 26 vozes, uma por personagem + narrador `ara`), som `elevenlabs-sound-effects-v2` (até 22 s, em loop). Alternativas de voz pelo `.env.local`: `tts-minimax-speech-02-hd` (15 vozes, US$ 125/1M) ou `tts-kokoro` (voz única, barata). O catálogo de vozes é por modelo (`lib/ai/voices.ts`); o banco aceita a união das listas (`is_known_voice`) e trocar de modelo não apaga as vozes escolhidas. Pausas: MiniMax usa `<#0.5#>`, xAI usa `[pause]`/`[long-pause]` (`lib/ai/narration.ts`). Para testar sem gastar créditos: `node scripts/mock-venice.mjs` e `VENICE_API_KEY=mock` + `VENICE_BASE_URL=http://127.0.0.1:4555/api/v1`.
+Regras fixas de segurança ficam no prompt de sistema (`lib/ai/prompts.ts`): só adultos, consentimento claro, sem pessoas reais. Modelos e voz são configuráveis no `.env.local` (`VENICE_TEXT_MODEL`, `VENICE_TTS_MODEL`, `VENICE_TTS_VOICE`, `VENICE_SFX_MODEL`…). Padrões: texto `deepseek-v4-1-flash-1017-uncensored`, imagem `flux-2-pro`, voz **`tts-xai-v1`** (US$ 18,75/1M caracteres, ~US$ 0,17 por 10 min de história; 26 vozes, uma por personagem + narrador `ara`), som `elevenlabs-sound-effects-v2` (até 22 s, em loop). Alternativas de voz pelo `.env.local`: `tts-minimax-speech-02-hd` (15 vozes, US$ 125/1M) ou `tts-kokoro` (voz única, barata). O catálogo de vozes é por modelo (`lib/ai/voices.ts`); o banco aceita a união das listas (`is_known_voice`) e trocar de modelo não apaga as vozes escolhidas. Pausas: MiniMax usa `<#0.5#>`, xAI usa `[pause]`/`[long-pause]` (`lib/ai/narration.ts`). Efeitos da cena íntima (todas as intensidades, só com xAI): a narração ganha tags não verbais na voz de cada personagem, nunca no narrador — leve (até 5) e média (até 8) `[breath]`/`[inhale]`/`[exhale]`/`[sigh]`, intensa (até 16) também `[moan]` (`lib/ai/intimate.ts`); o texto salvo e a amostra não mudam. `MOCK_VENICE_BLUR="intimate:1,avatar:1"` faz o mock devolver a 1ª imagem íntima e o 1º avatar borrados (99 = sempre). Para testar sem gastar créditos: `node scripts/mock-venice.mjs` e `VENICE_API_KEY=mock` + `VENICE_BASE_URL=http://127.0.0.1:4555/api/v1` (`MOCK_VENICE_TTS_RPM=10 node scripts/mock-venice.mjs` simula o limite de requisições do TTS com 429 e cabeçalhos `x-ratelimit-*`).
+
+**Limite de requisições da Venice (TTS).** Na conta paga o `tts-xai-v1` aceita **60 pedidos por minuto** (os limites por modelo estão em `GET /api/v1/api_keys/rate_limits`; as respostas trazem `x-ratelimit-limit-requests`, `x-ratelimit-remaining-requests` e `x-ratelimit-reset-requests`). Como cada fala de personagem vira um pedido, uma história de 15 min tem ~160 pedidos: a narração se pauta pelos cabeçalhos (espera a janela recomeçar em vez de levar 429), respeita `Retry-After` quando leva 429 e, sem pista, tenta de novo com backoff exponencial (~4 s, 10 s, 20 s, 40 s, 60 s; até 6 tentativas, só para 429/5xx/rede). `VENICE_TTS_CONCURRENCY` (padrão 2, de 1 a 4) define quantos pedidos de voz correm em paralelo. Regras em `lib/ai/tts-batch.ts`.
 
 ## Testes
 
 ```bash
 pnpm test        # Vitest: amostra, acesso, duração→palavras, vozes, plano de narração, MP3
 pnpm db:test     # pgTAP: cadastro 18+, amostra, grátis do mês, Premium, RLS, Storage e personagens
-node --env-file=.env.local scripts/check-storage.mjs   # smoke test do Storage e da amostra (contas de seed:users)
+node --env-file=.env.local scripts/check-storage.mjs   # smoke test do Storage, sempre grátis/grátis do mês e amostra (contas de seed:users; cria e apaga os próprios dados)
 pnpm typecheck && pnpm lint && pnpm build
 ```
 
@@ -80,4 +84,4 @@ pnpm typecheck && pnpm lint && pnpm build
 - **Verificação de idade:** hoje é autodeclarada (data de nascimento + aceite). O ECA Digital (Lei 15.211/2025) exige mecanismo confiável; o campo `profiles.age_verification_status` já está pronto para um provedor marcar `verified`.
 - **Gateway de pagamento** que aceite conteúdo adulto, e termos de uso da hospedagem.
 - **Termos e privacidade** definitivos (a página `/termos` é provisória).
-- Textos reais das histórias e capas (o seed traz textos de exemplo e capas provisórias em gradiente).
+- Catálogo real: o seed não traz histórias; elas entram pelo gerador com IA ou pelo admin.

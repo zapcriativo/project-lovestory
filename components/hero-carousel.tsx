@@ -3,6 +3,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import { useEffect, useState } from "react";
+import { IntensityStars } from "@/components/story-meta";
 import { buttonStyles, cx, Icon } from "@/components/ui";
 
 export type HeroSlide = {
@@ -17,6 +18,10 @@ export type HeroSlide = {
   meta?: string;
   /** Só a amostra grátis para esta pessoa. */
   locked?: boolean;
+  /** História sempre grátis (selo "Grátis"). */
+  alwaysFree?: boolean;
+  /** Tags da história (só a de intensidade é usada: estrelas na meta). */
+  tags?: { slug: string; name: string; kind: string }[];
 };
 
 export function HeroCarousel({ slides }: { slides: HeroSlide[] }) {
@@ -64,14 +69,20 @@ export function HeroCarousel({ slides }: { slides: HeroSlide[] }) {
           <p className="text-xs font-semibold tracking-[0.25em] text-cream/90">EM DESTAQUE</p>
           <h1 className="font-serif text-5xl leading-[1.02] text-cream md:text-6xl">{slide.title}</h1>
           {slide.tagline && <p className="max-w-md text-lg text-cream/85">{slide.tagline}</p>}
-          {(slide.meta || slide.locked) && (
+          {(slide.meta || slide.locked || slide.alwaysFree || slide.tags?.some((t) => t.kind === "intensity")) && (
             <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-cream/80">
               {slide.meta && (
                 <span className="inline-flex items-center gap-1.5">
                   <Icon name="clock" className="size-4" /> {slide.meta}
                 </span>
               )}
-              {slide.locked && (
+              <IntensityStars tags={slide.tags} withLabel />
+              {slide.alwaysFree && (
+                <span className="inline-flex items-center gap-1.5 font-medium text-lilac">
+                  <Icon name="unlock" className="size-4" /> Grátis, inteira
+                </span>
+              )}
+              {slide.locked && !slide.alwaysFree && (
                 <span className="inline-flex items-center gap-1.5">
                   <Icon name="lock" className="size-4" /> Amostra grátis
                 </span>

@@ -17,9 +17,12 @@ export const maxDuration = 300;
 const kindLabel = {
   bible: "Bíblia da história (título, personagens, roteiro)",
   outline: "Roteiro (modelo antigo)",
+  avatars: "Avatares das personagens",
   cover: "Capa",
   part_text: "Texto",
   scene_image: "Imagem de cena",
+  intimate_scene: "Cena íntima (análise)",
+  intimate_image: "Imagens íntimas do casal",
   chapter_text: "Texto (modelo antigo)",
   chapter_image: "Imagem (modelo antigo)",
   narration: "Narração",
@@ -34,6 +37,26 @@ const statusIcon = {
   failed: "✕",
   skipped: "–",
 } as const;
+
+function isSkippedResult(result: unknown) {
+  return typeof (result as { skipped?: unknown } | null)?.skipped === "string";
+}
+
+/** Detalhe curto do resultado de um passo concluído: motivo de pular (ex.: sem cena íntima) e efeitos na narração. */
+function stepNote(kind: string, result: unknown, intensity: GenerationSettings["intensity"] | undefined): string | null {
+  const r = result as { skipped?: unknown; effects?: unknown; images?: unknown } | null;
+  if (!r) return null;
+  if (typeof r.skipped === "string" && r.skipped) return r.skipped;
+  if (kind === "intimate_image" && Array.isArray(r.images) && r.images.length > 0) {
+    return r.images.length === 1 ? "1 imagem gerada" : `${r.images.length} imagens geradas`;
+  }
+  if (kind === "narration" && typeof r.effects === "number" && r.effects > 0) {
+    // Leve e média: só suspiros e respiração; gemidos ficam para a intensa.
+    const what = intensity === "intensa" ? "suspiros, respiração e gemidos" : "suspiros e respiração";
+    return `${r.effects} ${r.effects === 1 ? "efeito" : "efeitos"} (${what}) nos trechos íntimos`;
+  }
+  return null;
+}
 
 export default async function GenerationPage({ params }: PageProps<"/admin/gerar/[id]">) {
   const { id } = await params;
@@ -59,7 +82,9 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
 
   const story = job.stories as unknown as { id: string; slug: string; title: string; tagline: string | null; cover_path: string | null; cover_alt: string | null; status: string } | null;
   // `models` é gravado junto com as configurações na criação do job (lib/ai/pipeline.ts).
-  const settings = job.settings as unknown as GenerationSettings & { models?: { tts?: string; text?: string } };
+  const settings = job.settings as unknown as GenerationSettings & { models?: { tts?: string; text?: string; sfx?: string } };
+  // Gerações de uma etapa só sobre uma história pronta (renarrar / som ambiente): sem rascunho a revisar.
+  const singleStep = settings.narrationOnly ? "narration" : settings.ambientOnly ? "ambient" : null;
   const all = steps ?? [];
   const finished = all.filter((s) => s.status === "done" || s.status === "skipped").length;
   const failed = all.find((s) => s.status === "failed");
@@ -80,14 +105,19 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
         {story && <StoryCover story={story} sizes="220px" className="w-full max-w-[220px] ring-1 ring-line" />}
         <div className="space-y-4">
           <div>
-            <p className="text-xs font-semibold tracking-[0.2em] text-rose">{settings.narrationOnly ? "NOVA NARRAÇÃO" : "RASCUNHO GERADO POR IA"}</p>
+            <p className="text-xs font-semibold tracking-[0.2em] text-rose">{singleStep === "narration" ? "NOVA NARRAÇÃO" : singleStep === "ambient" ? "SOM AMBIENTE" : "RASCUNHO GERADO POR IA"}</p>
             <h1 className="font-serif text-3xl text-cream">{story?.title ?? "Gerando…"}</h1>
             {story?.tagline && <p className="mt-1 text-muted">{story.tagline}</p>}
           </div>
           <p className="text-sm text-muted">
             <strong className="text-cream">Tema:</strong> {job.theme}
           </p>
-          {settings.narrationOnly ? (
+          {singleStep === "ambient" ? (
+            <p className="text-xs text-muted">
+              Só som ambiente · modelo: <code>{settings.models?.sfx ?? "padrão"}</code> · custo registrado:{" "}
+              <span className="whitespace-nowrap">US$ {Number(job.cost_usd).toFixed(3)}</span>
+            </p>
+          ) : settings.narrationOnly ? (
             // Renarrar: não há passo de texto, então o que importa é o modelo de voz.
             <p className="text-xs text-muted">
               Só narração · voz: <code>{settings.models?.tts ?? "padrão"}</code> · custo registrado: <span className="whitespace-nowrap">US$ {Number(job.cost_usd).toFixed(3)}</span>
@@ -159,26 +189,30 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
           {job.status === "done" && story && (
             <div className="flex flex-wrap items-center gap-3 rounded-xl border border-rose/40 bg-rose/10 px-4 py-3 text-sm">
               <p className="min-w-48 flex-1 text-cream">
-                {settings.narrationOnly
+                {singleStep === "narration"
                   ? "Narração nova pronta e já no ar no lugar da antiga."
-                  : "Pronta! Revise o texto, confira as vozes das personagens e agende o lançamento."}
+                  : singleStep === "ambient"
+                    ? "Som ambiente pronto e já no ar na história."
+                    : "Pronta! Revise o texto, confira as vozes das personagens e agende o lançamento."}
               </p>
               <div className="flex flex-wrap gap-2">
-                {!settings.narrationOnly && (
+                {!singleStep && (
                   <Link href={`/admin/historias/${story.id}/texto`} className={buttonStyles.outline}>
                     Revisar texto
                   </Link>
                 )}
-                <Link href={`/admin/historias/${story.id}#vozes`} className={buttonStyles.outline}>
-                  Vozes
-                </Link>
-                <Link href={`/admin/historias/${story.id}`} className={buttonStyles.primary}>
-                  {settings.narrationOnly ? "Voltar para a história" : "Revisar e publicar"}
+                {singleStep !== "ambient" && (
+                  <Link href={`/admin/historias/${story.id}#vozes`} className={buttonStyles.outline}>
+                    Vozes
+                  </Link>
+                )}
+                <Link href={`/admin/historias/${story.id}${singleStep === "ambient" ? "#ambiente" : ""}`} className={buttonStyles.primary}>
+                  {singleStep ? "Voltar para a história" : "Revisar e publicar"}
                 </Link>
               </div>
             </div>
           )}
-          {job.status === "canceled" && <FormMessage error="Geração cancelada. O que já foi gerado ficou no rascunho." />}
+          {job.status === "canceled" && <FormMessage error={singleStep ? "Geração cancelada. A história continua como estava." : "Geração cancelada. O que já foi gerado ficou no rascunho."} />}
           {job.status === "running" && (
             <form action={cancelGeneration}>
               <input type="hidden" name="job_id" value={job.id} />
@@ -196,18 +230,19 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
             <span
               className={cx(
                 "w-5 text-center",
-                s.status === "done" ? "text-rose" : s.status === "failed" ? "text-amber" : "text-muted",
+                s.status === "done" && !isSkippedResult(s.result) ? "text-rose" : s.status === "failed" ? "text-amber" : "text-muted",
                 s.status === "running" && "animate-pulse text-cream",
               )}
             >
-              {statusIcon[s.status]}
+              {/* Passo concluído sem gerar nada (ex.: história sem cena íntima) aparece como pulado. */}
+              {statusIcon[s.status === "done" && isSkippedResult(s.result) ? "skipped" : s.status]}
             </span>
             <span className="flex-1">
               <span className={s.status === "done" ? "text-cream" : "text-muted"}>
                 {kindLabel[s.kind]}
                 {s.part_number && settings.parts > 1 && s.kind === "part_text" ? ` · etapa ${s.part_number} de ${settings.parts}` : ""}
               </span>
-              {s.kind === "narration" && s.status !== "done" && (() => {
+              {s.kind === "narration" && s.status !== "done" && s.status !== "skipped" && (() => {
                 const p = narrationProgress(s.result);
                 if (!p) return null;
                 return (
@@ -228,8 +263,19 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
                   </span>
                 );
               })()}
+              {/* "0 de N" parado por minutos assusta: o limite de pedidos da Venice explica a pausa. */}
+              {s.kind === "narration" && s.status === "running" && (
+                <span className="mt-1 block max-w-md text-xs text-muted">
+                  A Venice limita 60 pedidos por minuto; em histórias longas a narração pode pausar alguns instantes.
+                </span>
+              )}
+              {(s.status === "done" || s.status === "skipped") && (() => {
+                // Passo pulado (manualmente ou ao cancelar): o erro antigo não vale mais, só avisa que foi pulado.
+                const note = stepNote(s.kind, s.result, settings.intensity) ?? (s.status === "skipped" ? "Etapa pulada." : null);
+                return note ? <span className="block text-xs text-muted">{note}</span> : null;
+              })()}
               {s.status === "waiting" && <span className="ml-2 text-xs text-muted">na fila da Venice</span>}
-              {s.error && <span className="block text-xs text-amber">{s.error}</span>}
+              {s.error && s.status !== "skipped" && <span className="block text-xs text-amber">{s.error}</span>}
             </span>
             {s.status === "done" && s.kind === "part_text" && story && (
               <Link href={`/admin/historias/${story.id}/texto`} className="text-xs text-rose hover:underline">

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { insertAssetMarker, parseStoryText, plainTextForNarration, splitForTts } from "@/lib/story-text";
 import { parseJsonLoose } from "@/lib/ai/json";
-import { estimateCostUsd } from "@/lib/ai/estimate";
+import { DEFAULT_NEW_CHARACTERS, estimateCostUsd, imageCostUsd } from "@/lib/ai/estimate";
 
 const ID = "0f8b8c1e-5d7a-4c55-9a3e-2b1d6a0c9e11";
 
@@ -52,6 +52,16 @@ describe("estimateCostUsd", () => {
     expect(full).toBeGreaterThan(base);
     expect(full).toBeLessThan(2);
     expect(estimateCostUsd({ minutes: 30, images: false, narration: false, ambient: false })).toBeGreaterThan(base);
+  });
+
+  it("com imagens soma a cena e 1 avatar por personagem nova (mesma tarifa de imagem)", () => {
+    const models = { image: "flux-2-pro" };
+    const base = estimateCostUsd({ minutes: 15, images: false, narration: false, ambient: false }, models);
+    const withImages = estimateCostUsd({ minutes: 15, images: true, narration: false, ambient: false }, models);
+    expect(withImages - base).toBeCloseTo(imageCostUsd("flux-2-pro", 1 + DEFAULT_NEW_CHARACTERS));
+    const three = estimateCostUsd({ minutes: 15, images: true, narration: false, ambient: false, newCharacters: 3 }, models);
+    expect(three - base).toBeCloseTo(imageCostUsd("flux-2-pro", 4));
+    expect(imageCostUsd("flux-2-pro", 2)).toBeCloseTo(0.06);
   });
 });
 

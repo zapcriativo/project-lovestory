@@ -19,3 +19,9 @@ export function textModelOptions(envModel: string) {
 export function isAllowedTextModel(id: string, envModel: string) {
   return textModelOptions(envModel).some((o) => o.id === id);
 }
+
+// Imagem íntima do casal (todas as intensidades; 2 na intensa): safe_mode desligado, modelo que aceita nudez artística.
+// Seedream V4.5 (GET /models?type=image: "served uncensored", US$ 0,05) testado em dez/2026: pintura
+// editorial no mesmo acabamento das capas, nudez parcial sem explícito, não veio borrada.
+// Troca por VENICE_INTIMATE_IMAGE_MODEL (ex.: chroma, US$ 0,01, mais fotográfico).
+export const DEFAULT_INTIMATE_IMAGE_MODEL = "seedream-v4";

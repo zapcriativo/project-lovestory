@@ -1,6 +1,6 @@
 import { minutesForWords } from "@/lib/story-text";
 import { formatDate } from "@/lib/format";
-import { cx, Icon } from "@/components/ui";
+import { Badge, cx, Icon } from "@/components/ui";
 
 type DurationSource = {
   narration_seconds?: number | null;
@@ -53,6 +53,106 @@ export function DurationPill({
         {label}
         {narrated && <span className="sr-only"> com narração</span>}
       </span>
+    </span>
+  );
+}
+
+type FreeSource = {
+  always_free?: boolean | null;
+  is_free_now?: boolean | null;
+  free_until?: string | null;
+};
+
+/** Qual selo de grátis a história leva: sempre grátis vence a grátis do mês. */
+export function freeKind(story: FreeSource): "always" | "month" | null {
+  if (story.always_free) return "always";
+  if (story.is_free_now) return "month";
+  return null;
+}
+
+/**
+ * Selo de grátis: "Grátis" (lilás, cadeado aberto) para as sempre grátis; "Grátis do mês" (âmbar, presente)
+ * para a do mês vigente. `withUntil` acrescenta "até 31 de dezembro" na grátis do mês.
+ */
+export function FreeBadge({ story, withUntil }: { story: FreeSource; withUntil?: boolean }) {
+  const kind = freeKind(story);
+  if (kind === "always") {
+    return (
+      <Badge tone="lilac">
+        <Icon name="unlock" className="size-3.5" /> Grátis
+      </Badge>
+    );
+  }
+  if (kind === "month") {
+    const until = withUntil ? freeUntilLabel(story.free_until) : null;
+    return (
+      <Badge tone="amber">
+        <Icon name="gift" className="size-3.5" /> Grátis do mês{until ? ` até ${until}` : ""}
+      </Badge>
+    );
+  }
+  return null;
+}
+
+/** Anel da capa conforme o selo de grátis. */
+export function freeRing(story: FreeSource): string | null {
+  const kind = freeKind(story);
+  return kind === "always" ? "ring-2 ring-lilac/70" : kind === "month" ? "ring-2 ring-amber/70" : null;
+}
+
+type TagLike = { slug: string; name: string; kind: string };
+
+/** Níveis de intensidade (tags `kind = "intensity"`): quantas das 3 estrelas ficam cheias. */
+const INTENSITY_LEVELS: Record<string, { level: 1 | 2 | 3; label: string }> = {
+  leve: { level: 1, label: "Leve" },
+  media: { level: 2, label: "Média" },
+  intensa: { level: 3, label: "Intensa" },
+};
+
+/** Intensidade da história a partir das tags, ou null quando não há tag de intensidade conhecida. */
+export function intensityOf(tags: readonly TagLike[] | null | undefined): { level: 1 | 2 | 3; label: string } | null {
+  const tag = tags?.find((t) => t.kind === "intensity");
+  if (!tag) return null;
+  const known = INTENSITY_LEVELS[tag.slug];
+  return known ? { level: known.level, label: tag.name || known.label } : null;
+}
+
+/**
+ * Intensidade em estrelas: Leve = 1 de 3, Média = 2 de 3, Intensa = 3 de 3.
+ * Cheias em rosa, vazias só com contorno apagado (a forma também muda, não só a cor).
+ * `withLabel` mostra o nome por extenso ao lado ("Média"). Sem tag de intensidade, não renderiza nada.
+ */
+export function IntensityStars({
+  tags,
+  withLabel,
+  size = "sm",
+  className,
+}: {
+  tags: readonly TagLike[] | null | undefined;
+  withLabel?: boolean;
+  size?: "xs" | "sm";
+  className?: string;
+}) {
+  const intensity = intensityOf(tags);
+  if (!intensity) return null;
+  const description = `Intensidade: ${intensity.label} (${intensity.level} de 3)`;
+  const star = size === "xs" ? "size-3" : "size-4";
+  return (
+    <span role="img" aria-label={description} title={description} className={cx("inline-flex items-center gap-1.5", className)}>
+      <span className="inline-flex items-center gap-px" aria-hidden>
+        {[1, 2, 3].map((n) =>
+          n <= intensity.level ? (
+            <Icon key={n} name="star-filled" className={cx(star, "text-rose")} />
+          ) : (
+            <Icon key={n} name="star" className={cx(star, "text-muted/40")} />
+          ),
+        )}
+      </span>
+      {withLabel && (
+        <span aria-hidden className="text-sm">
+          {intensity.label}
+        </span>
+      )}
     </span>
   );
 }

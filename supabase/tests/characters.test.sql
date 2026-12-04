@@ -1,7 +1,7 @@
 -- Personagens: visibilidade, escrita só admin, follows, idade 18+, casais e contagens do catálogo.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(23);
+select plan(29);
 
 create function pg_temp.login(p_uid uuid) returns void language plpgsql as $$
 begin
@@ -49,7 +49,9 @@ insert into public.characters (slug, name, kind, origin_country, age, status) va
   ('c-bia', 'Bia', 'individual', 'FR', 28, 'published'),
   ('c-rascunho', 'Rascunho', 'individual', 'BR', 25, 'draft'),
   ('c-sem-novela', 'Sem novela', 'individual', 'BR', 40, 'published'),
-  ('c-so-rascunho-story', 'Só em rascunho', 'individual', 'PT', 33, 'published');
+  ('c-so-rascunho-story', 'Só em rascunho', 'individual', 'PT', 33, 'published'),
+  ('c-apoio', 'Só de apoio', 'individual', 'AR', 60, 'published'),
+  ('c-apoio-vira', 'Apoio que vira protagonista', 'individual', 'BR', 45, 'published');
 insert into public.characters (slug, name, kind, status) values ('c-casal', 'Ana & Bia', 'couple', 'published');
 
 insert into public.character_members (couple_id, member_id) values
@@ -61,7 +63,10 @@ insert into public.story_characters (story_id, character_id, role) values
   (pg_temp.story('c-pub-2'), pg_temp.chr('c-casal'), 'protagonist'),
   (pg_temp.story('c-pub-2'), pg_temp.chr('c-rascunho'), 'supporting'),
   (pg_temp.story('c-draft'), pg_temp.chr('c-so-rascunho-story'), 'protagonist'),
-  (pg_temp.story('c-agendada'), pg_temp.chr('c-sem-novela'), 'protagonist');
+  (pg_temp.story('c-agendada'), pg_temp.chr('c-sem-novela'), 'protagonist'),
+  (pg_temp.story('c-pub-1'), pg_temp.chr('c-apoio'), 'supporting'),
+  (pg_temp.story('c-pub-1'), pg_temp.chr('c-apoio-vira'), 'supporting'),
+  (pg_temp.story('c-pub-2'), pg_temp.chr('c-apoio-vira'), 'protagonist');
 
 -- Banco: idade e casais --------------------------------------------------------
 select throws_ok(
@@ -108,6 +113,14 @@ select is((select origins from public.character_catalog where slug = 'c-casal'),
 select is((select latest_publish_at::date from public.character_catalog where slug = 'c-ana'), (now() - interval '5 days')::date,
   'latest_publish_at considera as histórias do casal');
 
+-- Catálogo: protagonistas (círculos do /descobrir) ------------------------------
+select is((select protagonist_stories from public.character_catalog where slug = 'c-ana'), 2,
+  'protagonist_stories conta as próprias e as do casal protagonista');
+select is((select array[published_stories, protagonist_stories] from public.character_catalog where slug = 'c-apoio'), array[1, 0],
+  'personagem só de apoio tem história lançada mas nenhuma como protagonista');
+select is((select protagonist_stories from public.character_catalog where slug = 'c-apoio-vira'), 1,
+  'apoio numa história e protagonista em outra lançada conta como protagonista');
+
 -- Leitora ----------------------------------------------------------------------
 select pg_temp.login('11111111-1111-1111-1111-111111111111');
 
@@ -141,6 +154,12 @@ select is((select count(*)::int from public.character_follows), 0, 'follow de ou
 -- Admin ------------------------------------------------------------------------
 select pg_temp.login('99999999-9999-9999-9999-999999999999');
 select is((select count(*)::int from public.characters where slug = 'c-rascunho'), 1, 'admin vê rascunho');
+select is((select protagonist_stories from public.character_catalog where slug = 'c-so-rascunho-story'), 0,
+  'admin: protagonista só de história em rascunho não conta');
+select is((select protagonist_stories from public.character_catalog where slug = 'c-sem-novela'), 0,
+  'admin: protagonista só de história agendada não conta');
+select is((select protagonist_stories from public.character_catalog where slug = 'c-bia'), 1,
+  'admin: individual herda o protagonismo do casal');
 
 select pg_temp.logout();
 select * from finish();

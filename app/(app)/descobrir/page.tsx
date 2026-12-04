@@ -22,8 +22,8 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
   const [all, filtered, characters, origins, news, library, freeStory] = await Promise.all([
     getCatalog(),
     getCatalog({ character: personagem, origin: origem }),
-    getCharacters({ origin: origem }),
-    getOrigins(),
+    getCharacters({ origin: origem, protagonistsOnly: true }),
+    getOrigins({ protagonistsOnly: true }),
     getFollowedCharactersNews(),
     getLibrary(viewer),
     getCurrentFreeStory(),
@@ -53,9 +53,13 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
           ? "Continuar lendo"
           : s.access.level === "sample"
             ? "Ler amostra grátis"
-            : "Começar a ler",
+            : s.access.reason === "always_free"
+              ? "Ler grátis"
+              : "Começar a ler",
       meta: [durationLabel(s), s.has_narration ? "narrada" : null].filter(Boolean).join(" · "),
       locked: s.access.level !== "full",
+      alwaysFree: Boolean(s.always_free),
+      tags: s.tags,
     };
   });
 
@@ -69,6 +73,7 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
   const selectedCharacter = characters.find((c) => c.slug === personagem);
   const hasFilter = Boolean(personagem || origem);
   const locked = (s: (typeof filtered)[number]) => s.access.level !== "full";
+  const hasAlwaysFree = all.some((s) => s.always_free);
 
   return (
     <div className="space-y-12 pt-4 md:pt-6">
@@ -101,9 +106,11 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
       <section className="space-y-6">
         <div className="flex items-end justify-between gap-4">
           <h2 className="font-serif text-3xl text-cream">Descobrir histórias</h2>
-          <Link href="/buscar" className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-sm text-rose hover:underline">
-            Ver todas <Icon name="arrow-right" className="size-4" />
-          </Link>
+          {all.length > 0 && (
+            <Link href="/buscar" className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-sm text-rose hover:underline">
+              Ver todas <Icon name="arrow-right" className="size-4" />
+            </Link>
+          )}
         </div>
 
         {origins.length > 1 && (
@@ -145,19 +152,28 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
           </nav>
         )}
 
-        <div className="no-scrollbar -mx-4 flex items-center gap-2.5 overflow-x-auto px-4 md:mx-0 md:flex-wrap md:px-0">
-          {freeStory && (
-            <Link
-              href="/buscar?gratis=1"
-              className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full border border-amber/60 px-3 py-1 text-xs text-amber transition hover:bg-amber/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
-            >
-              <Icon name="gift" className="size-4" /> Grátis do mês
+        {all.length > 0 && (
+          <div className="no-scrollbar -mx-4 flex items-center gap-2.5 overflow-x-auto px-4 md:mx-0 md:flex-wrap md:px-0">
+            {hasAlwaysFree ? (
+              <Link
+                href="/buscar?gratis=1"
+                className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full border border-lilac/60 px-3 py-1 text-xs text-lilac transition hover:bg-lilac/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-lilac"
+              >
+                <Icon name="unlock" className="size-4" /> Grátis
+              </Link>
+            ) : freeStory && (
+              <Link
+                href="/buscar?gratis=1"
+                className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full border border-amber/60 px-3 py-1 text-xs text-amber transition hover:bg-amber/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
+              >
+                <Icon name="gift" className="size-4" /> Grátis do mês
+              </Link>
+            )}
+            <Link href="/buscar" className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2 py-1.5 text-sm text-rose hover:underline">
+              Mais filtros (tags) <Icon name="arrow-right" className="size-4" />
             </Link>
-          )}
-          <Link href="/buscar" className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2 py-1.5 text-sm text-rose hover:underline">
-            Mais filtros (tags) <Icon name="arrow-right" className="size-4" />
-          </Link>
-        </div>
+          </div>
+        )}
 
         {selectedCharacter && (
           <p className="text-sm text-muted">
@@ -170,7 +186,11 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
 
         {filtered.length === 0 && (
           <div className="space-y-4 rounded-xl border border-line/60 bg-plum px-5 py-8 text-center">
-            <p className="text-muted">Nenhuma história com esses filtros ainda. Que tal outra combinação?</p>
+            <p className="text-muted">
+              {hasFilter
+                ? "Nenhuma história com esses filtros ainda. Que tal outra combinação?"
+                : "As primeiras histórias estão quase prontas. Volte em breve para começar a ler."}
+            </p>
             {hasFilter && (
               <Link href="/descobrir" className={buttonStyles.outline}>
                 Limpar filtros
@@ -182,9 +202,13 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
         {filtered.length > 0 && (
           <div className="space-y-4">
             {!viewer.hasPremium && (
-              <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted">
-                <Icon name="lock" className="size-4" /> No plano grátis você lê o começo de cada história.
-                <Link href="/assinatura" className="font-semibold text-amber hover:underline">
+              <p className="text-sm leading-relaxed text-muted">
+                <span className="mr-1.5 inline-block align-[-3px]">
+                  <Icon name="lock" className="size-4" />
+                </span>
+                No plano grátis você lê o começo de cada história
+                {hasAlwaysFree ? " — e as marcadas como Grátis, inteiras e com narração." : "."}{" "}
+                <Link href="/assinatura" className="whitespace-nowrap font-semibold text-amber hover:underline">
                   Premium: todas inteiras, com narração
                 </Link>
               </p>

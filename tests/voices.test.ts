@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   ALL_VOICE_IDS,
   assignCastVoices,
+  autoCastVoicesFor,
   DEFAULT_TTS_MODEL,
   defaultNarratorVoice,
   inferGender,
@@ -12,7 +13,9 @@ import {
   ttsFamily,
   voiceIdSchemaFor,
   voiceLabel,
+  ttsLanguageFor,
   voicesFor,
+  XAI_TTS_LANGUAGE,
   XAI_VOICES,
 } from "@/lib/ai/voices";
 import { estimateCostUsd, ttsCostUsd, ttsRequestsCostUsd } from "@/lib/ai/estimate";
@@ -79,6 +82,35 @@ describe("sugestão de voz", () => {
     expect(inferGender("man, 40, grey beard")).toBe("m");
     expect(inferGender("", "Marina")).toBe("f");
     expect(inferGender("", "Paulo")).toBeNull();
+  });
+
+  it("pistas dos dois gêneros: vale a primeira (aparência vem antes da personalidade)", () => {
+    // Caso real: Rafael recebeu voz neutra porque a personalidade cita "ela".
+    const rafael = "Brazilian man, 37, broad shoulders Chef e dono do bistrô, sobe para checar se ela está bem";
+    expect(inferGender(rafael, "Rafael Bittencourt")).toBe("m");
+    expect(inferGender("Brazilian woman, 34, tall. Deseja Rafael desde o primeiro dia, ele sabe", "Helena")).toBe("f");
+  });
+
+  it("elenco automático só usa vozes boas em pt-BR; o admin ainda pode escolher as outras", () => {
+    const auto = autoCastVoicesFor(XAI).map((v) => v.id);
+    for (const weak of ["eve", "altair", "lumen", "sirius"]) {
+      expect(auto).not.toContain(weak);
+      expect(isVoiceFor(XAI, weak)).toBe(true);
+    }
+    expect(autoCastVoicesFor(XAI).filter((v) => v.gender === "f").length).toBeGreaterThanOrEqual(5);
+    const picked = ["Ana", "Bia", "Cris", "Dani", "Eva"].map((name) => suggestVoice({ name, age: 30, visual: "woman" }, new Set(["ara"]), XAI));
+    expect(picked.every((v) => auto.includes(v))).toBe(true);
+    // Acabaram as boas do gênero e as neutras boas: só então usa as demais.
+    const allGood = new Set(auto);
+    expect(suggestVoice({ name: "Ana", age: 30, visual: "woman" }, allGood, XAI)).toBe("eve");
+  });
+
+  it("idioma do TTS: xAI sempre pt-BR, MiniMax sem idioma, Kokoro com o do .env", () => {
+    expect(XAI_TTS_LANGUAGE).toBe("pt-BR");
+    expect(ttsLanguageFor(XAI, "pt")).toBe("pt-BR");
+    expect(ttsLanguageFor(MINIMAX, "pt")).toBeNull();
+    expect(ttsLanguageFor("tts-kokoro", "pt")).toBe("pt");
+    expect(ttsLanguageFor("tts-kokoro", "")).toBeNull();
   });
 
   it("xAI: mesmo gênero e estável", () => {

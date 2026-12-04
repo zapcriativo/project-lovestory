@@ -19,7 +19,7 @@ export function ContinueReading({ items, title = "Continuar lendo" }: { items: L
       <h2 id={headingId} className="font-serif text-2xl text-cream">
         {title}
       </h2>
-      <ul className="grid gap-3 sm:grid-cols-2">
+      <ul className="grid grid-cols-[minmax(0,1fr)] gap-3 sm:grid-cols-2">
         {items.map((item) => {
           const { story, progress, access } = item;
           const locked = access.level !== "full";
@@ -49,7 +49,7 @@ export function ContinueReading({ items, title = "Continuar lendo" }: { items: L
             audio ? `ouviu ${formatDuration(audio)}${story.narration_seconds ? ` de ${formatDuration(story.narration_seconds)}` : ""}` : null,
           ].filter(Boolean);
           return (
-            <li key={story.id}>
+            <li key={story.id} className="min-w-0">
               <Link
                 href={`/ler/${story.slug}`}
                 className="flex items-center gap-4 rounded-xl border border-line/60 bg-plum p-3 transition hover:border-rose/50 focus-visible:outline-2 focus-visible:outline-rose"

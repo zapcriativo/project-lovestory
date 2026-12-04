@@ -39,6 +39,25 @@ describe("storyAccess", () => {
     expect(storyAccess({ ...free, freeWindow: nextWindow }, now).level).toBe("sample");
   });
 
+  it("sempre grátis: completo com áudio para conta grátis, sem prazo", () => {
+    expect(storyAccess({ ...free, alwaysFree: true }, now)).toEqual({ level: "full", reason: "always_free", audio: true });
+    expect(isLocked(storyAccess({ ...free, alwaysFree: true }, now))).toBe(false);
+    expect(storyAccess({ ...free, alwaysFree: false }, now)).toEqual({ level: "sample", reason: "free_plan", audio: false });
+  });
+
+  it("sempre grátis + grátis do mês: o motivo é always_free; Premium/admin mantêm o deles", () => {
+    expect(storyAccess({ ...free, alwaysFree: true, freeWindow: currentWindow }, now).reason).toBe("always_free");
+    expect(storyAccess({ ...free, alwaysFree: true, hasPremium: true }, now).reason).toBe("premium");
+    expect(storyAccess({ ...free, alwaysFree: true, isAdmin: true }, now).reason).toBe("admin");
+  });
+
+  it("sempre grátis respeita lançamento, conta e 18+", () => {
+    expect(storyAccess({ ...free, alwaysFree: true, publishAt: future }, now)).toEqual({ level: "none", reason: "not_released", audio: false });
+    expect(storyAccess({ ...free, alwaysFree: true, status: "draft" }, now)).toEqual({ level: "none", reason: "not_released", audio: false });
+    expect(storyAccess({ ...free, alwaysFree: true, signedIn: false }, now)).toEqual({ level: "none", reason: "signed_out", audio: false });
+    expect(storyAccess({ ...free, alwaysFree: true, isAdult: false }, now)).toEqual({ level: "none", reason: "signed_out", audio: false });
+  });
+
   it("janela tem fim exclusivo", () => {
     expect(isFreeWindowActive(currentWindow, new Date(currentWindow.startsAt))).toBe(true);
     expect(isFreeWindowActive(currentWindow, new Date(currentWindow.endsAt))).toBe(false);

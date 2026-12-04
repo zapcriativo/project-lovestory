@@ -8,6 +8,32 @@ const PORT = Number(process.env.MOCK_VENICE_PORT || 4555);
 const WEBP = "UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAwA0JaQAA3AA/vuUAAA=";
 const MP3 = Buffer.from([0x49, 0x44, 0x33, 0x03, 0, 0, 0, 0, 0, 0, 0xff, 0xfb, 0x90, 0x64, ...new Array(400).fill(0)]);
 const polls = new Map();
+// Imagem borrada (como a Venice com Safe Venice): cabeçalho x-venice-is-blurred: true.
+// MOCK_VENICE_BLUR="intimate:1,avatar:1" → a 1ª imagem íntima (safe_mode false) e o 1º avatar vêm borrados.
+// Use 99 para "sempre". Vazio = nunca.
+const blurLeft = Object.fromEntries(
+  (process.env.MOCK_VENICE_BLUR || "")
+    .split(",")
+    .map((p) => p.trim().split(":"))
+    .filter(([k]) => k)
+    .map(([k, n]) => [k, Number(n || 1)]),
+);
+// Limite de requisições do TTS (como a Venice: janela de 60 s, 429 + cabeçalhos x-ratelimit-*).
+// MOCK_VENICE_TTS_RPM=10 node scripts/mock-venice.mjs  → 10 pedidos por minuto. 0/vazio = sem limite.
+const TTS_RPM = Number(process.env.MOCK_VENICE_TTS_RPM || 0);
+const ttsWindow = { start: 0, used: 0 };
+function ttsRateHeaders() {
+  const now = Date.now();
+  if (now >= ttsWindow.start + 60_000) Object.assign(ttsWindow, { start: now, used: 0 });
+  const allowed = ttsWindow.used < TTS_RPM;
+  if (allowed) ttsWindow.used++;
+  const headers = {
+    "x-ratelimit-limit-requests": String(TTS_RPM),
+    "x-ratelimit-remaining-requests": String(TTS_RPM - ttsWindow.used),
+    "x-ratelimit-reset-requests": String(ttsWindow.start + 60_000),
+  };
+  return { allowed, headers };
+}
 // Mesmas listas de lib/ai/voices.ts (a Venice recusa voz de outro modelo).
 const MINIMAX_VOICES = ["CalmWoman", "CasualGuy", "DeepVoiceMan", "DeterminedMan", "ElegantMan", "ExuberantGirl", "FriendlyPerson", "ImposingManner", "InspirationalGirl", "LivelyGirl", "LovelyGirl", "PatientMan", "SweetGirl", "WiseWoman", "YoungKnight"];
 const XAI_VOICES = ["altair", "ara", "atlas", "carina", "castor", "celeste", "cosmo", "eve", "helios", "helix", "iris", "kepler", "leo", "lumen", "luna", "lux", "naksh", "orion", "perseus", "rex", "rigel", "sal", "sirius", "ursa", "zagan", "zenith"];
@@ -73,6 +99,36 @@ createServer(async (req, res) => {
   if (path === "/chat/completions") {
     const prompt = body.messages.map((m) => m.content).join("\n");
     const isBible = prompt.includes("Crie a bíblia");
+    if (prompt.includes("Ache a PRINCIPAL cena de sexo")) {
+      // Análise da cena íntima: cena começando em ~55% do texto (até 8 parágrafos depois), com efeitos das
+      // duas primeiras personagens e os momentos que viram imagem (1 ou 2).
+      const total = [...prompt.matchAll(/^\[(\d+)\] /gm)].length;
+      const names = [...(prompt.match(/^Personagens: (.+)\.$/m)?.[1] ?? "").matchAll(/([^,(]+) \(\d+ anos\)/g)].map((m) => m[1].trim());
+      const start = Math.floor(total * 0.55);
+      const end = Math.min(total - 1, start + 8);
+      const moan = prompt.includes('"moan" (gemido)');
+      // Sempre devolve gemido entre os sons (mesmo na leve/média) para provar que o servidor troca por suspiro.
+      const sounds = moan ? ["breath", "sigh", "moan", "moan", "exhale"] : ["breath", "sigh", "moan", "inhale", "exhale"];
+      const effects = Array.from({ length: 6 }, (_, i) => ({ paragraph: start + i, character: names[i % 2] ?? "narrador", sound: sounds[i % sounds.length] }));
+      // Formato atual: "moments" (1 na leve/média; 2 na intensa, pedido com "EXATAMENTE 2 momentos").
+      const two = prompt.includes("EXATAMENTE 2 momentos");
+      const third = Math.max(1, Math.floor((end - start) / 3));
+      const moments = two
+        ? [
+            { paragraph: start + third, image_prompt: "Two adult women kissing slowly on a bed, bare shoulders, hands in each other's hair, candlelight" },
+            { paragraph: start + 2 * third, image_prompt: "Two nude adult women entwined on white sheets, one lying over the other, foreheads touching, candlelight" },
+          ]
+        : [{ paragraph: start, image_prompt: "Two adult women embracing in bed under a window, bare shoulders, white sheets, candlelight" }];
+      const content = {
+        has_scene: total > 4,
+        start_paragraph: start,
+        end_paragraph: end,
+        participants: names.slice(0, 2),
+        moments,
+        effects,
+      };
+      return json(res, { choices: [{ message: { content: JSON.stringify(content) }, finish_reason: "stop" }], cost: { usd: 0.003 } });
+    }
     if (prompt.includes("identificar quem diz cada fala")) {
       // Resolução de falantes ambíguos: devolve a primeira personagem para todas as falas pedidas.
       const first = prompt.match(/Personagens possíveis: ([^,.]+)/)?.[1]?.trim() ?? "narrador";
@@ -97,15 +153,29 @@ createServer(async (req, res) => {
         };
     return json(res, { choices: [{ message: { content: "```json\n" + JSON.stringify(content) + "\n```" }, finish_reason: "stop" }], cost: { usd: 0.004 } });
   }
-  if (path === "/image/generate") return json(res, { id: "img", images: Array.from({ length: body.variants ?? 1 }, () => WEBP) });
+  if (path === "/image/generate") {
+    const kind = body.safe_mode === false ? "intimate" : /profile portrait/i.test(body.prompt ?? "") ? "avatar" : "other";
+    const blurred = (blurLeft[kind] ?? 0) > 0;
+    if (blurred) blurLeft[kind]--;
+    console.log(`  image kind=${kind} model=${body.model} safe_mode=${body.safe_mode} blurred=${blurred}`);
+    res.writeHead(200, { "content-type": "application/json", "x-venice-is-blurred": String(blurred), "x-venice-is-content-violation": "false" });
+    return res.end(JSON.stringify({ id: "img", images: Array.from({ length: body.variants ?? 1 }, () => WEBP) }));
+  }
   if (path === "/audio/speech") {
     // Mesmas regras da Venice: MiniMax e xAI só aceitam as vozes da própria lista; Kokoro usa `language`.
     if (/minimax/.test(body.model ?? "") && !MINIMAX_VOICES.includes(body.voice)) return json(res, { error: `invalid voice ${body.voice}` }, 400);
     if (/xai/.test(body.model ?? "") && !XAI_VOICES.includes(body.voice)) return json(res, { error: `invalid voice ${body.voice}` }, 400);
     const input = body.input ?? "";
     const pauses = (input.match(/<#[\d.]+#>/g) ?? []).length + (input.match(/\[(long-)?pause\]/g) ?? []).length;
-    console.log(`  speech voice=${body.voice} chars=${input.length} pausas=${pauses}`);
-    res.writeHead(200, { "content-type": "audio/mpeg" });
+    const rate = TTS_RPM > 0 ? ttsRateHeaders() : { allowed: true, headers: {} };
+    if (!rate.allowed) {
+      console.log(`  speech 429 (limite de ${TTS_RPM}/min)`);
+      res.writeHead(429, { "content-type": "application/json", ...rate.headers });
+      return res.end(JSON.stringify({ error: "Rate limit exceeded" }));
+    }
+    const tags = input.match(/\[(breath|inhale|exhale|sigh|moan)\]/g) ?? [];
+    console.log(`  speech voice=${body.voice} chars=${input.length} pausas=${pauses}${tags.length ? ` efeitos=${tags.join("")}` : ""}`);
+    res.writeHead(200, { "content-type": "audio/mpeg", ...rate.headers });
     return res.end(MP3);
   }
   if (path === "/audio/queue") return json(res, { model: body.model, queue_id: `q-${Date.now()}`, status: "QUEUED" });

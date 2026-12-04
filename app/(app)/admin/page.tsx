@@ -31,7 +31,7 @@ export default async function AdminHome() {
           <thead className="bg-wine text-left text-xs uppercase tracking-wider text-muted">
             <tr>
               <th className="px-4 py-3">Título</th>
-              <th className="hidden px-4 py-3 md:table-cell">Grátis do mês</th>
+              <th className="hidden px-4 py-3 md:table-cell">Grátis</th>
               <th className="px-4 py-3">Status</th>
               <th className="hidden px-4 py-3 md:table-cell">Duração</th>
               <th className="hidden px-4 py-3 lg:table-cell">Lançamento</th>
@@ -50,17 +50,36 @@ export default async function AdminHome() {
                 <td className="px-4 py-3">
                   <Link href={`/admin/historias/${s.id}`} className="flex items-center gap-3">
                     <StoryCover story={s} showTitle={false} className="w-10 shrink-0 rounded-md" sizes="40px" />
-                    <span className="font-medium text-cream">{s.title}</span>
+                    <span className="min-w-0">
+                      <span className="block font-medium text-cream">{s.title}</span>
+                      {(s.always_free || s.is_free_now) && (
+                        <span className="mt-1 flex flex-wrap gap-1 md:hidden">
+                          {s.always_free && <Badge tone="lilac">Sempre grátis</Badge>}
+                          {s.is_free_now && <Badge tone="amber">Grátis do mês</Badge>}
+                        </span>
+                      )}
+                    </span>
                   </Link>
                 </td>
-                <td className="hidden px-4 py-3 md:table-cell">{s.is_free_now ? <Badge tone="amber">Agora</Badge> : <span className="text-muted">—</span>}</td>
+                <td className="hidden px-4 py-3 md:table-cell">
+                  {s.always_free || s.is_free_now ? (
+                    <span className="flex flex-wrap gap-1">
+                      {s.always_free && <Badge tone="lilac">Sempre grátis</Badge>}
+                      {s.is_free_now && <Badge tone="amber">Do mês, agora</Badge>}
+                    </span>
+                  ) : (
+                    <span className="text-muted">—</span>
+                  )}
+                </td>
                 <td className="px-4 py-3">
                   {s.status === "draft" ? (
                     <Badge>Rascunho</Badge>
                   ) : !s.publish_at ? (
                     <Badge tone="amber">Sem data</Badge>
                   ) : new Date(s.publish_at) <= now ? (
-                    <Badge tone="rose">No ar</Badge>
+                    <span className="whitespace-nowrap">
+                      <Badge tone="rose">No ar</Badge>
+                    </span>
                   ) : (
                     <Badge tone="amber">Agendada</Badge>
                   )}

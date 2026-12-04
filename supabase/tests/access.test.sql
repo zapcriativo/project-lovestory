@@ -1,9 +1,9 @@
 -- Regras de acesso do Entrelinhas (histórias completas): cadastro 18+, amostra grátis (~25%),
--- grátis do mês dentro/fora da janela, Premium (ativa, cancelada, expirada), áudio/mídia só com
+-- grátis do mês dentro/fora da janela, sempre grátis (stories.always_free), Premium (ativa, cancelada, expirada), áudio/mídia só com
 -- acesso completo, progresso preservado e lançamento agendado (publish_at).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(64);
+select plan(87);
 
 -- Helpers ---------------------------------------------------------------------
 create function pg_temp.login(p_uid uuid) returns void language plpgsql as $$
@@ -24,7 +24,6 @@ create function pg_temp.story(p_slug text) returns uuid language sql as $$
   select id from public.stories where slug = p_slug;
 $$;
 
-grant execute on all functions in schema pg_temp to authenticated;
 
 -- Cadastro --------------------------------------------------------------------
 select throws_ok(
@@ -65,7 +64,19 @@ insert into public.stories (slug, title, status, publish_at) values
   ('x-old-free', 'Já foi grátis', 'published', now() - interval '60 days'),
   ('x-next-free', 'Grátis do mês que vem', 'published', now() - interval '10 days'),
   ('x-future', 'Agendada', 'published', now() + interval '2 days'),
-  ('x-draft', 'Rascunho', 'draft', now() - interval '1 day');
+  ('x-draft', 'Rascunho', 'draft', now() - interval '1 day'),
+  ('x-always', 'Sempre grátis', 'published', now() - interval '7 days'),
+  ('x-always-draft', 'Sempre grátis em rascunho', 'draft', now() - interval '1 day'),
+  ('x-always-future', 'Sempre grátis agendada', 'published', now() + interval '2 days');
+update public.stories set always_free = true where slug like 'x-always%';
+
+-- Ids lidos como postgres: sob RLS a leitora nem enxerga rascunho/agendada (pg_temp.story devolveria null).
+create temporary table t_ids as select slug, id from public.stories where slug like 'x-%';
+create function pg_temp.sid(p_slug text) returns uuid language sql as $$
+  select id from t_ids where slug = p_slug;
+$$;
+grant select on t_ids to authenticated, anon;
+grant execute on all functions in schema pg_temp to authenticated, anon;
 
 -- 8 parágrafos de 100 caracteres: a amostra (~25%) fica com os 2 primeiros.
 insert into public.story_contents (story_id, body)
@@ -183,6 +194,60 @@ select is((select position from public.reading_progress where story_id = pg_temp
 update public.reading_progress set position = 0.2 where story_id = pg_temp.story('x-free');
 select is((select position from public.reading_progress where story_id = pg_temp.story('x-free')), 0.2000::numeric(5, 4),
   'na amostra o progresso continua atualizável');
+
+-- Sempre grátis (stories.always_free) -------------------------------------------
+select pg_temp.logout();
+insert into public.story_assets (story_id, kind, path) values
+  (pg_temp.sid('x-always'), 'ambient', pg_temp.sid('x-always') || '/ambiente.mp3');
+update public.stories set narration_path = id || '/narracao.mp3' where slug = 'x-always';
+select pg_temp.login('11111111-1111-1111-1111-111111111111');
+
+select is(public.story_access(pg_temp.sid('x-always')), 'full', 'sempre grátis: completo para conta grátis');
+select ok(public.is_free_now(pg_temp.sid('x-always')), 'is_free_now() inclui as sempre grátis');
+select is((select count(*)::int from public.story_contents where story_id = pg_temp.sid('x-always')), 1, 'sempre grátis: texto completo visível');
+select is((select count(*)::int from public.story_assets where story_id = pg_temp.sid('x-always')), 1, 'sempre grátis: som ambiente/mídia liberados');
+select ok(public.can_read_story_media(pg_temp.sid('x-always') || '/narracao.mp3'), 'sempre grátis: narração liberada (Storage)');
+select is((select always_free from public.story_catalog where slug = 'x-always'), true, 'catálogo expõe always_free');
+select is((select is_free_now from public.story_catalog where slug = 'x-always'), false,
+  'story_catalog.is_free_now continua sendo só a grátis do mês (janela)');
+select is(public.story_access(pg_temp.sid('x-always-draft')), 'none', 'sempre grátis em rascunho: nada para leitora');
+select is(public.story_access(pg_temp.sid('x-always-future')), 'none', 'sempre grátis agendada: nada antes do lançamento');
+select is((select count(*)::int from public.story_contents where story_id in (pg_temp.sid('x-always-draft'), pg_temp.sid('x-always-future'))), 0,
+  'sempre grátis em rascunho/agendada: texto completo negado (RLS)');
+select ok(not public.can_read_story_media(pg_temp.sid('x-always-draft') || '/narracao.mp3'), 'sempre grátis em rascunho: sem áudio (Storage)');
+select ok(not public.can_read_story_media(pg_temp.sid('x-always-future') || '/narracao.mp3'), 'sempre grátis agendada: sem áudio (Storage)');
+select lives_ok(
+  format($$ insert into public.reading_progress (user_id, story_id, position, audio_seconds) values ('11111111-1111-1111-1111-111111111111', %L, 0.6, 90) $$, pg_temp.sid('x-always')),
+  'sempre grátis: salva leitura e escuta'
+);
+-- Leitora não liga nem desliga (RLS de stories: escrita só admin; o update não afeta nada).
+update public.stories set always_free = true where slug = 'x-pub';
+update public.stories set always_free = false where slug = 'x-always';
+select pg_temp.logout();
+select is((select always_free from public.stories where slug = 'x-pub'), false, 'leitora não liga sempre grátis');
+select is((select always_free from public.stories where slug = 'x-always'), true, 'leitora não desliga sempre grátis');
+
+-- Admin desliga: volta à amostra, progresso preservado.
+select pg_temp.login('99999999-9999-9999-9999-999999999999');
+update public.stories set always_free = false where slug = 'x-always';
+select pg_temp.login('11111111-1111-1111-1111-111111111111');
+select is(public.story_access(pg_temp.sid('x-always')), 'sample', 'desligou sempre grátis: volta à amostra');
+select is((select count(*)::int from public.story_contents where story_id = pg_temp.sid('x-always')), 0, 'desligou: texto completo some');
+select ok(not public.can_read_story_media(pg_temp.sid('x-always') || '/narracao.mp3'), 'desligou: áudio some');
+select is((select position from public.reading_progress where story_id = pg_temp.sid('x-always')), 0.6000::numeric(5, 4),
+  'desligou: progresso preservado');
+
+-- Sem login: nada, mesmo sempre grátis.
+select pg_temp.logout();
+update public.stories set always_free = true where slug = 'x-always';
+select set_config('role', 'authenticated', true); -- papel authenticated sem `sub` (sem conta)
+select is(public.story_access(pg_temp.sid('x-always')), 'none', 'sem login: sempre grátis não libera nada');
+select is((select count(*)::int from public.story_contents where story_id = pg_temp.sid('x-always')), 0, 'sem login: texto completo negado');
+select ok(not public.can_read_story_media(pg_temp.sid('x-always') || '/narracao.mp3'), 'sem login: sem áudio');
+select pg_temp.logout();
+set local role anon;
+select throws_ok($$ select * from public.story_contents $$, '42501', null, 'visitante (anon) não lê story_contents');
+reset role;
 
 -- Premium ----------------------------------------------------------------------
 select pg_temp.login('22222222-2222-2222-2222-222222222222');

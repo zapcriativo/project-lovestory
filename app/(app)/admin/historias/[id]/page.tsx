@@ -8,7 +8,8 @@ import { formatDuration } from "@/lib/format";
 import { monthWindow } from "@/lib/schedule";
 import { SAO_PAULO_TZ } from "@/lib/constants";
 import { countWords, minutesForWords } from "@/lib/story-text";
-import { veniceEnabled } from "@/lib/venice/client";
+import { veniceEnabled, veniceModels } from "@/lib/venice/client";
+import { ambientCostUsd } from "@/lib/ai/estimate";
 import { voiceLabel } from "@/lib/ai/voices";
 import { estimateRenarration, getStoryVoices } from "@/lib/actions/voices";
 import { StoryCover } from "@/components/story-cover";
@@ -17,7 +18,9 @@ import { StoryForm } from "../story-form";
 import { CoverPanel } from "./cover-panel";
 import { PublishPanel, type PublishState } from "./publish-panel";
 import { FreeMonthPanel, type FreeWindowView, type OtherWindowView } from "./free-month-panel";
+import { AlwaysFreePanel } from "./always-free-panel";
 import { VoicesPanel } from "./voices-panel";
+import { AmbientPanel } from "./ambient-panel";
 import { DeleteStoryButton } from "./delete-story-button";
 
 export const metadata: Metadata = { title: "Editar história" };
@@ -73,6 +76,9 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
   const currentMonth = isoToBrtInput(current.startsAt).slice(0, 7);
 
   const estimatedCostUsd = renarration.ok ? renarration.estimatedCostUsd : 0;
+  const ambientSeconds = veniceModels.sfxSeconds();
+  // Mais recente, caso haja mais de um (assets vêm por created_at).
+  const ambientAsset = data.assets.filter((a) => a.kind === "ambient").at(-1);
   const minutes = story.narration_seconds ? Math.round(story.narration_seconds / 60) : minutesForWords(story.word_count);
 
   return (
@@ -100,14 +106,22 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
           checklist={{ text: hasText, cover: Boolean(story.cover_path), narration: Boolean(story.narration_path), cast: cast.length > 0 }}
           nowMs={now.getTime()}
         />
-        <FreeMonthPanel
-          storyId={story.id}
-          published={story.status === "published"}
-          windows={windows}
-          others={others}
-          currentMonth={currentMonth}
-          currentMonthLabel={monthFmt.format(new Date(current.startsAt))}
-        />
+        <div className="space-y-6">
+          <AlwaysFreePanel
+            storyId={story.id}
+            initial={story.always_free}
+            published={story.status === "published"}
+            freeMonthNow={windows.some((w) => w.state === "current")}
+          />
+          <FreeMonthPanel
+            storyId={story.id}
+            published={story.status === "published"}
+            windows={windows}
+            others={others}
+            currentMonth={currentMonth}
+            currentMonthLabel={monthFmt.format(new Date(current.startsAt))}
+          />
+        </div>
       </div>
 
       <section aria-labelledby="text-title" className="space-y-4 rounded-xl border border-line/60 bg-plum/60 p-5">
@@ -151,6 +165,14 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
       </section>
 
       <VoicesPanel storyId={story.id} load={voices} estimatedCostUsd={estimatedCostUsd} wordCount={story.word_count} hasNarration={Boolean(story.narration_path)} />
+
+      <AmbientPanel
+        storyId={story.id}
+        currentUrl={ambientAsset ? (mediaUrls[ambientAsset.path] ?? null) : null}
+        estimatedCostUsd={ambientCostUsd(ambientSeconds)}
+        seconds={ambientSeconds}
+        veniceEnabled={veniceEnabled()}
+      />
 
       <section aria-labelledby="details-title" className="space-y-5">
         <h2 id="details-title" className="font-serif text-2xl text-cream">

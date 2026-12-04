@@ -196,6 +196,8 @@ export type NarrationSegment = {
   breakAfter: "none" | "paragraph" | "scene";
   /** Fala sem falante identificado pelas heurísticas (candidata à resolução por IA). */
   ambiguous?: boolean;
+  /** Índice do parágrafo de origem (mesma numeração de storyParagraphs). */
+  paragraph?: number;
 };
 
 const ELOCUTION_VERBS = [
@@ -275,6 +277,7 @@ export function segmentForNarration(body: string, cast: NarrationCast[]): Narrat
     history.unshift(name);
   };
 
+  let paragraphIndex = -1;
   for (const block of parseStoryText(body)) {
     if (block.type === "hr") {
       if (segments.length) segments[segments.length - 1].breakAfter = "scene";
@@ -284,6 +287,7 @@ export function segmentForNarration(body: string, cast: NarrationCast[]): Narrat
     if (block.type === "asset") continue;
     const paragraph = (block.type === "h2" ? block.text : block.parts.map((p) => p.text).join("")).trim();
     if (!paragraph) continue;
+    paragraphIndex++;
     const start = segments.length;
 
     if (block.type === "p" && DASH_START.test(paragraph)) {
@@ -318,6 +322,107 @@ export function segmentForNarration(body: string, cast: NarrationCast[]): Narrat
       lastWasDialogue = false;
     }
     if (segments.length > start) segments[segments.length - 1].breakAfter = "paragraph";
+    for (let i = start; i < segments.length; i++) segments[i].paragraph = paragraphIndex;
   }
   return segments;
+}
+
+/**
+ * Parágrafos de texto da história, em ordem (títulos "##" contam; separadores e {{asset:...}} não), sem
+ * marcações. É a numeração usada na análise da cena íntima e em NarrationSegment.paragraph.
+ */
+export function storyParagraphs(body: string): string[] {
+  return parseStoryText(body)
+    .map((b) => (b.type === "p" ? b.parts.map((p) => p.text).join("") : b.type === "h2" ? b.text : ""))
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Insere {{asset:id}} logo depois do parágrafo de texto de índice `paragraph` (numeração de storyParagraphs).
+ * Índice fora do texto: vai para o fim.
+ */
+export function insertAssetAfterParagraph(body: string, assetId: string, paragraph: number): string {
+  const chunks = body.replace(/\r\n/g, "\n").split(/\n\s*\n/);
+  let seen = -1;
+  let at = chunks.length;
+  for (let i = 0; i < chunks.length; i++) {
+    const c = chunks[i].trim();
+    if (!c || ASSET_RE.test(c) || /^(-{3,}|\*\*\*)$/.test(c)) continue;
+    const blocks = parseStoryText(c);
+    const text = blocks[0]?.type === "p" ? blocks[0].parts.map((p) => p.text).join("").trim() : blocks[0]?.type === "h2" ? blocks[0].text : "";
+    if (!text) continue;
+    seen++;
+    if (seen === paragraph) {
+      at = i + 1;
+      break;
+    }
+  }
+  chunks.splice(at, 0, `{{asset:${assetId}}}`);
+  return chunks.join("\n\n");
+}
+
+/** Quantos parágrafos de texto (numeração de storyParagraphs) a amostra grátis cobre. */
+export function sampleParagraphCount(body: string, fraction = SAMPLE_FRACTION): number {
+  return storyParagraphs(sampleCut(body, fraction).sample).length;
+}
+
+/**
+ * Marcadores {{asset:id}} do texto em ordem de aparição, cada um com o índice (numeração de storyParagraphs)
+ * do parágrafo logo antes dele (-1 = antes do 1º parágrafo). Ids em minúsculas.
+ */
+export function assetPositions(body: string): { id: string; afterParagraph: number }[] {
+  const chunks = body.replace(/\r\n/g, "\n").split(/\n\s*\n/).map((c) => c.trim()).filter(Boolean);
+  const out: { id: string; afterParagraph: number }[] = [];
+  let seen = -1;
+  for (const c of chunks) {
+    const asset = c.match(ASSET_RE);
+    if (asset) {
+      out.push({ id: asset[1].toLowerCase(), afterParagraph: seen });
+      continue;
+    }
+    if (/^(-{3,}|\*\*\*)$/.test(c)) continue;
+    if (storyParagraphs(c).length) seen++;
+  }
+  return out;
+}
+
+/**
+ * Imagem íntima do casal, na ordem do texto (leve/média e histórias antigas: 1; intensa: até 2). A posição é
+ * a do marcador {{asset:id}} no texto: `afterParagraph` = índice do parágrafo de texto (numeração de
+ * storyParagraphs, sem contar separadores e marcadores) logo antes da imagem. `order` começa em 1.
+ */
+export type ReaderIntimateImage = { assetId: string; url: string; caption: string | null; afterParagraph: number; order: number };
+
+/**
+ * Imagens íntimas (assets com `intimate: true`) que têm marcador no texto, em ordem de aparição. Asset sem
+ * marcador fica de fora (o leitor não teria onde mostrar).
+ */
+export function orderIntimateImages(
+  body: string,
+  assets: Record<string, { url: string; caption: string | null; intimate?: boolean }>,
+): ReaderIntimateImage[] {
+  const byId = new Map(Object.entries(assets).map(([id, a]) => [id.toLowerCase(), { id, a }]));
+  return assetPositions(body)
+    .flatMap(({ id, afterParagraph }) => {
+      const found = byId.get(id);
+      return found?.a.intimate ? [{ assetId: found.id, url: found.a.url, caption: found.a.caption, afterParagraph }] : [];
+    })
+    .map((img, i) => ({ ...img, order: i + 1 }));
+}
+
+/** Índice (numeração de storyParagraphs) do parágrafo logo antes de um {{asset:id}}; -1 se não achar. */
+export function paragraphBeforeAsset(body: string, assetId: string): number {
+  const chunks = body.replace(/\r\n/g, "\n").split(/\n\s*\n/).map((c) => c.trim()).filter(Boolean);
+  let seen = -1;
+  for (const c of chunks) {
+    const asset = c.match(ASSET_RE);
+    if (asset) {
+      if (asset[1].toLowerCase() === assetId.toLowerCase()) return seen;
+      continue;
+    }
+    if (/^(-{3,}|\*\*\*)$/.test(c)) continue;
+    if (storyParagraphs(c).length) seen++;
+  }
+  return -1;
 }

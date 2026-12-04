@@ -25,7 +25,7 @@ Telas e componentes são do Front-end: não mexa em `app/**/page.tsx` além do m
 
 ## Princípios
 
-- **O banco é a fonte da verdade de acesso.** Regra nova de leitura/escrita entra em RLS ou função SQL, com teste pgTAP em `supabase/tests/`. Se mudar `story_access`/amostra/grátis do mês/Premium, atualize também o espelho em `lib/access.ts` e os testes de unidade.
+- **O banco é a fonte da verdade de acesso.** Regra nova de leitura/escrita entra em RLS ou função SQL, com teste pgTAP em `supabase/tests/`. Se mudar `story_access`/amostra/sempre grátis/grátis do mês/Premium, atualize também o espelho em `lib/access.ts` e os testes de unidade.
 - Migration sempre em arquivo novo; nunca editar migration aplicada. Depois: `pnpm exec supabase migration up` e `pnpm db:types`.
 - Server actions validam entrada com `zod`, checam sessão/papel (`requireViewer`/`requireAdmin`) e usam o cliente com a sessão da pessoa (RLS). O cliente com chave secreta (`lib/supabase/admin.ts`) só onde a regra já foi checada (webhook/pagamento).
 - Pagamento só pela interface `BillingProvider` (`lib/billing/`); `subscriptions` só é escrita por `applyBillingEvent`.

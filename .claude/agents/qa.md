@@ -22,6 +22,7 @@ Você é o **QA** do Entrelinhas (histórias completas 18+ em pt-BR, Web + PWA).
 
 - Menor de 18 não consegue se cadastrar.
 - Conta grátis vê só a amostra (~25% do início, corte em fim de parágrafo) de toda história lançada, sem áudio nem mídia.
+- Sempre grátis (`always_free`): aberta inteira (texto + áudio) para todas as contas logadas, sem prazo; desligar volta à amostra com progresso preservado.
 - Grátis do mês: aberta inteira (texto + áudio) para todas as contas dentro da janela; fora dela volta à amostra com progresso preservado.
 - História agendada (`publish_at` futuro) ou rascunho não aparece para leitoras.
 - Premium ativo libera tudo; cancelado vale até o fim do período; expirado → volta à amostra com progresso salvo; reativar retoma de onde parou (texto e áudio).

@@ -1,9 +1,12 @@
 import "server-only";
 import { COVER_NEGATIVE_PROMPT } from "@/lib/venice/cover-prompt";
-import { DEFAULT_TEXT_MODEL } from "@/lib/ai/models";
-import { DEFAULT_TTS_MODEL, defaultNarratorVoice, isMultiVoiceModel } from "@/lib/ai/voices";
+import { DEFAULT_INTIMATE_IMAGE_MODEL, DEFAULT_TEXT_MODEL } from "@/lib/ai/models";
+import { DEFAULT_TTS_MODEL, defaultNarratorVoice, isMultiVoiceModel, ttsLanguageFor } from "@/lib/ai/voices";
+import { VeniceBlurredError, VeniceError } from "@/lib/venice/errors";
+import { readRateLimit, retryAfterMs, type RateLimitState } from "@/lib/venice/rate-limit";
 
-export { DEFAULT_TTS_MODEL, isMultiVoiceModel };
+export { DEFAULT_TTS_MODEL, isMultiVoiceModel, VeniceBlurredError, VeniceError };
+export type { RateLimitState };
 
 // Cliente da API da Venice: texto, imagem, voz e áudio (fila assíncrona).
 // Modelos e vozes vêm do .env para poder trocar sem mexer no código.
@@ -13,6 +16,9 @@ const BASE = process.env.VENICE_BASE_URL || "https://api.venice.ai/api/v1";
 export const veniceModels = {
   text: () => process.env.VENICE_TEXT_MODEL || DEFAULT_TEXT_MODEL,
   image: () => process.env.VENICE_IMAGE_MODEL || "flux-2-pro",
+  // Imagem íntima do casal (todas as intensidades), com safe_mode desligado: precisa de modelo que aceite nudez
+  // artística. Seedream V4.5 ("served uncensored", US$ 0,05) mantém o acabamento de pintura das capas.
+  intimateImage: () => process.env.VENICE_INTIMATE_IMAGE_MODEL || DEFAULT_INTIMATE_IMAGE_MODEL,
   // xAI TTS v1 (US$ 18,75 por 1M caracteres): 26 vozes e pausas `[pause]`/`[long-pause]`, uma voz por
   // personagem. MiniMax Speech-02 HD (US$ 125) também tem vozes por personagem; Kokoro (US$ 3,50), uma só.
   // Vozes por modelo: lib/ai/voices.ts.
@@ -31,15 +37,6 @@ export function veniceEnabled() {
   return Boolean(process.env.VENICE_API_KEY);
 }
 
-export class VeniceError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
-    super(message);
-  }
-}
-
 function friendly(status: number, detail: string) {
   if (status === 401) return "Chave da Venice inválida.";
   if (status === 402) return "Sem saldo na conta da Venice.";
@@ -51,7 +48,8 @@ function friendly(status: number, detail: string) {
 
 async function venice(path: string, body: unknown, timeoutMs = 120_000): Promise<Response> {
   const apiKey = process.env.VENICE_API_KEY;
-  if (!apiKey) throw new VeniceError("VENICE_API_KEY não configurada.", 0);
+  // 401 (e não 0): chave ausente não é falha passageira, não adianta tentar de novo.
+  if (!apiKey) throw new VeniceError("VENICE_API_KEY não configurada.", 401);
   let res: Response;
   try {
     res = await fetch(`${BASE}${path}`, {
@@ -66,7 +64,9 @@ async function venice(path: string, body: unknown, timeoutMs = 120_000): Promise
   }
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
-    throw new VeniceError(friendly(res.status, detail), res.status);
+    // 429/503: a Venice diz quando a janela do limite recomeça (Retry-After ou x-ratelimit-reset-*).
+    const wait = res.status === 429 || res.status === 503 ? retryAfterMs(res.headers) : undefined;
+    throw new VeniceError(friendly(res.status, detail), res.status, wait);
   }
   return res;
 }
@@ -77,8 +77,31 @@ export type VeniceImage = { base64: string; mime: string };
 
 // Alguns modelos trabalham por proporção (e recusam width/height); outros por pixels.
 function usesAspectRatio(model: string) {
-  return /qwen|nano-banana|gpt-image|grok|flux/i.test(model);
+  return /qwen|nano-banana|gpt-image|grok|flux|seedream/i.test(model);
 }
+
+/** A Venice marca com `x-venice-is-blurred: true` a imagem coberta pelo filtro de conteúdo adulto. */
+export function isBlurredResponse(headers: Headers) {
+  return (headers.get("x-venice-is-blurred") ?? "").trim().toLowerCase() === "true";
+}
+
+export type ImageOptions = {
+  variants?: number;
+  aspect?: keyof typeof SIZES;
+  negative?: string;
+  /** Modelo de imagem (padrão: VENICE_IMAGE_MODEL). */
+  model?: string;
+  /** Safe Venice: borra nudez. Padrão true; só a imagem íntima desliga. */
+  safeMode?: boolean;
+  /**
+   * Imagem borrada não serve: tenta de novo UMA vez e, se vier borrada de novo, lança VeniceBlurredError.
+   * (Sem isto, a imagem borrada é aceita como antes.)
+   */
+  rejectBlurred?: boolean;
+};
+
+/** Imagens geradas + quantas gerações a Venice cobrou (tentativas que devolveram imagem, inclusive borradas). */
+export type GeneratedImages = { images: VeniceImage[]; billed: number; model: string };
 
 const SIZES = {
   "3:4": { width: 896, height: 1196 },
@@ -86,38 +109,67 @@ const SIZES = {
   "1:1": { width: 1024, height: 1024 },
 } as const;
 
-export async function generateImages(
+/** Lado máximo em pixels por modelo (GET /models: chroma recusa > 1280). */
+function maxSide(model: string) {
+  return /chroma/i.test(model) ? 1280 : Infinity;
+}
+
+/** Reduz mantendo a proporção, com lados múltiplos de 8 (exigência dos modelos SDXL/FLUX). */
+function fitSize(size: { width: number; height: number }, max: number) {
+  const scale = Math.min(1, max / Math.max(size.width, size.height));
+  if (scale === 1) return size;
+  return { width: Math.floor((size.width * scale) / 8) * 8, height: Math.floor((size.height * scale) / 8) * 8 };
+}
+
+export async function generateImages(prompt: string, opts: ImageOptions = {}): Promise<VeniceImage[]> {
+  return (await generateImagesDetailed(prompt, opts)).images;
+}
+
+export async function generateImagesDetailed(
   prompt: string,
-  { variants = 1, aspect = "3:4" as keyof typeof SIZES, negative = COVER_NEGATIVE_PROMPT } = {},
-): Promise<VeniceImage[]> {
-  const model = veniceModels.image();
+  { variants = 1, aspect = "3:4", negative = COVER_NEGATIVE_PROMPT, model: chosen, safeMode = true, rejectBlurred = false }: ImageOptions = {},
+): Promise<GeneratedImages> {
+  const model = chosen || veniceModels.image();
   const body: Record<string, unknown> = {
     model,
     prompt,
     negative_prompt: negative,
     format: "webp",
     variants,
-    safe_mode: true,
+    safe_mode: safeMode,
     hide_watermark: true,
   };
   if (usesAspectRatio(model)) body.aspect_ratio = aspect;
-  else Object.assign(body, SIZES[aspect]);
+  else Object.assign(body, fitSize(SIZES[aspect], maxSide(model)));
 
   // A moderação avalia a imagem gerada: uma recusa (422) ou resposta sem imagens
   // costuma passar na tentativa seguinte. Tenta até 3 vezes antes de desistir.
+  // Imagem borrada (rejectBlurred): uma nova tentativa só; na segunda, falha com mensagem clara.
   let lastError: unknown;
+  let billed = 0;
+  let blurred = 0;
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       const res = await venice("/image/generate", body);
       const json = (await res.json()) as { images?: string[] };
       const images = (json.images ?? []).map((b64) => ({ base64: b64.replace(/^data:image\/\w+;base64,/, ""), mime: "image/webp" }));
-      if (images.length) return images;
+      if (images.length) {
+        billed += images.length;
+        if (rejectBlurred && isBlurredResponse(res.headers)) {
+          blurred++;
+          lastError = new VeniceBlurredError();
+          if (blurred >= 2) break;
+          continue;
+        }
+        return { images, billed, model };
+      }
       lastError = new VeniceError("A Venice não devolveu imagens (provável bloqueio de conteúdo).", 422);
     } catch (e) {
       if (!(e instanceof VeniceError && e.status === 422)) throw e;
       lastError = e;
     }
   }
+  if (lastError instanceof VeniceBlurredError) throw new VeniceBlurredError(lastError.message, billed);
   throw lastError;
 }
 
@@ -196,7 +248,18 @@ export { parseJsonLoose } from "@/lib/ai/json";
 
 export const TTS_MAX_CHARS = 4000;
 
-export async function speech(input: string, { voice, model }: { voice?: string; model?: string } = {}): Promise<Buffer> {
+export async function speech(input: string, opts: { voice?: string; model?: string } = {}): Promise<Buffer> {
+  return (await speechWithRateLimit(input, opts)).audio;
+}
+
+/**
+ * TTS que também devolve o estado do limite de requisições do modelo (cabeçalhos x-ratelimit-*),
+ * para a narração em lotes se pautar por ele. tts-xai-v1: 60 pedidos por minuto na conta paga.
+ */
+export async function speechWithRateLimit(
+  input: string,
+  { voice, model, timeoutMs = 90_000 }: { voice?: string; model?: string; timeoutMs?: number } = {},
+): Promise<{ audio: Buffer; rate: RateLimitState | null }> {
   const ttsModel = model || veniceModels.tts();
   const body: Record<string, unknown> = {
     model: ttsModel,
@@ -204,10 +267,12 @@ export async function speech(input: string, { voice, model }: { voice?: string; 
     voice: voice || veniceModels.ttsVoice(),
     response_format: "mp3",
   };
-  // O MiniMax detecta o idioma sozinho (a API não lista `language` para ele); Kokoro precisa dele.
-  if (!isMultiVoiceModel(ttsModel)) body.language = veniceModels.ttsLanguage();
-  const res = await venice("/audio/speech", body, 180_000);
-  return Buffer.from(await res.arrayBuffer());
+  // xAI: sempre "pt-BR" (sem ele, falas curtas e nomes próprios saíam com sotaque inglês). MiniMax detecta
+  // sozinho; Kokoro e outros de uma voz recebem VENICE_TTS_LANGUAGE. Regra em ttsLanguageFor (lib/ai/voices.ts).
+  const language = ttsLanguageFor(ttsModel, veniceModels.ttsLanguage());
+  if (language) body.language = language;
+  const res = await venice("/audio/speech", body, timeoutMs);
+  return { audio: Buffer.from(await res.arrayBuffer()), rate: readRateLimit(res.headers) };
 }
 
 // --- Áudio em fila (efeitos sonoros / ambiente) ------------------------------------

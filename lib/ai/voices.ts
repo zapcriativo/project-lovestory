@@ -18,6 +18,11 @@ export type VoiceOption = {
   /** Faixa de idade em que a voz soa natural (para a sugestão automática). */
   ages: readonly [number, number];
   traits: readonly VoiceTrait[];
+  /**
+   * false = fica fora da escolha automática (o admin ainda pode escolher na mão). Usado para vozes que
+   * soaram menos naturais em pt-BR no teste com nomes próprios brasileiros (dez/2026).
+   */
+  autoCast?: boolean;
 };
 
 type VoiceTrait = "warm" | "bold" | "calm" | "authority" | "elegant" | "wise";
@@ -47,12 +52,18 @@ export const MINIMAX_VOICES = [
 // rótulo foram definidos pela altura média (F0) de uma amostra curta em pt-BR de cada voz:
 // feminina ≥ 195 Hz, masculina ≤ 130 Hz, entre as duas = neutra. Idade/traços são aproximações pelo
 // timbre (mais grave → mais madura/firme). Confira ouvindo no admin (pré-ouvir).
+//
+// Sotaque (dez/2026): toda voz xAI fala qualquer idioma, mas SEM `language` o modelo adivinha o idioma
+// pelo texto — e falas curtas de personagem ("Tomás.", "Dona Neide...") saíam com pronúncia inglesa
+// ("Thomas", "Dona Neda"). Agora todo pedido vai com language = XAI_TTS_LANGUAGE ("pt-BR"; "pt" sozinho
+// não resolve). Mesmo com pt-BR, eve, altair, lumen e sirius erraram nomes na transcrição de teste
+// ("Kaj ju ispera", "Caio is better", "Caillou", "Rafael Chagall"): ficam fora do elenco automático.
 export const XAI_VOICES = [
   { id: "iris", label: "Iris — feminina, aguda", gender: "f", ages: [18, 36], traits: ["bold", "warm"] },
   { id: "carina", label: "Carina — feminina, aguda", gender: "f", ages: [18, 36], traits: ["warm", "bold"] },
   { id: "ara", label: "Ara — feminina, tom médio", gender: "f", ages: [22, 45], traits: ["warm", "calm"] },
   { id: "celeste", label: "Celeste — feminina, tom médio", gender: "f", ages: [24, 48], traits: ["elegant", "warm"] },
-  { id: "eve", label: "Eve — feminina, mais grave", gender: "f", ages: [24, 50], traits: ["bold", "authority"] },
+  { id: "eve", label: "Eve — feminina, mais grave", gender: "f", ages: [24, 50], traits: ["bold", "authority"], autoCast: false },
   { id: "luna", label: "Luna — feminina, mais grave", gender: "f", ages: [26, 55], traits: ["calm", "elegant"] },
   { id: "ursa", label: "Ursa — feminina, grave", gender: "f", ages: [32, 65], traits: ["wise", "calm"] },
   { id: "helios", label: "Helios — masculina, muito grave", gender: "m", ages: [35, 70], traits: ["authority", "wise"] },
@@ -60,7 +71,7 @@ export const XAI_VOICES = [
   { id: "zenith", label: "Zenith — masculina, grave", gender: "m", ages: [30, 60], traits: ["calm", "elegant"] },
   { id: "rex", label: "Rex — masculina, grave", gender: "m", ages: [28, 55], traits: ["authority", "bold"] },
   { id: "perseus", label: "Perseus — masculina, grave", gender: "m", ages: [28, 55], traits: ["elegant", "authority"] },
-  { id: "altair", label: "Altair — masculina, tom médio-grave", gender: "m", ages: [25, 50], traits: ["calm", "warm"] },
+  { id: "altair", label: "Altair — masculina, tom médio-grave", gender: "m", ages: [25, 50], traits: ["calm", "warm"], autoCast: false },
   { id: "cosmo", label: "Cosmo — masculina, tom médio", gender: "m", ages: [20, 42], traits: ["bold", "warm"] },
   { id: "lux", label: "Lux — masculina, tom médio", gender: "m", ages: [20, 42], traits: ["warm", "bold"] },
   { id: "kepler", label: "Kepler — masculina, tom médio", gender: "m", ages: [22, 45], traits: ["calm", "warm"] },
@@ -69,16 +80,38 @@ export const XAI_VOICES = [
   { id: "leo", label: "Leo — masculina, tom médio", gender: "m", ages: [22, 45], traits: ["authority", "warm"] },
   { id: "zagan", label: "Zagan — masculina, tom médio", gender: "m", ages: [20, 40], traits: ["bold"] },
   { id: "sal", label: "Sal — neutra", gender: "neutral", ages: [18, 60], traits: ["calm", "warm"] },
-  { id: "sirius", label: "Sirius — neutra", gender: "neutral", ages: [18, 60], traits: ["calm"] },
+  { id: "sirius", label: "Sirius — neutra", gender: "neutral", ages: [18, 60], traits: ["calm"], autoCast: false },
   { id: "naksh", label: "Naksh — neutra", gender: "neutral", ages: [18, 60], traits: ["warm"] },
   { id: "atlas", label: "Atlas — neutra", gender: "neutral", ages: [18, 60], traits: ["bold"] },
   { id: "helix", label: "Helix — neutra", gender: "neutral", ages: [18, 60], traits: ["elegant"] },
-  { id: "lumen", label: "Lumen — neutra", gender: "neutral", ages: [18, 60], traits: ["warm", "calm"] },
+  { id: "lumen", label: "Lumen — neutra", gender: "neutral", ages: [18, 60], traits: ["warm", "calm"], autoCast: false },
 ] as const satisfies readonly VoiceOption[];
 
 export const VOICE_CATALOG: Record<TtsFamily, readonly VoiceOption[]> = { minimax: MINIMAX_VOICES, xai: XAI_VOICES };
 
 const DEFAULT_NARRATOR: Record<TtsFamily, string> = { minimax: "CalmWoman", xai: "ara" };
+
+/**
+ * Idioma enviado ao xAI TTS em TODO pedido (BCP-47). Sem ele, falas curtas saem com sotaque inglês.
+ * A Venice repassa o código; "pt" (ISO 639-1) não teve efeito no teste, "pt-BR" sim.
+ */
+export const XAI_TTS_LANGUAGE = "pt-BR";
+
+/**
+ * `language` do pedido de TTS para o modelo: xAI → "pt-BR"; MiniMax → nenhum (detecta sozinho e a API não
+ * documenta o código dele); modelos de uma voz só (Kokoro etc.) → `fallback` (VENICE_TTS_LANGUAGE).
+ */
+export function ttsLanguageFor(model: string, fallback: string): string | null {
+  const family = ttsFamily(model);
+  if (family === "xai") return XAI_TTS_LANGUAGE;
+  if (family === "minimax") return null;
+  return fallback || null;
+}
+
+/** Vozes que a escolha automática usa (as demais só por escolha do admin). */
+export function autoCastVoicesFor(model: string): readonly VoiceOption[] {
+  return voicesFor(model).filter((v) => v.autoCast !== false);
+}
 
 /** Todas as vozes conhecidas (espelho de public.is_known_voice). */
 export const ALL_VOICE_IDS: string[] = Object.values(VOICE_CATALOG).flatMap((list) => list.map((v) => v.id));
@@ -129,11 +162,19 @@ export const VOICE_SAMPLE_MAX_CHARS = 200;
 const FEMALE_WORDS = /\b(woman|women|girl|lady|female|she|her|mulher|moça|menina|ela)\b/i;
 const MALE_WORDS = /\b(man|men|boy|guy|male|he|his|him|homem|rapaz|menino|ele)\b/i;
 
-/** Gênero da personagem pelo texto de aparência/personalidade; sem pistas, pelo final do nome. */
+/**
+ * Gênero da personagem pelo texto de aparência/personalidade; sem pistas, pelo final do nome.
+ * Com pistas dos dois gêneros, vale a que aparece PRIMEIRO: o texto começa pela aparência ("Brazilian man,
+ * 37…"), e a personalidade costuma citar a outra pessoa ("sobe para checar se ela está bem").
+ */
 export function inferGender(text: string, name = ""): "f" | "m" | null {
-  const f = FEMALE_WORDS.test(text);
-  const m = MALE_WORDS.test(text);
-  if (f !== m) return f ? "f" : "m";
+  const f = text.search(FEMALE_WORDS);
+  const m = text.search(MALE_WORDS);
+  if (f !== -1 || m !== -1) {
+    if (m === -1) return "f";
+    if (f === -1) return "m";
+    return f < m ? "f" : "m";
+  }
   const first = name.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
   if (first.length > 2 && /a$/.test(first)) return "f";
   return null;
@@ -170,7 +211,8 @@ function score(voice: VoiceOption, p: VoiceProfile, text: string) {
  * Escolhe uma voz do modelo para a personagem: mesmo gênero, melhor casamento de idade/personalidade e,
  * em empate, um desempate estável pelo nome (nunca sorteio). Evita as vozes em `taken`. Acabaram as do
  * gênero: usa uma neutra livre; acabaram as neutras: qualquer livre; acabaram todas: repete.
- * Sem gênero conhecido, as neutras vêm primeiro.
+ * Sem gênero conhecido, as neutras vêm primeiro. Só usa vozes com `autoCast` (boas em pt-BR); as demais
+ * entram apenas se as boas acabarem.
  */
 export function suggestVoice(profile: VoiceProfile, taken: ReadonlySet<string> = new Set(), model: string = DEFAULT_TTS_MODEL): string {
   const catalog = voicesFor(model);
@@ -178,9 +220,11 @@ export function suggestVoice(profile: VoiceProfile, taken: ReadonlySet<string> =
   const gender = profile.gender ?? inferGender(`${profile.visual ?? ""} ${profile.personality ?? ""}`, profile.name);
   const text = `${profile.personality ?? ""} ${profile.visual ?? ""}`;
   const free = (list: readonly VoiceOption[]) => list.filter((v) => !taken.has(v.id));
-  const sameGender = catalog.filter((v) => v.gender === (gender ?? "neutral"));
-  const neutral = catalog.filter((v) => v.gender === "neutral");
-  const candidates = [sameGender, neutral, catalog].map(free).find((l) => l.length) ?? [...catalog];
+  const good = catalog.filter((v) => v.autoCast !== false);
+  const of = (list: readonly VoiceOption[], g: VoiceGender) => list.filter((v) => v.gender === g);
+  const candidates =
+    [of(good, gender ?? "neutral"), of(good, "neutral"), of(catalog, gender ?? "neutral"), of(catalog, "neutral"), good, catalog].map(free).find((l) => l.length) ??
+    [...good];
   const ranked = [...candidates].sort((a, b) => {
     const diff = score(b, profile, text) - score(a, profile, text);
     return diff !== 0 ? diff : hash(`${profile.name}:${a.id}`) - hash(`${profile.name}:${b.id}`);

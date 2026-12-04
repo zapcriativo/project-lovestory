@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
-import { getAdminStory } from "@/lib/data";
+import { getAdminStory, readerAssetKind } from "@/lib/data";
 import { deleteStoryAsset, removeNarration } from "@/lib/actions/admin";
 import { formatDuration } from "@/lib/format";
 import { AudioPlayer } from "@/components/audio-player";
@@ -22,7 +22,7 @@ export default async function EditStoryTextPage({ params }: PageProps<"/admin/hi
   const { story, body, assets, mediaUrls } = data;
   const urlFor = (p: string) => mediaUrls[p] ?? "";
   const resolved: Record<string, ResolvedAsset> = Object.fromEntries(
-    assets.map((a) => [a.id, { kind: a.kind, url: urlFor(a.path), caption: a.caption }]),
+    assets.map((a) => [a.id, { kind: readerAssetKind(a.kind), url: urlFor(a.path), caption: a.caption, intimate: a.kind === "intimate_image" }]),
   );
   const ambient = assets.filter((a) => a.kind === "ambient");
   const scene = assets.filter((a) => a.kind !== "ambient");
@@ -116,7 +116,7 @@ export default async function EditStoryTextPage({ params }: PageProps<"/admin/hi
                 {scene.map((a) => (
                   <li key={a.id} className="space-y-1 rounded-lg border border-line/50 p-2 text-xs">
                     <p className="text-cream">
-                      {a.kind === "image" ? "Imagem" : "Áudio"}
+                      {a.kind === "intimate_image" ? "Imagem íntima" : a.kind === "image" ? "Imagem" : "Áudio"}
                       {a.caption ? ` · ${a.caption}` : ""}
                       {!body.includes(`{{asset:${a.id}}}`) && <span className="text-amber"> · fora do texto</span>}
                     </p>

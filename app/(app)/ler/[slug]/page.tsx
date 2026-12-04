@@ -1,12 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { getCurrentFreeStory, getProgress, getStoryBySlug, getStoryReading, requireViewer } from "@/lib/data";
+import { getCatalog, getCurrentFreeStory, getProgress, getStoryBySlug, getStoryReading, requireViewer } from "@/lib/data";
 import { parseStoryText } from "@/lib/story-text";
 import { StoryBody } from "@/components/story-body";
 import { ReaderProgress } from "@/components/reader-progress";
 import { StoryAudio } from "@/components/story-audio";
-import { durationLabel, freeUntilLabel, storyMinutes } from "@/components/story-meta";
+import { durationLabel, FreeBadge, freeKind, IntensityStars, storyMinutes } from "@/components/story-meta";
 import { Badge, buttonStyles, Icon } from "@/components/ui";
 
 export async function generateMetadata({ params }: PageProps<"/ler/[slug]">): Promise<Metadata> {
@@ -16,21 +16,22 @@ export async function generateMetadata({ params }: PageProps<"/ler/[slug]">): Pr
 }
 
 // Leitor da história: texto inteiro com mídia e narração para quem tem acesso completo (Premium,
-// grátis do mês, admin) ou a amostra (~25%, sem mídia nem áudio) com a chamada para continuar.
+// sempre grátis, grátis do mês, admin) ou a amostra (~25%, sem mídia nem áudio) com a chamada para continuar.
 // Quem decide o que chega é o banco (getStoryReading); a interface só escolhe como mostrar.
 export default async function ReaderPage({ params, searchParams }: PageProps<"/ler/[slug]">) {
   const [{ slug }, sp] = await Promise.all([params, searchParams]);
   const viewer = await requireViewer();
   const data = await getStoryBySlug(slug);
   if (!data) notFound();
-  const { story, cast } = data;
+  const { story, cast, access, tags } = data;
 
   const [reading, progress] = await Promise.all([getStoryReading(story.id!), getProgress(viewer.id, story.id!)]);
   // Sem texto nem amostra (não lançada, sem 18+ confirmado): volta para a página da história.
   if (!reading) redirect(`/historia/${slug}`);
   const isSample = reading.mode === "sample";
-  const freeStory = isSample ? await getCurrentFreeStory() : null;
+  const [freeStory, alwaysFree] = isSample ? await Promise.all([getCurrentFreeStory(), getCatalog({ alwaysFree: true })]) : [null, []];
   const otherFree = freeStory && freeStory.id !== story.id ? freeStory : null;
+  const hasAlwaysFree = alwaysFree.some((s) => s.id !== story.id);
 
   const duration = durationLabel(story);
   const protagonists = cast.filter((c) => c.role === "protagonist");
@@ -38,7 +39,13 @@ export default async function ReaderPage({ params, searchParams }: PageProps<"/l
   const samplePct = isSample ? Math.round(reading.ratio * 100) : 0;
   const expired = Boolean(viewer.subscription) && !viewer.hasPremium;
 
-  const modeLabel = isSample ? "Amostra grátis" : story.is_free_now && !viewer.hasPremium ? "Grátis do mês" : "História completa";
+  const modeLabel = isSample
+    ? "Amostra grátis"
+    : access.reason === "always_free"
+      ? "Grátis · história completa"
+      : access.reason === "free_month"
+        ? "Grátis do mês"
+        : "História completa";
 
   return (
     <article className="mx-auto max-w-2xl pt-2">
@@ -63,16 +70,15 @@ export default async function ReaderPage({ params, searchParams }: PageProps<"/l
             <Badge>
               <Icon name="lock" className="size-3.5" /> Amostra grátis · ~{samplePct}% da história
             </Badge>
-          ) : story.is_free_now ? (
-            <Badge tone="amber">
-              <Icon name="gift" className="size-3.5" /> Grátis do mês{story.free_until ? ` até ${freeUntilLabel(story.free_until)}` : ""}
-            </Badge>
+          ) : freeKind(story) ? (
+            <FreeBadge story={story} withUntil />
           ) : null}
           {duration && (
             <span className="inline-flex items-center gap-1.5 text-xs text-muted">
               <Icon name={story.has_narration ? "headphones" : "clock"} className="size-3.5" /> {duration}
             </span>
           )}
+          <IntensityStars tags={tags} size="xs" />
         </div>
         <h1 className="font-serif text-4xl leading-tight text-cream md:text-5xl">{story.title}</h1>
         {protagonists.length > 0 && (
@@ -148,6 +154,17 @@ export default async function ReaderPage({ params, searchParams }: PageProps<"/l
                 className="mt-2 inline-flex items-center gap-2 font-serif text-xl text-amber underline-offset-4 hover:underline"
               >
                 <Icon name="gift" className="size-5" /> {otherFree.title}
+              </Link>
+            </div>
+          )}
+          {hasAlwaysFree && (
+            <div className="border-t border-line/60 pt-5">
+              <p className="text-sm text-muted">{otherFree ? "E também" : "Ou leia de graça"}, inteiras, as histórias marcadas como Grátis:</p>
+              <Link
+                href="/buscar?gratis=1"
+                className="mt-2 inline-flex items-center gap-2 font-semibold text-lilac underline-offset-4 hover:underline"
+              >
+                <Icon name="unlock" className="size-5" /> Ver as histórias grátis
               </Link>
             </div>
           )}

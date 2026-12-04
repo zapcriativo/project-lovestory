@@ -4,7 +4,9 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { storyAccess, type StoryAccess } from "@/lib/access";
 import type { Database } from "@/lib/database.types";
-import { sampleCut } from "@/lib/story-text";
+import { orderIntimateImages, sampleCut, type ReaderIntimateImage } from "@/lib/story-text";
+
+export type { ReaderIntimateImage };
 import { storyIdsByCharacter } from "@/lib/character-stories";
 
 export type StoryRow = Database["public"]["Views"]["story_catalog"]["Row"];
@@ -72,11 +74,11 @@ export async function requireAdmin(): Promise<Viewer> {
 
 /**
  * Acesso desta pessoa a uma história (espelho de public.story_access; quem decide é o banco).
- * Use para escolher a tela: completo / amostra / grátis do mês / indisponível.
+ * Use para escolher a tela: completo / amostra / sempre grátis / grátis do mês / indisponível.
  */
 export function accessFor(
   viewer: Viewer | null,
-  story: Pick<StoryRow, "status" | "publish_at" | "free_since" | "free_until">,
+  story: Pick<StoryRow, "status" | "publish_at" | "free_since" | "free_until" | "always_free">,
   now: Date = new Date(),
 ): StoryAccess {
   return storyAccess(
@@ -88,6 +90,7 @@ export function accessFor(
       status: story.status,
       publishAt: story.publish_at,
       freeWindow: story.free_since && story.free_until ? { startsAt: story.free_since, endsAt: story.free_until } : null,
+      alwaysFree: story.always_free,
     },
     now,
   );
@@ -142,19 +145,33 @@ function sortCircles<T extends { sort_order: number | null; latest_publish_at: s
   );
 }
 
-/** Personagens que as leitoras veem: publicadas e com ao menos uma história lançada. */
-export async function getCharacters({ origin }: { origin?: string } = {}): Promise<CharacterSummary[]> {
+/**
+ * Personagens que as leitoras veem: publicadas e com ao menos uma história lançada.
+ * `protagonistsOnly` (círculos do /descobrir): só quem é protagonista em ao menos uma
+ * história lançada (coluna protagonist_stories da view, que filtra a visibilidade
+ * explicitamente, então admin não vê protagonistas de rascunho/agendada).
+ */
+export async function getCharacters({
+  origin,
+  protagonistsOnly = false,
+}: { origin?: string; protagonistsOnly?: boolean } = {}): Promise<CharacterSummary[]> {
   const supabase = await createClient();
   let query = supabase.from("character_catalog").select(SUMMARY_COLUMNS).eq("status", "published").gt("published_stories", 0);
+  if (protagonistsOnly) query = query.gt("protagonist_stories", 0);
   if (origin) query = query.contains("origins", [origin.toUpperCase()]);
   const { data, error } = await query;
   if (error) throw error;
   return sortCircles((data ?? []) as unknown as (CharacterCatalogRow & { sort_order: number; latest_publish_at: string | null })[]).map(toSummary);
 }
 
-/** Origens das personagens visíveis, com quantas personagens (círculos) há em cada uma. Mais comuns primeiro. */
-export async function getOrigins(): Promise<{ code: string; count: number }[]> {
-  const characters = await getCharacters();
+/**
+ * Origens das personagens visíveis, com quantas personagens (círculos) há em cada uma. Mais comuns primeiro.
+ * Com `protagonistsOnly` (/descobrir) conta só os mesmos círculos de getCharacters({ protagonistsOnly: true }).
+ */
+export async function getOrigins({ protagonistsOnly = false }: { protagonistsOnly?: boolean } = {}): Promise<
+  { code: string; count: number }[]
+> {
+  const characters = await getCharacters({ protagonistsOnly });
   const counts = new Map<string, number>();
   for (const c of characters) for (const code of c.origins) counts.set(code, (counts.get(code) ?? 0) + 1);
   return [...counts].map(([code, count]) => ({ code, count })).sort((a, b) => b.count - a.count || a.code.localeCompare(b.code));
@@ -165,8 +182,10 @@ export async function getOrigins(): Promise<{ code: string; count: number }[]> {
 export type CatalogFilters = {
   q?: string;
   tags?: string[];
-  /** Só a grátis do mês vigente. */
+  /** Só a grátis do mês vigente (janela; não inclui as sempre grátis). */
   freeNow?: boolean;
+  /** Só as sempre grátis. */
+  alwaysFree?: boolean;
   /** Slug de uma personagem (/descobrir). Individual inclui as histórias dos casais dela; casal, só as dele. */
   character?: string;
   /** Slugs de personagens (/buscar): basta uma delas (OU). */
@@ -245,6 +264,7 @@ export async function getCatalog(filters: CatalogFilters = {}, only?: { storyIds
     .order("publish_at", { ascending: false });
 
   if (filters.freeNow) query = query.eq("is_free_now", true);
+  if (filters.alwaysFree) query = query.eq("always_free", true);
   if (filters.q) {
     const term = filters.q.replace(/[%_,()]/g, " ").trim();
     if (term) query = query.or(`title.ilike.%${term}%,synopsis.ilike.%${term}%,tagline.ilike.%${term}%`);
@@ -327,7 +347,17 @@ export const getStoryBySlug = cache(async (slug: string) => {
 
 export type StoryDetail = NonNullable<Awaited<ReturnType<typeof getStoryBySlug>>>;
 
-export type ResolvedStoryAsset = { kind: "image" | "audio" | "ambient"; url: string; caption: string | null };
+/**
+ * Mídia resolvida para o leitor. A imagem íntima do casal (story_assets.kind = 'intimate_image') chega como
+ * kind "image" + intimate: true — o leitor a mostra no lugar do {{asset:id}} como as outras imagens; quem
+ * quiser tratá-la diferente (aviso, toque para revelar) usa `intimate`. Só existe no modo "full".
+ */
+export type ResolvedStoryAsset = { kind: "image" | "audio" | "ambient"; url: string; caption: string | null; intimate?: boolean };
+
+/** Tipo do asset no banco → tipo que o leitor renderiza (íntima = imagem). */
+export function readerAssetKind(kind: StoryAssetRow["kind"]): ResolvedStoryAsset["kind"] {
+  return kind === "intimate_image" ? "image" : kind;
+}
 
 /**
  * O que a pessoa pode ler/ouvir agora. O banco decide (RLS em story_contents + story_sample + Storage):
@@ -352,13 +382,14 @@ export async function getStoryReading(storyId: string): Promise<StoryReading | n
     const resolved: Record<string, ResolvedStoryAsset> = {};
     for (const a of assets ?? []) {
       const url = urlFor(a.path);
-      if (url) resolved[a.id] = { kind: a.kind, url, caption: a.caption };
+      if (url) resolved[a.id] = { kind: readerAssetKind(a.kind), url, caption: a.caption, ...(a.kind === "intimate_image" ? { intimate: true } : {}) };
     }
     const ambient = (assets ?? []).find((a) => a.kind === "ambient");
     return {
       mode: "full",
       body: content.body,
       assets: resolved,
+      intimateImages: orderIntimateImages(content.body, resolved),
       narrationUrl: story?.narration_path ? urlFor(story.narration_path) : null,
       narrationSeconds: story?.narration_seconds ?? null,
       ambientUrl: ambient ? urlFor(ambient.path) : null,
@@ -377,6 +408,8 @@ export type StoryReading =
       mode: "full";
       body: string;
       assets: Record<string, ResolvedStoryAsset>;
+      /** Imagens íntimas na ordem do texto (as mesmas de `assets` com intimate: true), com a posição. */
+      intimateImages: ReaderIntimateImage[];
       narrationUrl: string | null;
       narrationSeconds: number | null;
       ambientUrl: string | null;
@@ -568,8 +601,14 @@ export async function getLibrary(viewer: Viewer) {
   const ids = [...new Set([...(entries ?? []).map((e) => e.story_id), ...(progress ?? []).map((p) => p.story_id)])];
   if (!ids.length) return [];
 
-  const { data: stories } = await supabase.from("story_catalog").select("*").in("id", ids);
-  const items = (stories ?? []).map((story) => ({ story, access: accessFor(viewer, story) }));
+  const { data: rows } = await supabase.from("story_catalog").select("*, story_tags(tags(slug, name, kind))").in("id", ids);
+  // Mesmo formato do getCatalog: story.tags = [{ slug, name, kind }] (estrelinhas de intensidade nos cards).
+  type Joined = NonNullable<typeof rows>[number] & { story_tags: { tags: Pick<TagRow, "slug" | "name" | "kind"> | null }[] };
+  const stories = ((rows ?? []) as Joined[]).map(({ story_tags, ...story }) => ({
+    ...story,
+    tags: (story_tags ?? []).flatMap((st) => (st.tags ? [st.tags] : [])),
+  }));
+  const items = stories.map((story) => ({ story, access: accessFor(viewer, story) }));
 
   // Fração da amostra só para quem está na amostra: uma chamada para todas (mesma conta de story_sample).
   const sampleIds = items.filter((i) => i.access.level === "sample").map((i) => i.story.id!);

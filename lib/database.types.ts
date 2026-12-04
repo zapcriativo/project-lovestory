@@ -271,14 +271,14 @@ isOneToOne: false
                   ]
                 },"stories": {
                   Row: {
-                    "cover_alt": string | null,"cover_brief": string | null,"cover_path": string | null,"created_at": string,"featured": boolean,"id": string,"narration_path": string | null,"narration_seconds": number | null,"narrator_voice": string | null,"publish_at": string | null,"slug": string,"status": Database["public"]['Enums']["story_status"],"synopsis": string,"tagline": string | null,"target_minutes": number | null,"title": string,"updated_at": string,"word_count": number
+                    "always_free": boolean,"cover_alt": string | null,"cover_brief": string | null,"cover_path": string | null,"created_at": string,"featured": boolean,"id": string,"narration_path": string | null,"narration_seconds": number | null,"narrator_voice": string | null,"publish_at": string | null,"slug": string,"status": Database["public"]['Enums']["story_status"],"synopsis": string,"tagline": string | null,"target_minutes": number | null,"title": string,"updated_at": string,"word_count": number
                   }
                   ComputedFields: never
                   Insert: {
-                    "cover_alt"?: string | null,"cover_brief"?: string | null,"cover_path"?: string | null,"created_at"?: string,"featured"?: boolean,"id"?: string,"narration_path"?: string | null,"narration_seconds"?: number | null,"narrator_voice"?: string | null,"publish_at"?: string | null,"slug": string,"status"?: Database["public"]['Enums']["story_status"],"synopsis"?: string,"tagline"?: string | null,"target_minutes"?: number | null,"title": string,"updated_at"?: string,"word_count"?: number
+                    "always_free"?: boolean,"cover_alt"?: string | null,"cover_brief"?: string | null,"cover_path"?: string | null,"created_at"?: string,"featured"?: boolean,"id"?: string,"narration_path"?: string | null,"narration_seconds"?: number | null,"narrator_voice"?: string | null,"publish_at"?: string | null,"slug": string,"status"?: Database["public"]['Enums']["story_status"],"synopsis"?: string,"tagline"?: string | null,"target_minutes"?: number | null,"title": string,"updated_at"?: string,"word_count"?: number
                   }
                   Update: {
-                    "cover_alt"?: string | null,"cover_brief"?: string | null,"cover_path"?: string | null,"created_at"?: string,"featured"?: boolean,"id"?: string,"narration_path"?: string | null,"narration_seconds"?: number | null,"narrator_voice"?: string | null,"publish_at"?: string | null,"slug"?: string,"status"?: Database["public"]['Enums']["story_status"],"synopsis"?: string,"tagline"?: string | null,"target_minutes"?: number | null,"title"?: string,"updated_at"?: string,"word_count"?: number
+                    "always_free"?: boolean,"cover_alt"?: string | null,"cover_brief"?: string | null,"cover_path"?: string | null,"created_at"?: string,"featured"?: boolean,"id"?: string,"narration_path"?: string | null,"narration_seconds"?: number | null,"narrator_voice"?: string | null,"publish_at"?: string | null,"slug"?: string,"status"?: Database["public"]['Enums']["story_status"],"synopsis"?: string,"tagline"?: string | null,"target_minutes"?: number | null,"title"?: string,"updated_at"?: string,"word_count"?: number
                   }
                   Relationships: [
                     
@@ -444,21 +444,21 @@ isOneToOne: true
           Views: {
             "character_catalog": {
                   Row: {
-                    "age": number | null,"avatar_alt": string | null,"avatar_path": string | null,"bio": string,"created_at": string,"id": string,"kind": Database["public"]['Enums']["character_kind"],"latest_publish_at": string | null,"name": string,"origin_country": string | null,"origins": (string)[] | null,"personality": string,"published_stories": number | null,"slug": string,"sort_order": number,"status": Database["public"]['Enums']["story_status"],"updated_at": string,"visual": string,"voice": string | null
+                    "age": number | null,"avatar_alt": string | null,"avatar_path": string | null,"bio": string,"created_at": string,"id": string,"kind": Database["public"]['Enums']["character_kind"],"latest_publish_at": string | null,"name": string,"origin_country": string | null,"origins": (string)[] | null,"personality": string,"protagonist_stories": number | null,"published_stories": number | null,"slug": string,"sort_order": number,"status": Database["public"]['Enums']["story_status"],"updated_at": string,"visual": string,"voice": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                           "age"?: number | null,"avatar_alt"?: string | null,"avatar_path"?: string | null,"bio"?: string | null,"created_at"?: string | null,"id"?: string | null,"kind"?: Database["public"]['Enums']["character_kind"] | null,"latest_publish_at"?: never,"name"?: string | null,"origin_country"?: string | null,"origins"?: never,"personality"?: string | null,"published_stories"?: never,"slug"?: string | null,"sort_order"?: number | null,"status"?: Database["public"]['Enums']["story_status"] | null,"updated_at"?: string | null,"visual"?: string | null,"voice"?: string | null
+                           "age"?: number | null,"avatar_alt"?: string | null,"avatar_path"?: string | null,"bio"?: string | null,"created_at"?: string | null,"id"?: string | null,"kind"?: Database["public"]['Enums']["character_kind"] | null,"latest_publish_at"?: never,"name"?: string | null,"origin_country"?: string | null,"origins"?: never,"personality"?: string | null,"protagonist_stories"?: never,"published_stories"?: never,"slug"?: string | null,"sort_order"?: number | null,"status"?: Database["public"]['Enums']["story_status"] | null,"updated_at"?: string | null,"visual"?: string | null,"voice"?: string | null
                          }
                         Update: {
-                           "age"?: number | null,"avatar_alt"?: string | null,"avatar_path"?: string | null,"bio"?: string | null,"created_at"?: string | null,"id"?: string | null,"kind"?: Database["public"]['Enums']["character_kind"] | null,"latest_publish_at"?: never,"name"?: string | null,"origin_country"?: string | null,"origins"?: never,"personality"?: string | null,"published_stories"?: never,"slug"?: string | null,"sort_order"?: number | null,"status"?: Database["public"]['Enums']["story_status"] | null,"updated_at"?: string | null,"visual"?: string | null,"voice"?: string | null
+                           "age"?: number | null,"avatar_alt"?: string | null,"avatar_path"?: string | null,"bio"?: string | null,"created_at"?: string | null,"id"?: string | null,"kind"?: Database["public"]['Enums']["character_kind"] | null,"latest_publish_at"?: never,"name"?: string | null,"origin_country"?: string | null,"origins"?: never,"personality"?: string | null,"protagonist_stories"?: never,"published_stories"?: never,"slug"?: string | null,"sort_order"?: number | null,"status"?: Database["public"]['Enums']["story_status"] | null,"updated_at"?: string | null,"visual"?: string | null,"voice"?: string | null
                          }
                         Relationships: [
                     
                   ]
                 },"story_catalog": {
                   Row: {
-                    "cover_alt": string | null,"cover_brief": string | null,"cover_path": string | null,"created_at": string,"featured": boolean,"free_since": string | null,"free_until": string | null,"has_narration": boolean | null,"id": string,"is_free_now": boolean | null,"narration_seconds": number | null,"publish_at": string | null,"slug": string,"status": Database["public"]['Enums']["story_status"],"synopsis": string,"tagline": string | null,"target_minutes": number | null,"title": string,"updated_at": string,"word_count": number
+                    "always_free": boolean,"cover_alt": string | null,"cover_brief": string | null,"cover_path": string | null,"created_at": string,"featured": boolean,"free_since": string | null,"free_until": string | null,"has_narration": boolean | null,"id": string,"is_free_now": boolean | null,"narration_seconds": number | null,"publish_at": string | null,"slug": string,"status": Database["public"]['Enums']["story_status"],"synopsis": string,"tagline": string | null,"target_minutes": number | null,"title": string,"updated_at": string,"word_count": number
                   }
                   ComputedFields: never
                   Relationships: [
@@ -521,7 +521,7 @@ isOneToOne: true
                            }
           }
           Enums: {
-            "age_verification_status": "pending"|"self_declared"|"verified"|"rejected","asset_kind": "image"|"audio"|"ambient","character_kind": "individual"|"couple","generation_status": "running"|"paused"|"done"|"failed"|"canceled","generation_step_kind": "bible"|"cover"|"chapter_text"|"chapter_image"|"narration"|"ambient"|"outline"|"part_text"|"scene_image","generation_step_status": "pending"|"running"|"waiting"|"done"|"failed"|"skipped","story_status": "draft"|"published","subscription_status": "active"|"canceled"|"past_due"|"expired","tag_kind": "representation"|"style"|"intensity","user_role": "reader"|"admin"
+            "age_verification_status": "pending"|"self_declared"|"verified"|"rejected","asset_kind": "image"|"audio"|"ambient"|"intimate_image","character_kind": "individual"|"couple","generation_status": "running"|"paused"|"done"|"failed"|"canceled","generation_step_kind": "bible"|"cover"|"chapter_text"|"chapter_image"|"narration"|"ambient"|"outline"|"part_text"|"scene_image"|"avatars"|"intimate_scene"|"intimate_image","generation_step_status": "pending"|"running"|"waiting"|"done"|"failed"|"skipped","story_status": "draft"|"published","subscription_status": "active"|"canceled"|"past_due"|"expired","tag_kind": "representation"|"style"|"intensity","user_role": "reader"|"admin"
           }
           CompositeTypes: {
             [_ in never]: never
@@ -641,7 +641,7 @@ export const Constants = {
           }
         },"public": {
           Enums: {
-            "age_verification_status": ["pending", "self_declared", "verified", "rejected"],"asset_kind": ["image", "audio", "ambient"],"character_kind": ["individual", "couple"],"generation_status": ["running", "paused", "done", "failed", "canceled"],"generation_step_kind": ["bible", "cover", "chapter_text", "chapter_image", "narration", "ambient", "outline", "part_text", "scene_image"],"generation_step_status": ["pending", "running", "waiting", "done", "failed", "skipped"],"story_status": ["draft", "published"],"subscription_status": ["active", "canceled", "past_due", "expired"],"tag_kind": ["representation", "style", "intensity"],"user_role": ["reader", "admin"]
+            "age_verification_status": ["pending", "self_declared", "verified", "rejected"],"asset_kind": ["image", "audio", "ambient", "intimate_image"],"character_kind": ["individual", "couple"],"generation_status": ["running", "paused", "done", "failed", "canceled"],"generation_step_kind": ["bible", "cover", "chapter_text", "chapter_image", "narration", "ambient", "outline", "part_text", "scene_image", "avatars", "intimate_scene", "intimate_image"],"generation_step_status": ["pending", "running", "waiting", "done", "failed", "skipped"],"story_status": ["draft", "published"],"subscription_status": ["active", "canceled", "past_due", "expired"],"tag_kind": ["representation", "style", "intensity"],"user_role": ["reader", "admin"]
           }
         }
 } as const

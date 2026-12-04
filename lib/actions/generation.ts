@@ -7,30 +7,14 @@ import { requireAdmin } from "@/lib/data";
 import { createClient } from "@/lib/supabase/server";
 import { veniceEnabled, veniceModels } from "@/lib/venice/client";
 import { isAllowedTextModel } from "@/lib/ai/models";
-import { MAX_MINUTES, MIN_MINUTES, planParts } from "@/lib/ai/length";
+import { planParts } from "@/lib/ai/length";
+import { startGenerationSchema as startSchema } from "@/lib/ai/generation-form";
 import { createGenerationJob, runNextStep, type StepOutcome } from "@/lib/ai/pipeline";
 import type { FormState } from "@/lib/actions/auth";
 
-const startSchema = z.object({
-  theme: z.string().trim().min(10, "Descreva o tema com pelo menos 10 caracteres.").max(500),
-  context: z.string().trim().max(4000).optional().default(""),
-  /** Duração alvo da narração em minutos (o texto sai com ~150 palavras por minuto). */
-  minutes: z.coerce
-    .number()
-    .int("Duração em minutos inteiros.")
-    .min(MIN_MINUTES, `Duração mínima: ${MIN_MINUTES} minutos.`)
-    .max(MAX_MINUTES, `Duração máxima: ${MAX_MINUTES} minutos.`),
-  intensity: z.enum(["leve", "media", "intensa"]),
-  images: z.literal("on").optional(),
-  narration: z.literal("on").optional(),
-  ambient: z.literal("on").optional(),
-  text_model: z.string().trim().optional(),
-  /** Personagens já cadastradas que voltam nesta história (campo repetido `cast_ids` no formulário). */
-  castIds: z.array(z.uuid()).max(4, "Escolha no máximo 4 personagens do elenco.").default([]),
-});
-
 /**
- * Formulário do gerador. Campos: theme, context, minutes (3–60), intensity (leve|media|intensa),
+ * Formulário do gerador. Campos: theme, context, minutes (3 a maxMinutesFor(intensity): 60 na leve/média,
+ * 10 na intensa), intensity (leve|media|intensa),
  * images/narration/ambient ("on"), text_model, cast_ids (repetido). Sucesso: redireciona para /admin/gerar/<jobId>.
  */
 export async function startGeneration(_prev: FormState, formData: FormData): Promise<FormState> {
@@ -49,7 +33,7 @@ export async function startGeneration(_prev: FormState, formData: FormData): Pro
     if ((found ?? []).length !== d.castIds.length) return { error: "Alguma personagem do elenco não existe mais." };
   }
 
-  const length = planParts(d.minutes);
+  const length = planParts(d.minutes, d.intensity);
   let jobId: string;
   try {
     ({ jobId } = await createGenerationJob({

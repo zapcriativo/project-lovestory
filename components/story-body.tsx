@@ -1,10 +1,14 @@
 /* eslint-disable @next/next/no-img-element -- URLs assinadas e temporárias; não passam pelo otimizador. */
 import type { Block } from "@/lib/story-text";
 import { AudioPlayer } from "@/components/audio-player";
+import { IntimateImage } from "@/components/intimate-image";
 
-export type ResolvedAsset = { kind: "image" | "audio" | "ambient"; url: string; caption: string | null };
+/** `intimate`: imagem íntima do casal — aparece desfocada até a leitora tocar para ver. */
+export type ResolvedAsset = { kind: "image" | "audio" | "ambient"; url: string; caption: string | null; intimate?: boolean };
 
 export function StoryBody({ blocks, assets }: { blocks: Block[]; assets: Record<string, ResolvedAsset> }) {
+  // Ordem das imagens íntimas no texto (a intensa tem 2): o selo mostra "1 de 2", "2 de 2".
+  const intimateIds = blocks.flatMap((b) => (b.type === "asset" && assets[b.id]?.kind === "image" && assets[b.id]?.intimate ? [b.id] : []));
   return (
     <>
       {blocks.map((block, i) => {
@@ -25,6 +29,11 @@ export function StoryBody({ blocks, assets }: { blocks: Block[]; assets: Record<
             const asset = assets[block.id];
             // Som ambiente toca pelo botão do leitor, não no meio do texto.
             if (!asset || asset.kind === "ambient") return null;
+            if (asset.kind === "image" && asset.intimate) {
+              const position = intimateIds.indexOf(block.id) + 1;
+              const label = intimateIds.length > 1 && position > 0 ? `Imagem íntima ${position} de ${intimateIds.length}` : undefined;
+              return <IntimateImage key={i} src={asset.url} caption={asset.caption} label={label} />;
+            }
             if (asset.kind === "image") {
               return (
                 <figure key={i} className="my-8 -mx-4 md:mx-0">

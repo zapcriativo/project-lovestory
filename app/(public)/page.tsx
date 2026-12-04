@@ -3,7 +3,7 @@ import { buttonStyles, Icon } from "@/components/ui";
 
 const points = [
   { title: "Histórias inteiras, para ler ou ouvir", text: "Contos completos, de poucos minutos a uma noite inteira, com narração e uma voz para cada personagem." },
-  { title: "Comece de graça", text: "Com a conta grátis você lê o começo de todas as histórias e, todo mês, uma delas inteira, com narração." },
+  { title: "Comece de graça", text: "Com a conta grátis você lê o começo de todas as histórias, algumas delas inteiras com narração e, todo mês, mais uma." },
   { title: "Premium abre tudo", text: "Assinatura mensal libera o catálogo completo, texto e áudio. Cancelou? Seu progresso fica guardado." },
 ];
 

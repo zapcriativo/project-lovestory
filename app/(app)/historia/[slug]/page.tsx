@@ -1,13 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { getCurrentFreeStory, getLibraryEntry, getProgress, getStoryBySlug, requireViewer } from "@/lib/data";
+import { getCatalog, getCurrentFreeStory, getLibraryEntry, getProgress, getStoryBySlug, requireViewer } from "@/lib/data";
 import { formatDuration, formatReleaseDate } from "@/lib/format";
 import { fullPositionToSample } from "@/lib/access";
 import { StoryCover } from "@/components/story-cover";
 import { CharacterAvatar } from "@/components/character-avatar";
 import { FollowButton } from "@/components/follow-button";
-import { durationLabel, freeUntilLabel } from "@/components/story-meta";
+import { durationLabel, FreeBadge, freeKind, freeRing, freeUntilLabel, IntensityStars, intensityOf } from "@/components/story-meta";
 import { Badge, buttonStyles, Icon } from "@/components/ui";
 
 export async function generateMetadata({ params }: PageProps<"/historia/[slug]">): Promise<Metadata> {
@@ -26,8 +26,13 @@ export default async function StoryPage({ params }: PageProps<"/historia/[slug]"
   const [saved, progress] = await Promise.all([getLibraryEntry(viewer.id, story.id!), getProgress(viewer.id, story.id!)]);
   const isSample = access.level === "sample";
   const isFull = access.level === "full";
-  const freeStory = isSample ? await getCurrentFreeStory() : null;
+  // Na amostra, aponta caminhos para ler de graça: a grátis do mês e as sempre grátis.
+  const [freeStory, alwaysFree] = isSample ? await Promise.all([getCurrentFreeStory(), getCatalog({ alwaysFree: true })]) : [null, []];
   const otherFree = freeStory && freeStory.id !== story.id ? freeStory : null;
+  const hasAlwaysFree = alwaysFree.some((s) => s.id !== story.id);
+  const free = freeKind(story);
+  // Aberta de graça para esta conta (sem Premium): sempre grátis ou grátis do mês.
+  const openForFree = isFull && (access.reason === "always_free" || access.reason === "free_month");
 
   const pct = Math.round((progress?.position ?? 0) * 100);
   const samplePct = sampleRatio ? Math.round(fullPositionToSample(progress?.position ?? 0, sampleRatio) * 100) : pct;
@@ -38,6 +43,9 @@ export default async function StoryPage({ params }: PageProps<"/historia/[slug]"
   const duration = durationLabel(story);
   const until = freeUntilLabel(story.free_until);
   const expired = Boolean(viewer.subscription) && !viewer.hasPremium;
+  // A intensidade aparece em estrelas na meta; as demais tags seguem como chips.
+  const intensity = intensityOf(tags);
+  const chipTags = tags.filter((t) => t.kind !== "intensity");
   const kicker = tags.filter((t) => t.kind !== "intensity").map((t) => t.name.toUpperCase()).join(" • ");
 
   // Prévia de admin: rascunho ou agendada ainda não aparecem para as leitoras.
@@ -61,7 +69,9 @@ export default async function StoryPage({ params }: PageProps<"/historia/[slug]"
       ? `Continuar · ${pct}%`
       : pct >= 99
         ? "Ler de novo"
-        : "Ler agora";
+        : openForFree
+          ? "Ler grátis"
+          : "Ler agora";
 
   return (
     <div className="space-y-10 pt-6">
@@ -84,7 +94,7 @@ export default async function StoryPage({ params }: PageProps<"/historia/[slug]"
             story={story}
             priority
             sizes="(min-width: 768px) 300px, 70vw"
-            className={story.is_free_now ? "shadow-2xl shadow-black/50 ring-2 ring-amber/70" : "shadow-2xl shadow-black/50 ring-1 ring-line/60"}
+            className={`shadow-2xl shadow-black/50 ${freeRing(story) ?? "ring-1 ring-line/60"}`}
           />
           {isSample && (
             <span className="absolute right-3 top-3 rounded-full bg-night/85 p-2 text-cream" title="Só a amostra grátis">
@@ -108,11 +118,14 @@ export default async function StoryPage({ params }: PageProps<"/historia/[slug]"
                 {narrated ? " · com narração" : ""}
               </li>
             )}
-            {story.is_free_now && (
+            {intensity && (
+              <li className="inline-flex items-center">
+                <IntensityStars tags={tags} withLabel />
+              </li>
+            )}
+            {free && (
               <li>
-                <Badge tone="amber">
-                  <Icon name="gift" className="size-3.5" /> Grátis do mês{until ? ` até ${until}` : ""}
-                </Badge>
+                <FreeBadge story={story} withUntil />
               </li>
             )}
           </ul>
@@ -146,7 +159,16 @@ export default async function StoryPage({ params }: PageProps<"/historia/[slug]"
             </div>
           )}
 
-          {isFull && story.is_free_now && !viewer.hasPremium && (
+          {access.reason === "always_free" && (
+            <p className="flex items-start gap-2 rounded-xl border border-lilac/40 bg-lilac/10 px-4 py-3 text-sm text-cream">
+              <Icon name="unlock" className="mt-0.5 size-4 shrink-0 text-lilac" />
+              <span>
+                Esta história é grátis: está aberta inteira{narrated ? ", com narração," : ""} para todas as contas, sem prazo.
+              </span>
+            </p>
+          )}
+
+          {access.reason === "free_month" && (
             <p className="flex items-start gap-2 rounded-xl border border-amber/40 bg-amber/10 px-4 py-3 text-sm text-cream">
               <Icon name="gift" className="mt-0.5 size-4 shrink-0 text-amber" />
               <span>
@@ -178,13 +200,18 @@ export default async function StoryPage({ params }: PageProps<"/historia/[slug]"
                     <Icon name="gift" className="size-4 text-amber" /> Grátis do mês: {otherFree.title}
                   </Link>
                 )}
+                {hasAlwaysFree && (
+                  <Link href="/buscar?gratis=1" className="inline-flex items-center gap-1.5 text-cream underline-offset-2 hover:underline">
+                    <Icon name="unlock" className="size-4 text-lilac" /> Histórias grátis inteiras
+                  </Link>
+                )}
               </div>
             </div>
           )}
 
-          {tags.length > 0 && (
+          {chipTags.length > 0 && (
             <div className="flex flex-wrap gap-2">
-              {tags.map((t) => (
+              {chipTags.map((t) => (
                 <Link
                   key={t.slug}
                   href={`/buscar?tags=${t.slug}`}

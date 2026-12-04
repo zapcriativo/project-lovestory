@@ -2,8 +2,8 @@
 
 import { useActionState, useState } from "react";
 import { startGeneration } from "@/lib/actions/generation";
-import { estimateCostUsd } from "@/lib/ai/estimate";
-import { MAX_MINUTES, MIN_MINUTES, planParts } from "@/lib/ai/length";
+import { estimateCostUsd, hasIntimateMedia, intimateImageCount } from "@/lib/ai/estimate";
+import { maxMinutesFor, MIN_MINUTES, planParts, sceneImageFraction } from "@/lib/ai/length";
 import { wordsForMinutes } from "@/lib/story-text";
 import { buttonStyles, cx, FormMessage, Icon, inputStyles } from "@/components/ui";
 
@@ -19,6 +19,7 @@ export function GenerateForm({
   textModels,
   defaultTextModel,
   imageModel,
+  intimateImageModel,
   ttsModel,
   characters,
 }: {
@@ -27,22 +28,52 @@ export function GenerateForm({
   textModels: ModelOption[];
   defaultTextModel: string;
   imageModel: string;
+  /** Modelo da imagem íntima do casal (todas as intensidades). */
+  intimateImageModel: string;
   ttsModel: string;
   characters: { id: string; name: string; kind: "individual" | "couple"; status: "draft" | "published"; stories: number }[];
 }) {
   const [state, action, pending] = useActionState(startGeneration, null);
   const [castIds, setCastIds] = useState<string[]>([]);
   const [opts, setOpts] = useState({ minutes: 10, images: true, narration: true, ambient: true });
+  const [intensity, setIntensity] = useState<"leve" | "media" | "intensa">("media");
+  const intimate = hasIntimateMedia(intensity);
+  const intimateCount = intimateImageCount(intensity);
+  // Onde entra a imagem de cena: ~40% do texto; na intensa, na abertura (~12%), antes da cena íntima.
+  const scenePct = Math.round(sceneImageFraction(intensity) * 100);
+  const sceneWhere = intensity === "intensa" ? `na abertura (~${scenePct}% do texto)` : `depois de ~${scenePct}% do texto`;
+  const intimateLabel = intimateCount === 1 ? "1 imagem íntima" : `${intimateCount} imagens íntimas`;
+  // Aviso quando a troca de intensidade reduziu a duração ao teto dela (ex.: intensa até 10 min).
+  const [clampNotice, setClampNotice] = useState<string | null>(null);
+  // Teto por intensidade (intensa: 10 min), o mesmo da server action.
+  const MAX_MINUTES = maxMinutesFor(intensity);
   // Campo livre: pode ficar vazio/fora da faixa enquanto a pessoa digita; a estimativa usa o valor válido mais próximo.
   const [minutesText, setMinutesText] = useState("10");
   const typed = Number(minutesText);
   const minutesValid = Number.isInteger(typed) && typed >= MIN_MINUTES && typed <= MAX_MINUTES;
   const minutes = minutesValid ? typed : opts.minutes;
-  const plan = planParts(minutes);
-  const cost = estimateCostUsd({ ...opts, minutes, ambientSeconds }, { image: imageModel, tts: ttsModel });
+  const plan = planParts(minutes, intensity);
+  const cost = estimateCostUsd(
+    { ...opts, minutes, ambientSeconds, intensity },
+    { image: imageModel, tts: ttsModel, intimateImage: intimateImageModel },
+  );
   const setMinutes = (m: number) => {
     setMinutesText(String(m));
     setOpts({ ...opts, minutes: m });
+    setClampNotice(null);
+  };
+  const changeIntensity = (next: typeof intensity) => {
+    setIntensity(next);
+    const max = maxMinutesFor(next);
+    const current = Number(minutesText);
+    if (Number.isFinite(current) && current > max) {
+      setMinutesText(String(max));
+      setOpts({ ...opts, minutes: max });
+      setClampNotice(`${next === "intensa" ? "Intensa" : "Esta intensidade"}: até ${max} min. Ajustamos a duração.`);
+    } else {
+      if (opts.minutes > max) setOpts({ ...opts, minutes: max });
+      setClampNotice(null);
+    }
   };
 
   return (
@@ -130,6 +161,7 @@ export function GenerateForm({
               value={minutesText}
               onChange={(e) => {
                 setMinutesText(e.target.value);
+                setClampNotice(null);
                 const n = Number(e.target.value);
                 if (Number.isInteger(n) && n >= MIN_MINUTES && n <= MAX_MINUTES) setOpts({ ...opts, minutes: n });
               }}
@@ -137,14 +169,14 @@ export function GenerateForm({
               className={cx(inputStyles, "w-24")}
             />
             <div className="flex gap-1.5" role="group" aria-label="Atalhos de duração">
-              {SHORTCUTS.map((m) => (
+              {SHORTCUTS.filter((m) => m <= MAX_MINUTES).map((m) => (
                 <button
                   key={m}
                   type="button"
                   onClick={() => setMinutes(m)}
                   aria-pressed={minutesValid && typed === m}
                   className={cx(
-                    "min-h-9 rounded-full border px-3 text-sm transition",
+                    "min-h-9 rounded-full border px-3 text-sm transition-[border-color]",
                     minutesValid && typed === m ? "border-rose bg-rose font-semibold text-night" : "border-line text-cream hover:border-rose/70",
                   )}
                 >
@@ -156,12 +188,24 @@ export function GenerateForm({
           <span id="gen-minutes-hint" className={cx("block text-xs", minutesValid ? "text-muted" : "text-amber")}>
             {minutesValid
               ? `~${wordsForMinutes(minutes).toLocaleString("pt-BR")} palavras${plan.parts > 1 ? `, escritas em ${plan.parts} etapas` : ""}`
-              : `Entre ${MIN_MINUTES} e ${MAX_MINUTES} minutos.`}
+              : intensity === "intensa" && typed > MAX_MINUTES
+                ? `Intensa: até ${MAX_MINUTES} min.`
+                : `Entre ${MIN_MINUTES} e ${MAX_MINUTES} minutos.`}
           </span>
+          {clampNotice && minutesValid && (
+            <span role="status" className="block text-xs text-amber">
+              {clampNotice}
+            </span>
+          )}
         </div>
         <label className="block space-y-1.5">
           <span className="text-sm font-medium text-cream">Intensidade</span>
-          <select name="intensity" defaultValue="media" className={selectClass}>
+          <select
+            name="intensity"
+            value={intensity}
+            onChange={(e) => changeIntensity(e.target.value as typeof intensity)}
+            className={selectClass}
+          >
             <option value="leve">Leve</option>
             <option value="media">Média</option>
             <option value="intensa">Intensa</option>
@@ -187,8 +231,20 @@ export function GenerateForm({
         <legend className="mb-1 text-sm font-medium text-cream">Gerar também</legend>
         {(
           [
-            ["images", "Uma imagem de cena", "inserida depois de ~40% do texto (fora da amostra grátis)"],
-            ["narration", "Narração da história inteira", "vozes em português, só para quem tem acesso completo"],
+            [
+              "images",
+              intimate ? `Imagens: cena, ${intimateLabel} do casal e avatares` : "Imagem de cena e avatares",
+              intimate
+                ? `a cena entra ${sceneWhere} e ${intimateCount === 1 ? "a íntima entra no ponto da cena de sexo" : `as ${intimateCount} íntimas entram ao longo da cena de sexo`} (sempre fora da amostra grátis); cada personagem nova ganha um avatar`
+                : `a cena entra ${sceneWhere} (fora da amostra grátis); cada personagem nova ganha um avatar`,
+            ],
+            [
+              "narration",
+              "Narração da história inteira",
+              intimate
+                ? `vozes em português, com ${intensity === "intensa" ? "suspiros, respiração e gemidos" : "suspiros e respiração"} nos trechos íntimos, só para quem tem acesso completo`
+                : "vozes em português, só para quem tem acesso completo",
+            ],
             ["ambient", "Som ambiente", `${ambientSeconds}s em loop, a leitora liga e desliga`],
           ] as const
         ).map(([key, label, hint]) => (
@@ -208,10 +264,20 @@ export function GenerateForm({
       </fieldset>
 
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber/40 bg-amber/10 px-4 py-3 text-sm">
-        <span className="text-cream">
-          Custo estimado na Venice: <strong>~US$ {cost.toFixed(2)}</strong>
-          <span className="text-muted"> · {minutes} min</span>
-        </span>
+        {minutesValid ? (
+          <span className="text-cream">
+            Custo estimado na Venice: <strong>~US$ {cost.toFixed(2)}</strong>
+            <span className="text-muted">
+              {" "}
+              · {minutes} min · {intensity === "leve" ? "leve" : intensity === "media" ? "média" : "intensa"}
+            </span>
+          </span>
+        ) : (
+          // Duração fora da faixa: não mostra custo de uma duração que não vai ser gerada.
+          <span className="text-cream">
+            Custo estimado na Venice: <span className="text-amber">ajuste a duração ({MIN_MINUTES} a {MAX_MINUTES} min) para calcular</span>
+          </span>
+        )}
         <span className="text-xs text-muted">Leva alguns minutos. Mantenha a página aberta.</span>
       </div>
 

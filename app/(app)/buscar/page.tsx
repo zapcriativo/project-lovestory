@@ -17,14 +17,22 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
   const selected = typeof sp.tags === "string" ? sp.tags.split(",").filter(Boolean) : [];
   const selectedChars = typeof sp.personagens === "string" ? sp.personagens.split(",").filter((x) => /^[a-z0-9-]{1,80}$/.test(x)).slice(0, 12) : [];
   const origin = typeof sp.origem === "string" && isCountryCode(sp.origem.toUpperCase()) ? sp.origem.toUpperCase() : undefined;
-  // Sem planos por história nem "em andamento": o único filtro de acesso é a grátis do mês.
+  // Único filtro de acesso: "Grátis" (?gratis=1) = o que se lê inteiro sem assinar — a grátis do mês vigente
+  // e as sempre grátis. São duas consultas (o catálogo filtra uma coisa por vez), unidas sem repetir.
   const freeNow = sp.gratis === "1" ? "1" : undefined;
+  const base = { q, tags: selected, characters: selectedChars, origin };
 
   const [tags, characters, origins, stories] = await Promise.all([
     getTags(),
-    getCharacters(),
-    getOrigins(),
-    getCatalog({ q, tags: selected, freeNow: freeNow === "1", characters: selectedChars, origin }),
+    // Só protagonistas (personagens de apoio não viram filtro), como no Descobrir.
+    getCharacters({ protagonistsOnly: true }),
+    getOrigins({ protagonistsOnly: true }),
+    freeNow
+      ? Promise.all([getCatalog({ ...base, freeNow: true }), getCatalog({ ...base, alwaysFree: true })]).then(([month, always]) => {
+          const ids = new Set(month.map((s) => s.id));
+          return [...month, ...always.filter((s) => !ids.has(s.id))];
+        })
+      : getCatalog(base),
   ]);
 
   const href = (patch: { tags?: string[]; personagens?: string[]; origem?: string | null; gratis?: string }) => {
@@ -104,11 +112,13 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
           <div className="flex flex-wrap gap-2">
             <Chip href={href({ gratis: freeNow ? undefined : "1" })} active={!!freeNow}>
               <span className="inline-flex items-center gap-1.5">
-                <Icon name="gift" className="size-4" /> Grátis do mês
+                <Icon name="unlock" className="size-4" /> Grátis
               </span>
             </Chip>
           </div>
-          <p className="text-xs text-muted">A grátis do mês fica inteira, com narração, para todas as contas. As demais: amostra grátis ou Premium.</p>
+          <p className="text-xs text-muted">
+            Grátis: inteiras, com narração, para todas as contas (as marcadas como Grátis e a grátis do mês). As demais: amostra grátis ou Premium.
+          </p>
         </div>
       </div>
 
@@ -125,8 +135,10 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
         <div className="space-y-4 rounded-xl border border-line/60 bg-plum px-5 py-8 text-center">
           <p className="text-muted">
             {freeNow && !q && !selected.length && !selectedChars.length && !origin
-              ? "Não há grátis do mês agora. Volte no começo do próximo mês."
-              : "Nada encontrado. Tente tirar algum filtro."}
+              ? "Nenhuma história grátis agora. Volte em breve."
+              : hasFilters
+                ? "Nada encontrado. Tente tirar algum filtro."
+                : "Ainda não há histórias publicadas. Volte em breve."}
           </p>
           {hasFilters && (
             <Link href="/buscar" className={buttonStyles.outline}>
