@@ -141,10 +141,11 @@ export function Icon({ name, className = "size-5" }: { name: IconName; className
       return <svg viewBox="0 0 24 24" {...common}><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M3 10h18M8 3v4M16 3v4" /></svg>;
     case "mic":
       return <svg viewBox="0 0 24 24" {...common}><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>;
-    case "star":
-      return <svg viewBox="0 0 24 24" {...common}><path d="M12 3.5l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z" /></svg>;
-    case "star-filled":
-      return <svg viewBox="0 0 24 24" {...common} fill="currentColor"><path d="M12 3.5l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z" /></svg>;
+    // Coração com uma chama solta logo acima (o respiro entre os dois mantém a forma legível em 12-16 px).
+    case "heart-flame":
+      return <svg viewBox="0 0 24 24" {...common} fill="currentColor" strokeWidth={1}><path transform="translate(1.2 4.75) scale(.9)" d="M12 20s-8-5-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 9c0 6-8 11-8 11Z" /><path d="M12 8.6c-1.6 0-2.4-1-2.4-2.3 0-1.3.8-2.2 1.3-3.1.2.7.5.9.9.9.1-1.2.4-2.2 1-3.3.4 1.8 1.9 2.8 1.9 5.2 0 1.7-1 2.6-2.7 2.6Z" /></svg>;
+    case "heart-flame-outline":
+      return <svg viewBox="0 0 24 24" {...common} strokeWidth={1.6}><path transform="translate(1.2 4.75) scale(.9)" strokeWidth={1.8} d="M12 20s-8-5-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 9c0 6-8 11-8 11Z" /><path d="M12 8.6c-1.6 0-2.4-1-2.4-2.3 0-1.3.8-2.2 1.3-3.1.2.7.5.9.9.9.1-1.2.4-2.2 1-3.3.4 1.8 1.9 2.8 1.9 5.2 0 1.7-1 2.6-2.7 2.6Z" /></svg>;
     case "eye":
       return <svg viewBox="0 0 24 24" {...common}><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></svg>;
     case "music":
@@ -157,4 +158,4 @@ export function Icon({ name, className = "size-5" }: { name: IconName; className
 export type IconName =
   | "search" | "bell" | "user" | "bookmark" | "bookmark-filled" | "arrow-right" | "arrow-left" | "arrow-down"
   | "lock" | "unlock" | "play" | "pause" | "book" | "refresh" | "check" | "headphones" | "home" | "sparkle" | "users" | "heart" | "heart-filled"
-  | "clock" | "back-15" | "forward-15" | "gift" | "calendar" | "mic" | "star" | "star-filled" | "eye" | "eye-off" | "music" | "back-30" | "forward-30" | "x" | "image";
+  | "clock" | "back-15" | "forward-15" | "gift" | "calendar" | "mic" | "heart-flame" | "heart-flame-outline" | "eye" | "eye-off" | "music" | "back-30" | "forward-30" | "x" | "image";

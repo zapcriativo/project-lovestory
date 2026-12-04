@@ -5,6 +5,12 @@
 // num AudioBuffer e tocada por um GainNode — o fade é uma rampa no relógio do áudio (sem estalos, igual em todo
 // navegador). Bônus: a volta da faixa (a cena pode ser mais longa que a música) é emendada com crossfade.
 //
+// Plano B (sem CORS): o `fetch` da faixa é uma requisição entre origens (o app e o bucket S3 ficam em domínios
+// diferentes) e só funciona se o bucket devolver CORS. Sem CORS (ex.: bucket do Railway sem configuração) a
+// música falhava calada, enquanto o som ambiente (um <audio> comum, que não precisa de CORS) tocava normal.
+// Agora, se o download/decodificação falhar, a faixa toca num <audio> comum em loop, com a rampa de volume feita
+// por timer. No iPhone o `volume` do elemento não funciona; ali o plano B não liga (melhor sem música que alta).
+//
 // Regras do navegador: o AudioContext só pode começar dentro de um gesto (toque/clique). `unlock()` deve ser
 // chamado no handler do clique que liga o som (play da narração, botão do ambiente); depois disso, ligar e
 // desligar a música por código (tempo da narração, rolagem) funciona, inclusive no iOS.
@@ -30,6 +36,9 @@ export class SceneMusic {
   private offset = 0;
   private rewindOnStop = false;
   private stopTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Plano B: <audio> comum (sem Web Audio) e o timer da rampa de volume dele. */
+  private el: HTMLAudioElement | null = null;
+  private rampTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(private readonly url: string) {}
 
@@ -59,7 +68,8 @@ export class SceneMusic {
   set(volume: number, seconds: number, { rewind = false }: { rewind?: boolean } = {}) {
     if (volume === 0) {
       this.rewindOnStop = this.rewindOnStop || rewind;
-      if (this.rewindOnStop && this.voices.length === 0) {
+      if (this.rewindOnStop && (this.el ? this.el.paused : this.voices.length === 0)) {
+        if (this.el) this.el.currentTime = 0;
         this.offset = 0; // já estava parada
         this.rewindOnStop = false;
       }
@@ -73,6 +83,13 @@ export class SceneMusic {
   dispose() {
     this.failed = true;
     if (this.stopTimer) clearTimeout(this.stopTimer);
+    if (this.rampTimer) clearInterval(this.rampTimer);
+    if (this.el) {
+      this.el.pause();
+      this.el.removeAttribute("src");
+      this.el.load();
+      this.el = null;
+    }
     this.stopVoices();
     this.ctx?.close().catch(() => {});
     this.ctx = null;
@@ -80,10 +97,11 @@ export class SceneMusic {
   }
 
   private load() {
-    if (this.buffer || this.loading || !this.ctx) return;
+    if (this.buffer || this.el || this.loading || !this.ctx) return;
     this.loading = true;
     const ctx = this.ctx;
-    // Sem credenciais: a URL assinada do Storage já autoriza (e responde com CORS aberto).
+    // Sem credenciais: a URL assinada do S3 já autoriza. Mas o bucket precisa devolver CORS para este `fetch`;
+    // sem ele cai no plano B (<audio> comum), que não precisa.
     fetch(this.url)
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -95,14 +113,63 @@ export class SceneMusic {
         this.apply(); // pode ter sido pedida enquanto baixava
       })
       .catch(() => {
-        this.failed = true; // URL expirada, rede, formato: a leitura segue sem música
+        // Sem CORS no bucket, URL expirada, rede ou formato que o Web Audio não decodifica: tenta o plano B.
+        if (!this.useElement()) this.failed = true; // a leitura segue sem música
       })
       .finally(() => {
         this.loading = false;
       });
   }
 
+  /** Liga o plano B (<audio> comum). false se o navegador não deixa controlar o volume do elemento (iPhone). */
+  private useElement(): boolean {
+    if (this.failed || typeof window === "undefined") return false;
+    const el = new Audio();
+    el.loop = true;
+    el.preload = "auto";
+    el.volume = 0.5;
+    if (Math.abs(el.volume - 0.5) > 0.01) return false;
+    el.volume = 0;
+    el.addEventListener("error", () => {
+      this.failed = true; // não carregou nem como elemento
+      if (this.rampTimer) clearInterval(this.rampTimer);
+      this.rampTimer = null;
+    });
+    el.src = this.url;
+    this.el = el;
+    this.apply(); // pode ter sido pedida enquanto o download falhava
+    return true;
+  }
+
+  /** Plano B: rampa de volume do <audio> por timer (o `volume` do elemento não tem rampa própria). */
+  private applyElement() {
+    const el = this.el;
+    if (!el || this.failed) return;
+    if (this.rampTimer) clearInterval(this.rampTimer);
+    this.rampTimer = null;
+    const from = el.volume;
+    const to = this.target;
+    if (to > 0 && el.paused) el.play().catch(() => {});
+    const started = Date.now();
+    const total = this.rampSeconds * 1000;
+    const step = () => {
+      const k = Math.min(1, (Date.now() - started) / total);
+      el.volume = Math.min(1, Math.max(0, from + (to - from) * k));
+      if (k < 1) return;
+      if (this.rampTimer) clearInterval(this.rampTimer);
+      this.rampTimer = null;
+      if (to === 0) {
+        el.pause(); // guarda a posição para retomar; saiu da cena = recomeça
+        if (this.rewindOnStop) el.currentTime = 0;
+        this.rewindOnStop = false;
+      }
+    };
+    this.rampTimer = setInterval(step, 50);
+    step();
+  }
+
   private apply() {
+    if (this.el) return this.applyElement();
     const { ctx, out, buffer } = this;
     if (!ctx || !out || !buffer || this.failed) return;
     if (this.target > 0 && ctx.state !== "running") ctx.resume().catch(() => {});

@@ -320,18 +320,20 @@ describe("custo extra", () => {
     expect(intimateImageCount("intensa")).toBe(2);
     expect(intimateImageCount("outra")).toBe(0);
     expect(hasIntimateMedia("leve")).toBe(true);
-    // seedream-v4 (padrão) = US$ 0,05 por imagem; análise = US$ 0,008.
-    expect(intimateCostUsd({ intensity: "leve", images: true, narration: true })).toBeCloseTo(0.058, 5);
-    expect(intimateCostUsd({ intensity: "media", images: true, narration: true })).toBeCloseTo(0.058, 5);
-    expect(intimateCostUsd({ intensity: "intensa", images: true, narration: true })).toBeCloseTo(0.108, 5);
-    expect(intimateCostUsd({ intensity: "intensa", images: true, narration: true }, { intimateImage: "chroma" })).toBeCloseTo(0.028, 5);
+    // qwen-edit-uncensored (padrão, o caso esperado) = US$ 0,04 por imagem; análise = US$ 0,008.
+    expect(intimateCostUsd({ intensity: "leve", images: true, narration: true })).toBeCloseTo(0.048, 5);
+    expect(intimateCostUsd({ intensity: "media", images: true, narration: true })).toBeCloseTo(0.048, 5);
+    expect(intimateCostUsd({ intensity: "intensa", images: true, narration: true })).toBeCloseTo(0.088, 5);
+    // O fallback (seedream-v4, US$ 0,05) NÃO entra na estimativa: só no custo executado.
+    expect(intimateCostUsd({ intensity: "intensa", images: true, narration: true }, { intimateImage: "seedream-v4" })).toBeCloseTo(0.088, 5);
+    expect(intimateCostUsd({ intensity: "intensa", images: true, narration: true }, { intimateEdit: "chroma" })).toBeCloseTo(0.028, 5);
     // Sem imagens: só a análise (para os efeitos da narração); sem imagens nem narração: nada.
     expect(intimateCostUsd({ intensity: "leve", images: false, narration: true })).toBeCloseTo(0.008, 5);
     expect(intimateCostUsd({ intensity: "media", images: false, narration: true })).toBeCloseTo(0.008, 5);
     expect(intimateCostUsd({ intensity: "intensa", images: false, narration: false })).toBe(0);
     // Sem narração (com ela, as imagens do modo ouvir completam ~1 por minuto: o total de imagens não muda com a intensidade).
     const base = { minutes: 10, images: true, narration: false, ambient: false };
-    expect(estimateCostUsd({ ...base, intensity: "intensa" }) - estimateCostUsd({ ...base, intensity: "media" })).toBeCloseTo(0.05, 5);
+    expect(estimateCostUsd({ ...base, intensity: "intensa" }) - estimateCostUsd({ ...base, intensity: "media" })).toBeCloseTo(0.04, 5);
     expect(estimateCostUsd({ ...base, intensity: "leve" })).toBeCloseTo(estimateCostUsd({ ...base, intensity: "media" }), 5);
   });
 

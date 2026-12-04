@@ -83,7 +83,24 @@ Cria a conta pelo mesmo hash do login do app (`better-auth/crypto`), com data de
 1. Projeto `entrelinhas` → **New** → **Bucket**; escolha a região `iad`. (A região não pode ser mudada depois.)
 2. Abra o bucket → aba **Credentials**. Anote: **Endpoint** (ex.: `https://t3.storageapi.dev`), **Bucket** (nome S3, único globalmente; **não** é o nome exibido no Railway), **Region** (o que a aba mostrar; no exemplo da documentação é `auto`), **Access Key ID**, **Secret Access Key** e o estilo de URL.
 3. O bucket é privado (o Railway não tem bucket público) e usa endereço *virtual-hosted* por padrão, ou seja `S3_FORCE_PATH_STYLE=false`. Se a aba Credentials disser *path-style* (buckets antigos), use `true`.
-4. Um bucket só serve os três "buckets lógicos" do app, separados por prefixo da chave: `story-media/`, `covers/`, `character-avatars/`. Nada para configurar. O app não usa CORS nem leitura pública: capas e fotos saem pela rota `/media/...` (que lê o bucket), e áudio/imagens de história só por URL assinada depois de o banco confirmar o acesso.
+4. Um bucket só serve os três "buckets lógicos" do app, separados por prefixo da chave: `story-media/`, `covers/`, `character-avatars/`. Sem leitura pública: capas e fotos saem pela rota `/media/...` (que lê o bucket), e áudio/imagens de história só por URL assinada depois de o banco confirmar o acesso. **Configure CORS no bucket** (`GET`/`HEAD` a partir do domínio do site): a música da cena principal é baixada direto do bucket pelo navegador (Web Audio). Sem CORS ela cai num plano B (`<audio>` comum), que funciona no desktop e no Android, mas **no iPhone fica sem música**. Para conferir: `curl -I -H "Origin: https://<seu-site>" "<URL assinada da música>"` e procure `access-control-allow-origin`.
+
+## Importar o conteúdo do Supabase local (ambiente antigo)
+
+Só para quem ainda tem o conteúdo no Supabase local antigo (Docker `supabase_*_project-lovestory`) e precisa trazê-lo para o Postgres/S3 locais novos antes de rodar as seções 6 e 7. O script só LÊ o Supabase antigo e só escreve em destino local.
+
+```bash
+export LEGACY_DATABASE_URL='postgres://postgres:<senha local>@127.0.0.1:56322/postgres'
+export LEGACY_SUPABASE_URL='http://127.0.0.1:56321'
+export LEGACY_SUPABASE_SERVICE_KEY='<SUPABASE_SECRET_KEY do .env.local antigo>'   # chave de desenvolvimento local
+# backup ANTES (fora do repositório): SQL do schema public e todos os objetos do Storage
+docker exec supabase_db_project-lovestory pg_dump -U postgres -d postgres --schema=public --no-owner > ~/.entrelinhas-backup-supabase-local/public.sql
+node scripts/prod/import-legacy-supabase.mjs --backup-dir=$HOME/.entrelinhas-backup-supabase-local
+node scripts/prod/import-legacy-supabase.mjs            # dry-run (transação desfeita)
+node scripts/prod/import-legacy-supabase.mjs --apply    # grava e confere (pede o host: 127.0.0.1)
+```
+
+Copia (UUIDs preservados, upsert idempotente) `tags`, `characters`, `character_members`, `stories` (inclui rascunhos), `story_contents` (`sample` é recalculada), `story_assets`, `story_tags`, `story_characters` e `monthly_free_stories` (`created_by` vira NULL), e os arquivos referenciados (`covers/`, `story-media/`, `character-avatars/`) com a mesma chave do `lib/storage.ts`. Ignora pedaços temporários `tmp-*` e órfãos. **Não** copia perfis/contas, assinaturas, biblioteca, progresso, seguidas nem `generation_jobs/steps`. Confere contagem e hash por tabela e que cada referência existe no S3 novo. Destino padrão: `LOCAL_DATABASE_URL_SERVICE` e `LOCAL_S3_*` (os mesmos de `copy-content`/`copy-files`).
 
 ## 6. Copiar o conteúdo do banco local
 
@@ -137,7 +154,7 @@ Projeto na Vercel → **Settings** → **Environment Variables**. Marque como **
 | `BILLING_PROVIDER` | `fake` **só em Preview**. Em **Production** o código **recusa** o provedor fake (`VERCEL_ENV=production`): a página de assinatura fica indisponível até existir um gateway real. Não force o fake em produção | não |
 | `PREMIUM_PRICE_CENTS` | Preço do Premium em centavos (ex.: `1990`) | não |
 | `VENICE_API_KEY` | Só se for gerar conteúdo **pela Vercel** (veja a seção 10; no MVP o recomendado é não colocar) | **sim** |
-| `VENICE_TEXT_MODEL`, `VENICE_IMAGE_MODEL`, `VENICE_INTIMATE_IMAGE_MODEL`, `VENICE_TTS_MODEL`, `VENICE_TTS_VOICE`, `VENICE_TTS_LANGUAGE`, `VENICE_TTS_CONCURRENCY`, `VENICE_TTS_CHARACTER_STYLE`, `VENICE_SFX_MODEL`, `VENICE_SFX_SECONDS`, `VENICE_MUSIC_MODEL`, `VENICE_MUSIC_SECONDS` | Opcionais; vazio = padrão do código. Só têm efeito com `VENICE_API_KEY` | não |
+| `VENICE_TEXT_MODEL`, `VENICE_IMAGE_MODEL` (capa e avatares), `VENICE_SCENE_IMAGE_MODEL` (cenas e modo ouvir; padrão `flux-2-pro`), `VENICE_INTIMATE_EDIT_MODEL` (cena de sexo a partir dos avatares; padrão `qwen-edit-uncensored`), `VENICE_INTIMATE_IMAGE_MODEL` (fallback da cena de sexo; padrão `seedream-v4`), `VENICE_TTS_MODEL`, `VENICE_TTS_VOICE`, `VENICE_TTS_LANGUAGE`, `VENICE_TTS_CONCURRENCY`, `VENICE_TTS_CHARACTER_STYLE`, `VENICE_SFX_MODEL`, `VENICE_SFX_SECONDS`, `VENICE_MUSIC_MODEL`, `VENICE_MUSIC_SECONDS` | Opcionais; vazio = padrão do código. Só têm efeito com `VENICE_API_KEY` | não |
 
 **NÃO coloque em produção:**
 

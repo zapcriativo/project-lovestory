@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { CatalogStory } from "@/lib/data";
 import { StoryCover } from "@/components/story-cover";
-import { durationLabel, freeUntilLabel, IntensityStars } from "@/components/story-meta";
+import { durationLabel, freeUntilLabel, IntensityFlames } from "@/components/story-meta";
 import { Badge, buttonStyles, cx, Icon } from "@/components/ui";
 
 /**
@@ -63,7 +63,7 @@ export function FreeMonthFeature({
             <Link href={`/ler/${story.slug}`} className="inline-flex items-center gap-1.5 text-sm font-semibold text-amber hover:underline">
               {readLabel} <Icon name="arrow-right" className="size-4" />
             </Link>
-            <IntensityStars tags={story.tags} size="xs" />
+            <IntensityFlames tags={story.tags} size="xs" />
           </div>
         </div>
       </section>
@@ -100,7 +100,7 @@ export function FreeMonthFeature({
                 {story.has_narration ? " com narração" : ""}
               </span>
             )}
-            <IntensityStars tags={story.tags} withLabel />
+            <IntensityFlames tags={story.tags} withLabel />
             {!hasPremium && <span className="text-amber">Inteira para todas as contas, sem assinatura</span>}
           </p>
           {actions}

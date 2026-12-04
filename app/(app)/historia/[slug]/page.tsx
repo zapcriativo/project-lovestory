@@ -7,7 +7,7 @@ import { fullPositionToSample } from "@/lib/access";
 import { StoryCover } from "@/components/story-cover";
 import { CharacterAvatar } from "@/components/character-avatar";
 import { FollowButton } from "@/components/follow-button";
-import { durationLabel, FreeBadge, freeKind, freeRing, freeUntilLabel, IntensityStars, intensityOf } from "@/components/story-meta";
+import { durationLabel, FreeBadge, freeKind, freeRing, freeUntilLabel, IntensityFlames, intensityOf } from "@/components/story-meta";
 import { Badge, buttonStyles, Icon } from "@/components/ui";
 
 export async function generateMetadata({ params }: PageProps<"/historia/[slug]">): Promise<Metadata> {
@@ -43,7 +43,7 @@ export default async function StoryPage({ params }: PageProps<"/historia/[slug]"
   const duration = durationLabel(story);
   const until = freeUntilLabel(story.free_until);
   const expired = Boolean(viewer.subscription) && !viewer.hasPremium;
-  // A intensidade aparece em estrelas na meta; as demais tags seguem como chips.
+  // A intensidade aparece em corações em chamas na meta; as demais tags seguem como chips.
   const intensity = intensityOf(tags);
   const chipTags = tags.filter((t) => t.kind !== "intensity");
   const kicker = tags.filter((t) => t.kind !== "intensity").map((t) => t.name.toUpperCase()).join(" • ");
@@ -120,7 +120,7 @@ export default async function StoryPage({ params }: PageProps<"/historia/[slug]"
             )}
             {intensity && (
               <li className="inline-flex items-center">
-                <IntensityStars tags={tags} withLabel />
+                <IntensityFlames tags={tags} withLabel />
               </li>
             )}
             {free && (

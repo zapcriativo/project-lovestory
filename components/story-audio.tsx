@@ -123,7 +123,9 @@ export function StoryAudio({
       const music = musicRef.current; // só existe depois do primeiro gesto que ligou o som
       if (!music || sceneFrom === null) return;
       const narrating = Boolean(narrationSrc) && narratingRef.current;
-      const timed = narrating && sceneStart !== null && sceneEnd !== null;
+      // Com narração e segundos da cena, a posição da narração decide, tocando ou pausada (pausar no meio da cena
+      // mantém a música no ponto em que estava; sem isso a pausa contaria como "fora da cena" e a faixa recomeçaria).
+      const timed = Boolean(narrationSrc) && sceneStart !== null && sceneEnd !== null;
       const inScene = timed ? timeRef.current >= sceneStart && timeRef.current < sceneEnd : readingSceneRef.current;
       const long = timed && sceneEstimated;
       if (soundActive() && inScene) {

@@ -2,6 +2,7 @@
 import { z } from "zod";
 import { MAX_CHOSEN_TAGS } from "@/lib/ai/tags";
 import { MAX_MINUTES, MIN_MINUTES, maxMinutesFor } from "@/lib/ai/length";
+import { isActId, MAX_ACTS } from "@/lib/ai/acts";
 
 export const startGenerationSchema = z.object({
   theme: z.string().trim().min(10, "Descreva o tema com pelo menos 10 caracteres.").max(500),
@@ -21,6 +22,15 @@ export const startGenerationSchema = z.object({
   castIds: z.array(z.uuid()).max(4, "Escolha no máximo 4 personagens do elenco.").default([]),
   /** Tags de representação/estilo escolhidas pelo editor (campo repetido `tag_slugs`). Existência e tipo são checados na action. */
   tagSlugs: z.array(z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, "Tag inválida.")).max(MAX_CHOSEN_TAGS, `Escolha no máximo ${MAX_CHOSEN_TAGS} tags.`).default([]),
+  /**
+   * Atos e posições da cena íntima, NA ORDEM em que a história deve percorrê-los (campo repetido `acts`; ids de
+   * ACT_OPTIONS em lib/ai/acts.ts). Vazio = a action sorteia o padrão (4 atos, o 1º sempre sexo oral).
+   */
+  acts: z
+    .array(z.string().trim())
+    .max(MAX_ACTS, `Escolha no máximo ${MAX_ACTS} atos e posições.`)
+    .refine((list) => list.every(isActId), "Ato ou posição inválido.")
+    .default([]),
 }).refine((d) => d.minutes <= maxMinutesFor(d.intensity), {
   // Só a intensa tem teto menor que o geral (abertura curta, cena longa, desfecho curto).
   path: ["minutes"],

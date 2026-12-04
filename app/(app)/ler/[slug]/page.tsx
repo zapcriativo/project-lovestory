@@ -6,7 +6,7 @@ import { parseStoryText } from "@/lib/story-text";
 import { StoryBody } from "@/components/story-body";
 import { ReaderProgress } from "@/components/reader-progress";
 import { StoryAudio } from "@/components/story-audio";
-import { durationLabel, FreeBadge, freeKind, IntensityStars, storyMinutes } from "@/components/story-meta";
+import { durationLabel, FreeBadge, freeKind, IntensityFlames, storyMinutes } from "@/components/story-meta";
 import { Badge, buttonStyles, Icon } from "@/components/ui";
 
 export async function generateMetadata({ params }: PageProps<"/ler/[slug]">): Promise<Metadata> {
@@ -78,7 +78,7 @@ export default async function ReaderPage({ params, searchParams }: PageProps<"/l
               <Icon name={story.has_narration ? "headphones" : "clock"} className="size-3.5" /> {duration}
             </span>
           )}
-          <IntensityStars tags={tags} size="xs" />
+          <IntensityFlames tags={tags} size="xs" />
         </div>
         <h1 className="font-serif text-4xl leading-tight text-cream md:text-5xl">{story.title}</h1>
         {protagonists.length > 0 && (

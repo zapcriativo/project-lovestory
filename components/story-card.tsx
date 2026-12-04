@@ -1,21 +1,21 @@
 import Link from "next/link";
 import type { StoryRow } from "@/lib/data";
 import { StoryCover } from "@/components/story-cover";
-import { DurationPill, FreeBadge, freeKind, freeRing, IntensityStars } from "@/components/story-meta";
+import { DurationPill, FreeBadge, freeKind, freeRing, IntensityFlames } from "@/components/story-meta";
 import { Icon } from "@/components/ui";
 
 export type StoryCardStory = Pick<
   StoryRow,
   "slug" | "title" | "cover_path" | "cover_alt" | "is_free_now" | "always_free" | "narration_seconds" | "target_minutes" | "word_count" | "has_narration"
 > & {
-  /** Tags da história; só a de intensidade é usada aqui (estrelas). Sem tags, as estrelas não aparecem. */
+  /** Tags da história; só a de intensidade é usada aqui (corações em chamas). Sem tags, eles não aparecem. */
   tags?: { slug: string; name: string; kind: string }[];
 };
 
 /**
  * Cartão do catálogo. `locked` = a pessoa só tem a amostra grátis (cadeado no canto).
  * Selo no canto: "Grátis" (sempre grátis, lilás) ou "Grátis do mês" (âmbar); com selo, sem cadeado.
- * Abaixo da capa: duração (fone quando há narração), intensidade em estrelas e, opcionalmente, um rodapé (progresso, motivo).
+ * Abaixo da capa: duração (fone quando há narração), intensidade em corações em chamas e, opcionalmente, um rodapé (progresso, motivo).
  */
 export function StoryCard({ story, locked, footer }: { story: StoryCardStory; locked?: boolean; footer?: React.ReactNode }) {
   const free = freeKind(story) !== null;
@@ -41,7 +41,7 @@ export function StoryCard({ story, locked, footer }: { story: StoryCardStory; lo
       <div className="flex min-h-5 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-0.5">
         <span className="inline-flex items-center gap-2">
           <DurationPill story={story} narrated={story.has_narration} />
-          <IntensityStars tags={story.tags} size="xs" />
+          <IntensityFlames tags={story.tags} size="xs" />
         </span>
         {locked && !free && <span className="text-[11px] text-muted">Amostra</span>}
       </div>

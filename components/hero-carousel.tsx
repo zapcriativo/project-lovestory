@@ -3,7 +3,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import { useEffect, useState } from "react";
-import { IntensityStars } from "@/components/story-meta";
+import { IntensityFlames } from "@/components/story-meta";
 import { buttonStyles, cx, Icon } from "@/components/ui";
 
 export type HeroSlide = {
@@ -20,7 +20,7 @@ export type HeroSlide = {
   locked?: boolean;
   /** História sempre grátis (selo "Grátis"). */
   alwaysFree?: boolean;
-  /** Tags da história (só a de intensidade é usada: estrelas na meta). */
+  /** Tags da história (só a de intensidade é usada: corações em chamas na meta). */
   tags?: { slug: string; name: string; kind: string }[];
 };
 
@@ -76,7 +76,7 @@ export function HeroCarousel({ slides }: { slides: HeroSlide[] }) {
                   <Icon name="clock" className="size-4" /> {slide.meta}
                 </span>
               )}
-              <IntensityStars tags={slide.tags} withLabel />
+              <IntensityFlames tags={slide.tags} withLabel />
               {slide.alwaysFree && (
                 <span className="inline-flex items-center gap-1.5 font-medium text-lilac">
                   <Icon name="unlock" className="size-4" /> Grátis, inteira

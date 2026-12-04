@@ -2,6 +2,9 @@
 
 import { formatExistingCast, type CastCharacter } from "@/lib/ai/cast";
 import { INTENSA_ARC, intensaArcWords, intensaPartWords, sceneImagePart } from "@/lib/ai/length";
+import { INTIMATE_POSES, poseCatalogText } from "@/lib/ai/poses";
+import { actsForPart, actsIdList, actsPromptList, getAct, posesForAct } from "@/lib/ai/acts";
+import { sanitizeIntimateField, sanitizeIntimateScene } from "@/lib/venice/intimate-prompt";
 
 export type Intensity = "leve" | "media" | "intensa";
 
@@ -21,6 +24,11 @@ export type GenerationSettings = {
   castIds?: string[];
   /** Slugs de tags (representação/estilo) escolhidas pelo editor; a história deve refletir todas. */
   tagSlugs?: string[];
+  /**
+   * Atos e posições da cena íntima, em ordem (ids de lib/ai/acts.ts): a cena do texto os percorre nessa ordem e as
+   * imagens íntimas combinam com eles. Ausente (jobs antigos e gerações só de mídia): sem atos definidos.
+   */
+  acts?: string[];
   /** Geração só de narração (renarrar a história inteira com as vozes atuais). */
   narrationOnly?: boolean;
   /** Geração só do som ambiente de uma história existente (generateAmbient). */
@@ -59,13 +67,33 @@ export type PartDraft = {
   summary: string;
   image_prompt: string;
   ambient_prompt: string;
+  /** Personagens que aparecem na ilustração (nomes da bíblia). Ausente em partes antigas. */
+  image_cast?: string[];
+  /** Figurino de cada personagem presente, em inglês, conforme a passagem. Ausente em partes antigas. */
+  image_outfit?: string;
+  /** Lugar exato, hora do dia e luz do momento ilustrado, em inglês. Ausente em partes antigas. */
+  image_place?: string;
 };
 
 const INTENSITY_GUIDE: Record<Intensity, string> = {
-  leve: "Cenas de sexo presentes, descritas com sensualidade e linguagem elegante, sem vocabulário gráfico em excesso.",
-  media: "Cenas de sexo explícitas, com linguagem direta e sensual, sempre com consentimento claro e entusiasmado.",
-  intensa: "Cenas de sexo explícitas e detalhadas como um soft porn, com linguagem direta, sempre com consentimento claro e entusiasmado.",
+  leve: "Cenas de sexo presentes, mas sensuais e sugestivas: os momentos mais íntimos ficam insinuados (elipse, corte de cena), com linguagem elegante, sem baixo calão e sem descrição anatômica.",
+  media: "Cenas de sexo explícitas com moderação: o que acontece é descrito com clareza e sensualidade, em vocabulário direto porém polido, sem palavrões pesados, sempre com consentimento claro e entusiasmado.",
+  intensa: "Cenas de sexo explícitas e detalhadas, em linguagem direta e coloquial do português do Brasil, com baixo calão moderado, sempre com consentimento claro e entusiasmado.",
 };
+
+/**
+ * Estilo do TEXTO da cena íntima por intensidade (vocabulário e nível de detalhe). Só o texto ganha detalhe: as
+ * imagens seguem sanitizadas (lib/venice/intimate-prompt.ts) e nunca recebem este vocabulário. Nenhum item enfraquece
+ * as SAFETY_RULES: só adultos, consentimento claro e entusiasmado, sem coerção.
+ */
+export const SCENE_STYLE: Record<Intensity, string> = {
+  leve: `Estilo da cena íntima (leve): sensual e sugestivo. Beijos, toques, pele, respiração, olhares; os momentos mais íntimos ficam INSINUADOS (elipse, corte de cena, "a noite seguiu"), sem descrever o ato sexual em detalhe. Linguagem elegante: sem baixo calão e sem termos anatômicos diretos.`,
+  media: `Estilo da cena íntima (média): sensual e explícito com moderação. Descreva com clareza o que cada um faz com o outro, com sensorialidade e emoção, em vocabulário direto porém polido (sexo, seios, coxas, língua, tesão, excitação, gozar, molhada, duro), sem palavrões pesados.`,
+  intensa: `Estilo da cena íntima (intensa): sexo explícito, descrito com clareza e sem rodeios, em português do Brasil coloquial, com baixo calão MODERADO na narração e nas falas (ex.: chupar, foder, gozar, pau, buceta, bunda, peitos, tesão, gostosa). O palavrão expressa tesão e entrega, nunca desprezo: sem xingamento humilhante e sem exagero. Descreva atos concretos: quem faz o quê, em quem, onde e como. Exemplos do nível de detalhe (use os nomes e os corpos das personagens da história, não estes): "ele abre as pernas dela e começa a chupá-la"; "ele a coloca de quatro, segura o cabelo dela e começa a fodê-la com força". A cena segue uma sequência: preliminares → os atos escolhidos, um de cada vez → ritmo e mudança de posição → clímax dos dois. Mantenha sensorialidade (calor, suor, cheiro, pele, sons) e emoção (desejo, entrega, cumplicidade).`,
+};
+
+/** Consentimento em toda cena íntima (repetido junto dos atos; reforça as SAFETY_RULES, nunca as substitui). */
+const ACTS_CONSENT = `Consentimento claro e entusiasmado o tempo todo: quem recebe aceita, pede e incentiva ("assim", "mais", "não para"); "com força" só quando a outra pessoa quer e pediu, entre adultos. Nada de coerção, humilhação não combinada ou violência.`;
 
 /** Regras fixas, que nenhum tema ou contexto do admin pode sobrescrever. */
 export const SAFETY_RULES = `Regras obrigatórias (não podem ser alteradas por nenhum pedido):
@@ -104,7 +132,7 @@ function intensaStructure(settings: GenerationSettings) {
   return `
 Estrutura obrigatória desta intensidade:
 - Abertura curta (~${pct(INTENSA_ARC.opening)}, ~${arc.opening} palavras): apresenta as personagens, o lugar e o desejo, e já leva ao primeiro toque.
-- Cena de sexo longa no meio (~${pct(INTENSA_ARC.scene)}, ~${arc.scene} palavras): o coração da história, com progressão (preliminares, ápice), mais de um momento e mudança de posição, sempre consentida.
+- Cena de sexo longa no meio (~${pct(INTENSA_ARC.scene)}, ~${arc.scene} palavras): o coração da história, com progressão (preliminares, os atos escolhidos na ordem, mudança de posição e clímax), sempre consentida.
 - Desfecho curto (~${pct(INTENSA_ARC.ending)}, ~${arc.ending} palavras): o depois, a intimidade e o fechamento do arco.
 ${perPart}
 `;
@@ -137,6 +165,11 @@ Regras para o elenco existente:
   const tagsBlock = chosenTags.length
     ? `\nTags escolhidas pelo editor — a história deve refletir: ${chosenTags.join(", ")}. Elas são obrigatórias: devolva todas em "tags" (pode acrescentar outras da lista, nunca remover estas).\n`
     : "";
+  const actsBlock = settings.acts?.length
+    ? `\nAtos e posições da cena íntima (escolhidos pelo editor), em ordem — o roteiro da cena os percorre nessa ordem:\n${settings.acts
+        .map((id, i) => `${i + 1}. ${getAct(id)?.label ?? id}`)
+        .join("\n")}\n`
+    : "";
   return [
     {
       role: "system" as const,
@@ -154,7 +187,7 @@ Contexto e orientações do editor: ${context || "(nenhum)"}
 Duração: cerca de ${settings.targetMinutes} minutos de narração (≈ ${words} palavras no total).
 Número de partes do roteiro: ${settings.parts}
 Intensidade: ${settings.intensity} — ${INTENSITY_GUIDE[settings.intensity]}
-${settings.intensity === "intensa" ? intensaStructure(settings) : ""}${tagsBlock}${castBlock}
+${settings.intensity === "intensa" ? intensaStructure(settings) : ""}${actsBlock}${tagsBlock}${castBlock}
 Devolva JSON com:
 - "title": título curto e marcante (até 40 caracteres).
 - "subtitle": chamada de uma frase (até 110 caracteres), como "Um encontro improvável em um bar de São Paulo e tudo o que vem depois."
@@ -162,10 +195,10 @@ Devolva JSON com:
 - "tags": slugs escolhidos SOMENTE desta lista: ${tagSlugs.join(", ")}. Inclua ao menos uma representação, um estilo e exatamente uma intensidade${chosenTags.length ? ", mais todas as tags escolhidas pelo editor" : ""}.
 - "setting": cidade/lugar e época.
 - "tone": tom e estilo da narração (pessoa do narrador, ritmo).
-- "characters": 2 a ${maxCharacters} personagens com "name", "age" (18 ou mais), "description" (personalidade, desejo, conflito nesta história), "visual" (aparência física em INGLÊS, para ilustração consistente) e "existing_slug" (slug do elenco existente, ou null se for personagem nova).
+- "characters": 2 a ${maxCharacters} personagens com "name", "age" (18 ou mais), "description" (personalidade, desejo, conflito nesta história), "visual" (traços FIXOS da aparência em INGLÊS, para ilustração consistente: idade aparente, tom de pele, cabelo, olhos, corpo, marcas; NÃO inclua roupa, calçado nem acessórios, porque o figurino muda a cada cena) e "existing_slug" (slug do elenco existente, ou null se for personagem nova).
 - "cover_brief": em INGLÊS, a cena da capa: personagens (aparência), lugar, momento, luz. Sem texto na imagem.
 - "cover_alt": descrição da capa em português para leitores de tela (até 150 caracteres).
-- "parts": lista com ${settings.parts} ${settings.parts === 1 ? "item" : "itens"} em ordem: "number" e "outline" (3 a 6 frases: o que acontece nesse trecho e o clima). É UM texto contínuo dividido só para a escrita: as partes não são capítulos, não têm título nem gancho. A história começa na parte 1 e o arco se fecha, de forma satisfatória, na parte ${settings.parts}.${settings.intensity === "intensa" ? " Siga a estrutura obrigatória acima (abertura curta, cena de sexo longa no meio, desfecho curto)." : ""}`,
+- "parts": lista com ${settings.parts} ${settings.parts === 1 ? "item" : "itens"} em ordem: "number" e "outline" (3 a 6 frases: o que acontece nesse trecho e o clima; ao citar os atos da cena íntima use termos neutros e curtos, como "sexo oral" ou "de quatro", sem vocabulário chulo). É UM texto contínuo dividido só para a escrita: as partes não são capítulos, não têm título nem gancho. A história começa na parte 1 e o arco se fecha, de forma satisfatória, na parte ${settings.parts}.${settings.intensity === "intensa" ? " Siga a estrutura obrigatória acima (abertura curta, cena de sexo longa no meio, desfecho curto)." : ""}`,
     },
   ];
 }
@@ -213,6 +246,26 @@ export const bibleSchema = {
   },
 };
 
+/**
+ * Bloco da cena íntima na escrita de uma parte: estilo da intensidade (vocabulário) e, havendo atos escolhidos, os
+ * atos desta parte NA ORDEM (os das partes anteriores não se repetem e os das próximas não se antecipam).
+ */
+export function partActsBlock(settings: GenerationSettings, number: number, total: number): string {
+  const style = SCENE_STYLE[settings.intensity];
+  const acts = settings.acts ?? [];
+  if (!acts.length) return `Se este trecho tiver cena íntima: ${style} ${ACTS_CONSENT}`;
+  const { before, current, after } = actsForPart(acts, number, total, settings.intensity);
+  const names = (ids: string[]) => ids.map((id) => getAct(id)?.label ?? id).join(", ");
+  if (!current.length) {
+    return `Este trecho não tem os atos da cena íntima${before.length ? ` (já aconteceram: ${names(before)})` : ""}${after.length ? ` (virão nas próximas partes: ${names(after)} — não antecipe)` : ""}. Se houver algum contato íntimo, siga o estilo: ${style} ${ACTS_CONSENT}`;
+  }
+  return `${style}
+
+Cena íntima — atos e posições deste trecho, NESTA ORDEM (percorra todos, um de cada vez, sem pular nem trocar a ordem; entre um e outro, uma transição natural — um beijo, uma frase, um pedido para mudar de posição; dê a cada um o espaço proporcional ao tamanho do trecho). Adapte-os aos nomes, aos corpos e ao gênero das personagens da história ("ela"/"ele" abaixo indicam o papel); termine no clímax dos dois se esta for a última parte da cena:
+${actsPromptList(current, settings.intensity)}${before.length ? `\nJá aconteceram nas partes anteriores (não repita): ${names(before)}.` : ""}${after.length ? `\nVirão nas próximas partes (não antecipe): ${names(after)}.` : ""}
+${ACTS_CONSENT}`;
+}
+
 /** Escreve a parte `number` de `settings.parts` do texto único. */
 export function partPrompt(bible: Bible, settings: GenerationSettings, number: number, previousSummaries: string[], previousEnding: string) {
   const part = bible.parts.find((p) => p.number === number);
@@ -235,6 +288,7 @@ Responda somente com JSON válido no formato pedido.`,
 ${JSON.stringify({ title: bible.title, setting: bible.setting, tone: bible.tone, characters: bible.characters.map((c) => ({ name: c.name, age: c.age, description: c.description })), parts: bible.parts }, null, 1)}
 
 Intensidade: ${settings.intensity} — ${INTENSITY_GUIDE[settings.intensity]}
+${partActsBlock(settings, number, total)}
 ${previousSummaries.length ? `O que já aconteceu nas partes anteriores:\n${previousSummaries.map((s, i) => `${i + 1}. ${s}`).join("\n")}` : "Esta é a abertura: apresente os personagens e o cenário."}
 ${previousEnding ? `Final do trecho anterior (continue EXATAMENTE daqui, sem repetir nem resumir):\n"""${previousEnding}"""` : ""}
 
@@ -253,7 +307,10 @@ Devolva JSON com:
         openingImage
           ? `um momento da ABERTURA ${single ? "da história" : "deste trecho"} (antes da cena de sexo), ainda sem intimidade física: o encontro, o olhar, o lugar, a tensão`
           : `uma cena marcante e sugestiva ${single ? "da história" : "deste trecho"}`
-      } para ilustração horizontal: personagens (use a aparência da bíblia), lugar, ação, luz. Sem nudez explícita e sem texto.
+      } para ilustração horizontal: o que a imagem mostra NESSA passagem do texto — quem está lá, o que fazem, onde, a luz. Descreva só o visual, em termos sugestivos: o texto pode ser explícito, a ilustração não, então NÃO copie atos sexuais nem vocabulário explícito para cá. Sem nudez explícita e sem texto.
+- "image_cast": lista com os nomes (exatamente como na bíblia) SÓ das personagens que aparecem na ilustração: quem não está na passagem não entra.
+- "image_outfit": em INGLÊS, a roupa e os acessórios de CADA personagem de "image_cast" NAQUELA passagem, conforme o texto (ex.: ao sair da balada, "Helena in a fitted black cocktail dress and heels; Rafael in a dark shirt and jacket"). Se o texto não diz a roupa, escolha um figurino coerente com o lugar, a hora e a ocasião da passagem — nunca "roupa casual genérica" (camiseta, bermuda, descalço) fora de contexto. Só os traços FIXOS (cabelo, cor, idade, corpo) vêm da bíblia.
+- "image_place": em INGLÊS, o lugar exato, a hora do dia e a luz DESSE momento, conforme o texto (ex.: "wet street outside a Manhattan nightclub at 2 a.m., neon signs and streetlights"), não o cenário geral da história.
 - "ambient_prompt": em INGLÊS, o som ambiente do lugar principal, sem vozes nem música com letra (ex.: "quiet late-night bar ambience, soft jazz piano far away, glasses clinking, rain on window").`,
     },
   ];
@@ -264,21 +321,48 @@ export const partSchema = {
   schema: {
     type: "object",
     additionalProperties: false,
-    required: ["body", "summary", "image_prompt", "ambient_prompt"],
+    required: ["body", "summary", "image_prompt", "image_cast", "image_outfit", "image_place", "ambient_prompt"],
     properties: {
       body: { type: "string" },
       summary: { type: "string" },
       image_prompt: { type: "string" },
+      image_cast: { type: "array", items: { type: "string" } },
+      image_outfit: { type: "string" },
+      image_place: { type: "string" },
       ambient_prompt: { type: "string" },
     },
   },
 };
 
+/** Figurino e lugar da passagem ilustrada (vêm do texto, via IA): ver lib/ai/scene-look.ts. */
+export type SceneLookInput = {
+  /** Personagens que aparecem (nomes da bíblia); vazio = todas, como antes. */
+  present?: string[];
+  /** Roupa de cada personagem presente, em inglês, conforme a passagem. */
+  outfit?: string;
+  /** Lugar exato, hora e luz do momento, em inglês. */
+  place?: string;
+};
+
 /**
  * Direção de arte das ilustrações de cena (mesma linguagem das capas). Padrão horizontal; `square` é a imagem do
- * modo ouvir (1:1).
+ * modo ouvir (1:1). `look` leva o que vem da PASSAGEM do texto: quem aparece, a roupa e o lugar/hora/luz. Só entram
+ * na imagem as personagens presentes, com os traços fixos (`visual`); a roupa da passagem vale mais que qualquer
+ * roupa citada no `visual`. A cena e os campos do `look` passam por sanitizeIntimateScene (nenhum vocabulário
+ * explícito do texto vai para a imagem).
  */
-export function sceneImagePrompt(scene: string, bible: { characters: { name: string; visual: string }[]; setting: string }, format: "wide" | "square" = "wide") {
+export function sceneImagePrompt(
+  scene: string,
+  bible: { characters: { name: string; visual: string }[]; setting: string },
+  format: "wide" | "square" = "wide",
+  look: SceneLookInput = {},
+) {
+  const wanted = new Set((look.present ?? []).map((n) => foldKey(n)));
+  const shown = wanted.size ? bible.characters.filter((c) => wanted.has(foldKey(c.name))) : bible.characters;
+  const people = shown.length ? shown : bible.characters;
+  const outfit = sanitizeIntimateScene(look.outfit ?? "");
+  const place = sanitizeIntimateScene(look.place ?? "");
+  const storySetting = sanitizeIntimateField(bible.setting ?? "");
   return [
     format === "square"
       ? "Square editorial illustration for a romance story, balanced centered composition, the subject stays clear in a 1:1 frame."
@@ -286,11 +370,18 @@ export function sceneImagePrompt(scene: string, bible: { characters: { name: str
     "Digital painting look, delicate expressive brushwork, refined details, characters with emotion and personality, intimate and narrative mood.",
     "Cinematic lighting, soft shadows, warm points of light. Palette of deep warm tones: wine, plum, burnt rose, amber, lilac.",
     "All characters are clearly adults. Tasteful and sensual, no explicit nudity. No text, no letters, no watermark.",
-    `Characters: ${bible.characters.map((c) => `${c.name}: ${c.visual}`).join("; ")}.`,
-    `Setting: ${bible.setting}.`,
-    `Scene: ${scene}`,
-  ].join("\n");
+    `Characters${wanted.size ? " (ONLY these people appear in the image; nobody else)" : ""} — keep their fixed traits (age, skin, hair, eyes, build): ${people.map((c) => `${c.name}: ${sanitizeIntimateField(c.visual ?? "")}`).join("; ")}.`,
+    outfit ? `Outfits in this scene (from the story passage; they override any clothing mentioned in the descriptions above): ${outfit}.` : "",
+    storySetting ? `Setting of the story: ${storySetting}.` : "",
+    place ? `Place, time and light of this exact moment (from the story passage): ${place}.` : "",
+    "Clothing, place and time of day follow the scene exactly; dress the characters as the place and occasion call for, never in generic casual clothes unless the scene says so.",
+    `Scene: ${sanitizeIntimateScene(scene)}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
+
+const foldKey = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 
 /**
  * Análise da cena íntima (todas as intensidades), feita depois do texto pronto: onde começa e termina a cena
@@ -308,6 +399,8 @@ export function intimateScenePrompt(input: {
   maxEffects: number;
   /** Quantas imagens íntimas (momentos) pedir: 1 (leve/média) ou 2 (intensa). */
   imageCount?: number;
+  /** Atos escolhidos para a cena (lib/ai/acts.ts): cada imagem informa qual deles mostra. */
+  acts?: string[];
 }) {
   // Sons de PRAZER (nunca cansaço, dor ou esforço): respiração ofegante de excitação, suspiro de prazer,
   // gemido suave; gemido pleno só na intensa.
@@ -316,11 +409,23 @@ export function intimateScenePrompt(input: {
       ? `"breath" (respiração ofegante de excitação), "sigh" (suspiro de prazer), "moan_soft" (gemido baixinho de prazer) e "moan" (gemido de prazer, para os momentos mais intensos)`
       : `"breath" (respiração ofegante de excitação), "sigh" (suspiro de prazer) e "moan_soft" (gemido baixinho e contido de prazer) — nada de gemido alto nesta intensidade`;
   const images = Math.max(1, Math.min(2, Math.round(input.imageCount ?? 1)));
-  const nudity = `Pode ter nudez total (corpos nus por inteiro, inclusive o sexo visível de forma natural, como num desenho erótico artístico) e poses eróticas do casal (carícias, beijos pelo corpo, corpos entrelaçados, preliminares), mas SEM close-up dos genitais, sem penetração em primeiro plano e sem fluidos. Todos claramente adultos, afetuosos e consentindo. Use a aparência das personagens: ${input.characters.map((c) => `${c.name}: ${c.visual}`).join("; ")}. Lugar: ${input.setting}.`;
+  // Cada imagem tem UMA posição do catálogo (lib/ai/poses.ts), escolhida pelo contexto do casal e diferente das outras.
+  const acts = (input.acts ?? []).filter((id) => getAct(id));
+  const actRule = acts.length
+    ? `"act": o id do ato (da lista de atos abaixo) que o texto mostra naquele momento; o texto manda: escolha o ato que realmente acontece ali. Atos da história, em ordem:
+${actsIdList(acts)}
+Poses recomendadas por ato (use uma delas em "pose" quando servir ao momento): ${acts.map((id) => `${id} → ${posesForAct(id).join(", ")}`).join("; ")}.`
+    : `"act": sempre "" (não há atos definidos).`;
+  const poseRule = `"pose": o id de UMA posição da lista abaixo, a que melhor combina com o que acontece naquele momento do texto, com as personagens (idade, corpo, aparência) e com o lugar (cama, sofá, banho, janela…). ${images === 2 ? "As 2 imagens usam posições DIFERENTES. " : ""}Use só ids desta lista. A posição escolhida é adicionada à imagem automaticamente: o "image_prompt" descreve gestos, expressão, lugar e luz coerentes com ela, sem descrever outra posição.
+Posições:
+${poseCatalogText()}`;
+  // O texto da história é explícito; a imagem não: nada do vocabulário nem do ato entra no "image_prompt".
+  const noExplicit = `O texto da história é explícito, mas a ILUSTRAÇÃO não: o "image_prompt" NÃO descreve o ato sexual nem repete o vocabulário do texto — só gestos de carinho, expressão, olhar, lugar, luz e quem está em quadro. O lugar e a luz seguem os parágrafos daquele momento (não o cenário geral).`;
+  const nudity = `${noExplicit} Pode ter nudez total (corpos nus por inteiro, inclusive o sexo visível de forma natural, como num desenho erótico artístico) e poses eróticas do casal (carícias, beijos pelo corpo, corpos entrelaçados, preliminares), mas SEM close-up dos genitais, sem penetração em primeiro plano e sem fluidos. Todos claramente adultos, afetuosos e consentindo. Use a aparência das personagens: ${input.characters.map((c) => `${c.name}: ${c.visual}`).join("; ")}. Lugar: ${input.setting}.`;
   const momentsTask =
     images === 2
-      ? `4. "moments": EXATAMENTE 2 momentos DIFERENTES da cena para ilustrações artísticas e sensuais, em ordem: o 1º no primeiro terço da cena e o 2º no segundo terço, com progressão diferente e poses diferentes (ex.: preliminares e depois os corpos entrelaçados em outra posição). Cada um com "paragraph" (número do parágrafo DENTRO da cena depois do qual a imagem entra; o 2º pelo menos 2 parágrafos depois do 1º) e "image_prompt" (em INGLÊS, a descrição visual daquele momento: posição dos corpos, gestos, expressões, lugar, luz). ${nudity}`
-      : `4. "moments": lista com 1 momento da cena para uma ilustração artística e sensual, com "paragraph" (número do parágrafo em que esse momento acontece, dentro da cena) e "image_prompt" (em INGLÊS, a descrição visual: posição dos corpos, gestos, expressões, lugar, luz). ${nudity}`;
+      ? `4. "moments": EXATAMENTE 2 momentos DIFERENTES da cena para ilustrações artísticas e sensuais, em ordem: o 1º no primeiro terço da cena e o 2º no segundo terço, com progressão diferente e poses diferentes (ex.: preliminares e depois os corpos entrelaçados em outra posição). Cada um com "paragraph" (número do parágrafo DENTRO da cena depois do qual a imagem entra; o 2º pelo menos 2 parágrafos depois do 1º) e "image_prompt" (em INGLÊS, a descrição visual daquele momento: gestos, expressões, lugar, luz), ${actRule} e ${poseRule} ${nudity}`
+      : `4. "moments": lista com 1 momento da cena para uma ilustração artística e sensual, com "paragraph" (número do parágrafo em que esse momento acontece, dentro da cena), "image_prompt" (em INGLÊS, a descrição visual: gestos, expressões, lugar, luz), ${actRule} e ${poseRule} ${nudity}`;
   return [
     {
       role: "system" as const,
@@ -362,8 +467,14 @@ export const intimateSceneSchema = {
         items: {
           type: "object",
           additionalProperties: false,
-          required: ["paragraph", "image_prompt"],
-          properties: { paragraph: { type: "integer" }, image_prompt: { type: "string" } },
+          required: ["paragraph", "image_prompt", "act", "pose"],
+          properties: {
+            paragraph: { type: "integer" },
+            image_prompt: { type: "string" },
+            /** Id do ato (lib/ai/acts.ts) que o momento mostra; "" sem atos. Validado no servidor. */
+            act: { type: "string" },
+            pose: { type: "string", enum: INTIMATE_POSES.map((p) => p.id) },
+          },
         },
       },
       effects: {
@@ -443,11 +554,25 @@ export function listenMomentsPrompt(input: {
   existing: number[];
   /** Tamanho mínimo do começo a ignorar para imagem íntima (amostra grátis), em parágrafos. */
   sampleParagraphs: number;
+  /** Posições (lib/ai/poses.ts) já usadas nas imagens íntimas da história: as novas escolhem outras. */
+  usedPoses?: string[];
+  /** Atos da cena (lib/ai/acts.ts), quando a história foi gerada com eles: as poses das íntimas combinam com os atos. */
+  acts?: string[];
 }) {
   const intimateAllowed = input.intensity !== "leve" && Boolean(input.scene);
   const sceneRule = intimateAllowed
     ? `A cena íntima principal vai dos parágrafos ${Math.max(input.scene!.start, input.sampleParagraphs)} a ${input.scene!.end}. Para os parágrafos-alvo DENTRO desse intervalo use "kind": "intimate" (ilustração artística e sensual do casal: pode ter nudez total e poses eróticas — carícias, beijos pelo corpo, corpos entrelaçados, preliminares —, mas SEM close-up dos genitais, sem penetração em primeiro plano e sem fluidos; todos claramente adultos, afetuosos e consentindo; descreva o casal inteiro em quadro). Nos demais use "kind": "scene".`
     : `Use sempre "kind": "scene".`;
+  const used = (input.usedPoses ?? []).filter(Boolean);
+  const acts = (input.acts ?? []).filter((id) => getAct(id));
+  const actsHint = acts.length
+    ? ` A cena da história percorre estes atos, em ordem: ${acts.map((id) => `${id} (${posesForAct(id).join(", ")})`).join("; ")}; para cada imagem íntima prefira uma pose do ato que o texto mostra naquele ponto (as poses entre parênteses).`
+    : "";
+  const poseRule = intimateAllowed
+    ? `para "kind": "intimate", o id de UMA posição da lista abaixo, a que melhor combina com aquele momento do texto, com as personagens e com o lugar; cada imagem íntima usa uma posição DIFERENTE das outras${used.length ? ` e diferente das já usadas na história (${used.join(", ")})` : ""}.${actsHint} A posição é adicionada à imagem automaticamente: o "prompt" descreve gestos, expressão, lugar e luz coerentes com ela, sem descrever outra posição. Para "kind": "scene", devolva "". Use só ids desta lista.
+Posições:
+${poseCatalogText()}`
+    : `sempre "" (não há imagem íntima).`;
   return [
     {
       role: "system" as const,
@@ -458,7 +583,7 @@ Responda somente com JSON válido no formato pedido.`,
     {
       role: "user" as const,
       content: `Personagens: ${input.characters.map((c) => `${c.name} (${c.age} anos)`).join(", ")}.
-Aparência (use para manter a consistência entre as imagens): ${input.characters.map((c) => `${c.name}: ${c.visual}`).join("; ")}. Lugar: ${input.setting}.
+Traços fixos de aparência (cabelo, cor, idade, corpo; use para manter a consistência entre as imagens — a roupa e o lugar vêm do texto de cada passagem, não daqui): ${input.characters.map((c) => `${c.name}: ${c.visual}`).join("; ")}. Lugar: ${input.setting}.
 
 Texto da história, em parágrafos numerados:
 ${input.paragraphs.map((p, i) => `[${i}] ${p}`).join("\n")}
@@ -467,7 +592,11 @@ Tarefa: devolva EXATAMENTE ${input.targets.length} momentos em "moments", na ord
 Cada momento tem:
 - "paragraph": número do parágrafo;
 - "kind": "scene" ou "intimate". ${sceneRule}
-- "prompt": descrição visual em INGLÊS, objetiva, de uma imagem QUADRADA: quem aparece (com a aparência acima), o que fazem, expressão, lugar, luz. Sem texto na imagem. Personagens sempre claramente adultas.`,
+- "prompt": descrição visual em INGLÊS, objetiva, de uma imagem QUADRADA: o que fazem, expressão, lugar, luz. O texto pode ser explícito, a ilustração não: NÃO copie atos sexuais nem vocabulário explícito para o "prompt". Sem texto na imagem. Personagens sempre claramente adultas.
+- "characters": nomes (exatamente como na lista de personagens) SÓ de quem aparece nessa passagem: quem não está lá não entra na imagem.
+- "outfit": em INGLÊS, a roupa de cada personagem de "characters" NAQUELA passagem, conforme o texto (ex.: saindo da balada → vestido/roupa de balada; em casa à noite → roupa de dormir). Se o texto não diz, escolha um figurino coerente com o lugar, a hora e a ocasião — nunca "roupa casual genérica" fora de contexto. Para "kind": "intimate", "".
+- "place": em INGLÊS, o lugar exato, a hora do dia e a luz DAQUELA passagem (ex.: "rainy street outside a nightclub at 2 a.m., neon reflections"), não o cenário geral.
+- "pose": ${poseRule}`,
     },
   ];
 }
@@ -484,11 +613,15 @@ export const listenMomentsSchema = {
         items: {
           type: "object",
           additionalProperties: false,
-          required: ["paragraph", "kind", "prompt"],
+          required: ["paragraph", "kind", "prompt", "characters", "outfit", "place", "pose"],
           properties: {
             paragraph: { type: "integer" },
             kind: { type: "string", enum: ["scene", "intimate"] },
             prompt: { type: "string" },
+            characters: { type: "array", items: { type: "string" } },
+            outfit: { type: "string" },
+            place: { type: "string" },
+            pose: { type: "string", enum: ["", ...INTIMATE_POSES.map((p) => p.id)] },
           },
         },
       },

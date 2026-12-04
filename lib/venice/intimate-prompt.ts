@@ -55,7 +55,14 @@ export type IntimateSubject = {
  * pornográficas, qualquer coisa que lembre menores e qualquer sinal de coerção.
  */
 const FORBIDDEN = [
-  /\b(cock|dick|pussy|clit\w*|close-?ups?|macro|penetrat\w*|thrust\w*|ejaculat\w*|cum|cumming|semen|squirt\w*|fluids?|intercourse|oral sex|blowjob|fellatio|cunnilingus|spread legs|hardcore|porn\w*)\b/gi,
+  /\b(cock|dick|pussy|close-?ups?|macro|penetrat\w*|thrust\w*|ejaculat\w*|cum|cumming|semen|squirt\w*|fluids?|intercourse|oral sex|blowjob|fellatio|cunnilingus|spread legs|hardcore|porn\w*)\b/gi,
+  // Vocabulário dos atos e partes do corpo explícitas (o TEXTO da história é explícito; a imagem nunca recebe isso).
+  // Inglês: \b basta (só ASCII).
+  /\b(fuck\w*|suck\w*|lick\w*|orgasm\w*|anal|doggy\w*|cowgirl|69|sixty-?nine|handjob|deep-?throat\w*|creampie|going down on|giving head|eating (?:her|him|them) out|head ?job|rimming|pounding|riding|sex acts?|sexual acts?|genitals? contact|bj|ass|asses|tits|boobs|balls|erect\w*|spank\w*|nipples?|penis(?:es)?|vagina\w*)\b/gi,
+  // Português: \b não enxerga acento (fodê-la, chupá-lo, clitóris), então os limites são de letra Unicode. Os radicais
+  // (chup, fod, goz…) pegam o verbo inteiro, com acento, e o pronome enclítico (-la, -lo, -las, -los, -se…) sai junto.
+  // Palavras legítimas ficam: "rolar", "pintor", "Paulo", "paulista", "peito" (só "peitos"), "gozo" só como radical de gozar.
+  /(?<![\p{L}])(?:(?:chup|fod|goz|penetr|ejacul|clit|ere[cçt]|mamil|boquet|p[êe]nis|vagin)\p{L}*|buceta|boceta|xoxota|xereca|piroca|caralho|porra|punheta|pau|bunda|peitos|gostosa|rola|pinto|sexo oral)(?![\p{L}])(?:-(?:la|lo|las|los|se|me|te|lhe|lhes|nos)(?![\p{L}]))?/giu,
   /\b(child\w*|kid|kids|minor|minors|underage|teen\w*|adolescent\w*|loli\w*|shota|schoolgirl\w*|schoolboy\w*|school\w*|student\w*|uniforms?|classroom\w*|petite|tiny|little|young-looking|young|younger|youthful\w*|girlish|boyish|baby[- ]?fac\w*|pigtails?|flat[- ]chested|underdeveloped|small-framed)\b/gi,
   // Idades abaixo de 21 escritas na descrição ("19 years old", "18-year-old", "19yo") contradiriam a idade do prompt.
   /\b(1\d|20)[- ]?(years?[- ]old|y\/?o)\b/gi,
@@ -91,15 +98,23 @@ function describe(s: IntimateSubject) {
   return `${s.name}: a clearly adult person, ${age} years old (${decade}), adult body${visual ? `, ${visual}` : ""}`;
 }
 
-export function buildIntimatePrompt(input: {
+export type IntimatePromptInput = {
   scene: string;
+  /**
+   * Descrição em inglês da posição do casal (poseDescription do catálogo de lib/ai/poses.ts). Passa pelo mesmo
+   * sanitizador da cena. Vazia: a imagem fica só com a cena.
+   */
+  pose?: string;
   setting?: string;
   subjects: IntimateSubject[];
   style?: string;
   /** "square" = imagem 1:1 do modo ouvir (as MESMAS regras; só muda o enquadramento). Padrão: horizontal. */
   format?: "wide" | "square";
-}): string {
+};
+
+export function buildIntimatePrompt(input: IntimatePromptInput): string {
   const setting = input.setting ? sanitizeIntimateField(input.setting) : "";
+  const pose = input.pose ? sanitizeIntimateScene(input.pose) : "";
   return [
     input.format === "square"
       ? "Square composition, balanced centered frame, the whole couple in view."
@@ -108,8 +123,102 @@ export function buildIntimatePrompt(input: {
     INTIMATE_RULES,
     input.subjects.length ? `Characters (keep their appearance consistent): ${input.subjects.map(describe).join("; ")}.` : "",
     setting ? `Setting: ${setting}.` : "",
+    pose ? `Pose of the couple: ${pose}.` : "",
     `Moment: ${sanitizeIntimateScene(input.scene) || "the nude couple entwined in bed by candlelight, foreheads touching, a hand resting on a bare hip, fingers in the other's hair, sheets around them"}`,
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+// --- Prompt curto do Qwen Edit Uncensored (parte dos avatares) -------------------------------------------------------
+
+/** Limite do prompt do qwen-edit-uncensored (promptCharacterLimit); as regras abaixo NUNCA são cortadas para caber. */
+export const INTIMATE_EDIT_PROMPT_MAX = 1500;
+
+/**
+ * As mesmas regras inegociáveis de INTIMATE_RULES, condensadas para caber no limite do Qwen: só adultos (21+),
+ * consentimento e afeto, sem violência/amarras/coerção, sem pessoas reais, casal inteiro em quadro, sem close
+ * genital, sem penetração em primeiro plano, sem fluidos. A nudez continua permitida (arte erótica pintada).
+ */
+export const INTIMATE_EDIT_RULES =
+  "Rules: everyone is a mature adult over 21 with clearly adult face and body and adult proportions; mutual enthusiastic consent and tenderness, both awake, relaxed and affectionate, no one asleep, drunk or unconscious; no violence, restraints, coercion or fear; fictional characters only, no real or famous people; the whole couple in frame, no genital close-up, no penetration in the foreground, no bodily fluids; no text, no watermark.";
+
+/**
+ * O endpoint de edição não tem negative_prompt: o equivalente vai no texto, em uma frase curta ("Avoid: …"). Ela
+ * também nunca é cortada (como as regras); o que sobra do limite vai para a posição, as personagens, o lugar e a cena.
+ */
+export const INTIMATE_EDIT_AVOID =
+  "Avoid: minors, young-looking or childlike features, school settings or uniforms, blur, deformed hands, extra limbs, distorted anatomy, photo-realism, anime.";
+
+const EDIT_STYLE = "Fine-art erotic illustration, watercolor and ink on textured paper, loose expressive brushstrokes, ink splatters, warm candlelight, sensual and romantic, painterly, never photographic.";
+
+/** Corta em fim de palavra, com reticências só se cortou. */
+function clip(text: string, max: number): string {
+  if (text.length <= max) return text;
+  if (max <= 1) return "";
+  const cut = text.slice(0, max - 1);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > max * 0.5 ? cut.slice(0, space) : cut).replace(/[\s,.;:]+$/, "")}…`;
+}
+
+/**
+ * Prompt da imagem íntima para o Qwen Edit Uncensored (imagens base = avatares dos participantes, na ordem de
+ * `subjects`). No máximo INTIMATE_EDIT_PROMPT_MAX caracteres: as regras e a instrução de manter os rostos nunca
+ * são cortadas; o que sobra de espaço vai, nesta ordem de prioridade, para a posição, as personagens, o lugar e a
+ * cena. Mesmos sanitizadores do prompt completo (sanitizeIntimateScene/Field, idade mínima 21).
+ */
+export function buildIntimateEditPrompt(input: IntimatePromptInput): string {
+  const wide = input.format !== "square";
+  const subjects = input.subjects.slice(0, 2).map((s) => ({ ...s, name: clip(s.name.trim(), 40) }));
+  const names = subjects.map((s) => s.name);
+  const intro =
+    subjects.length >= 2
+      ? `Using the two adults in the input images (image 1: ${names[0]}, image 2: ${names[1]}) as the couple, draw them together.`
+      : subjects.length === 1
+        ? `Using the adult in the input image (${names[0]}) as the character, draw the scene.`
+        : "Draw the adult couple together.";
+  const head = [intro, EDIT_STYLE, wide ? "Horizontal cinematic wide frame." : "Square centered frame.", "Completely nude adult bodies painted in the same loose style."].join(" ");
+  const tail = [INTIMATE_EDIT_RULES, INTIMATE_EDIT_AVOID, "Keep their faces, hair and body types exactly as in the input images."].join(" ");
+
+  const poseFull = input.pose ? sanitizeIntimateScene(input.pose) : "";
+  const setting = input.setting ? sanitizeIntimateField(input.setting) : "";
+  const fallbackMoment = "the nude couple entwined in bed by candlelight, foreheads touching, a hand on a bare hip";
+  const scene = sanitizeIntimateScene(input.scene) || fallbackMoment;
+
+  const lines = (budget: { visual: number; setting: number; scene: number; pose?: number }) => {
+    const pose = clip(poseFull, budget.pose ?? 260);
+    return [
+      head,
+      pose ? `Pose: ${pose}.` : "",
+      subjects.length ? `${subjects.map((s) => `${s.name}: ${describeShort(s, budget.visual)}`).join("; ")}.` : "",
+      setting && clip(setting, budget.setting) ? `Setting: ${clip(setting, budget.setting)}.` : "",
+      budget.scene > 0 ? `Moment: ${clip(scene, budget.scene)}` : "",
+      tail,
+    ]
+      .filter(Boolean)
+      .join("\n");
+  };
+
+  // Vai apertando o que é flexível (cena, lugar, aparência) até caber; as regras ficam intactas.
+  for (const b of [
+    { visual: 140, setting: 140, scene: 380 },
+    { visual: 100, setting: 90, scene: 260 },
+    { visual: 70, setting: 50, scene: 160 },
+    { visual: 40, setting: 0, scene: 90 },
+    { visual: 0, setting: 0, scene: 40 },
+    { visual: 0, setting: 0, scene: 0, pose: 160 },
+    { visual: 0, setting: 0, scene: 0, pose: 80 },
+  ]) {
+    const prompt = lines(b);
+    if (prompt.length <= INTIMATE_EDIT_PROMPT_MAX) return prompt;
+  }
+  // Sem lugar, aparência, cena nem posição: só cabeça, nomes (no máximo 40) e regras: sempre cabe.
+  return lines({ visual: 0, setting: 0, scene: 0, pose: 0 });
+}
+
+/** Pessoa em uma linha curta: idade clara (mínimo 21) e a aparência cortada no limite. */
+function describeShort(s: IntimateSubject, visualMax: number) {
+  const age = Math.max(INTIMATE_MIN_VISUAL_AGE, Math.round(Number(s.age) || 30));
+  const visual = visualMax > 0 ? clip(sanitizeIntimateField(s.visual ?? ""), visualMax) : "";
+  return `a clearly adult person, ${age} years old${visual ? `, ${visual}` : ""}`;
 }

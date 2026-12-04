@@ -5,25 +5,29 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { and, eq, inArray } from "drizzle-orm";
 import { requireAdmin } from "@/lib/data";
-import { withViewer } from "@/lib/db/client";
+import { viewerDb, withViewer } from "@/lib/db/client";
 import { characters, generation_jobs, generation_steps, tags } from "@/lib/db/schema";
 import { veniceEnabled, veniceModels } from "@/lib/venice/client";
 import { isAllowedTextModel } from "@/lib/ai/models";
 import { planParts } from "@/lib/ai/length";
 import { startGenerationSchema as startSchema } from "@/lib/ai/generation-form";
 import { CHOOSABLE_TAG_KINDS } from "@/lib/ai/tags";
-import { createGenerationJob, runNextStep, type StepOutcome } from "@/lib/ai/pipeline";
+import { normalizeActs } from "@/lib/ai/acts";
+import { createGenerationJob, ListenCommitError, runNextStep, savePartialListenImages, type ListenProgress, type StepOutcome } from "@/lib/ai/pipeline";
 import type { FormState } from "@/lib/actions/auth";
 
 /**
  * Formulário do gerador. Campos: theme, context, minutes (3 a maxMinutesFor(intensity): 60 na leve/média,
  * 10 na intensa), intensity (leve|media|intensa),
- * images/narration/ambient ("on"), text_model, cast_ids (repetido), tag_slugs (repetido; tags de representação/estilo). Sucesso: redireciona para /admin/gerar/<jobId>.
+ * images/narration/ambient ("on"), text_model, cast_ids (repetido), tag_slugs (repetido; tags de representação/estilo),
+ * acts (repetido, NA ORDEM da cena íntima; ids de ACT_OPTIONS em lib/ai/acts.ts, no máximo MAX_ACTS; omitido = a action
+ * sorteia o padrão: 4 atos, o 1º sempre sexo oral; id desconhecido = erro "Ato ou posição inválido."). Sucesso: redireciona
+ * para /admin/gerar/<jobId>.
  */
 export async function startGeneration(_prev: FormState, formData: FormData): Promise<FormState> {
   const viewer = await requireAdmin();
   if (!veniceEnabled()) return { error: "Configure VENICE_API_KEY no .env.local para gerar com IA." };
-  const parsed = startSchema.safeParse({ ...Object.fromEntries(formData), castIds: [...new Set(formData.getAll("cast_ids").map(String).filter(Boolean))], tagSlugs: [...new Set(formData.getAll("tag_slugs").map(String).filter(Boolean))] });
+  const parsed = startSchema.safeParse({ ...Object.fromEntries(formData), castIds: [...new Set(formData.getAll("cast_ids").map(String).filter(Boolean))], tagSlugs: [...new Set(formData.getAll("tag_slugs").map(String).filter(Boolean))], acts: [...new Set(formData.getAll("acts").map(String).filter(Boolean))] });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Confira os campos." };
   const d = parsed.data;
   const envModel = veniceModels.text();
@@ -59,6 +63,8 @@ export async function startGeneration(_prev: FormState, formData: FormData): Pro
         ambient: d.ambient === "on",
         textModel,
         castIds: d.castIds,
+        // Sem escolha: padrão sorteado (o 1º é sempre sexo oral). A lista fica gravada no job (settings.acts).
+        acts: normalizeActs(d.acts),
         ...(d.tagSlugs.length ? { tagSlugs: d.tagSlugs } : {}),
       },
     }));
@@ -90,24 +96,93 @@ export async function retryGeneration(formData: FormData) {
   revalidatePath(`/admin/gerar/${jobId}`);
 }
 
-/** Pula um passo que falhou (ex.: narração) e segue com o resto. Bíblia e partes do texto não podem ser puladas. */
+/**
+ * Pula um passo que falhou (ex.: narração) e segue com o resto. Bíblia e partes do texto não podem ser puladas.
+ * No passo das imagens do modo ouvir (`listen_images`), as imagens que já ficaram prontas são SALVAS antes de pular
+ * (não viram arquivos órfãos); se o banco falhar ao salvar, o passo continua falho com a mensagem do erro (nada se perde).
+ */
 export async function skipFailedStep(formData: FormData) {
   const viewer = await requireAdmin();
   const jobId = z.uuid().parse(formData.get("job_id"));
-  await withViewer(viewer.id, async (tx) => {
-    const [failed] = await tx
-      .select({ kind: generation_steps.kind })
+  const db = viewerDb(viewer.id);
+  const [failed] = await db((tx) =>
+    tx
+      .select({ id: generation_steps.id, kind: generation_steps.kind, result: generation_steps.result, story_id: generation_jobs.story_id })
       .from(generation_steps)
+      .innerJoin(generation_jobs, eq(generation_jobs.id, generation_steps.job_id))
       .where(and(eq(generation_steps.job_id, jobId), eq(generation_steps.status, "failed")))
-      .limit(1);
-    if (failed && (failed.kind === "bible" || failed.kind === "part_text")) return;
+      .limit(1),
+  );
+  if (failed && (failed.kind === "bible" || failed.kind === "part_text")) return;
+
+  let summary: Record<string, unknown> | undefined;
+  if (failed?.kind === "listen_images" && failed.story_id) {
+    try {
+      const saved = await savePartialListenImages(db, failed.story_id, failed.result as unknown as ListenProgress | null);
+      if (saved) summary = saved.result;
+    } catch (e) {
+      const message = e instanceof ListenCommitError ? e.message : "Falha ao salvar as imagens do modo ouvir.";
+      await db((tx) => tx.update(generation_steps).set({ error: `${message} As imagens geradas continuam guardadas: tente de novo.` }).where(eq(generation_steps.id, failed.id)));
+      revalidatePath(`/admin/gerar/${jobId}`);
+      return;
+    }
+  }
+  await db(async (tx) => {
     await tx
       .update(generation_steps)
-      .set({ status: "skipped", finished_at: new Date().toISOString() })
+      .set({ status: "skipped", finished_at: new Date().toISOString(), ...(summary ? { result: summary } : {}) })
       .where(and(eq(generation_steps.job_id, jobId), eq(generation_steps.status, "failed")));
     await tx.update(generation_jobs).set({ status: "running", error: null }).where(eq(generation_jobs.id, jobId));
   });
   revalidatePath(`/admin/gerar/${jobId}`);
+}
+
+/**
+ * Passo `listen_images` falhou no meio (ex.: 1 imagem borrada) mas algumas imagens ficaram prontas: grava as prontas
+ * (as imagens antigas do modo ouvir continuam), dá o passo como concluído (`result = { count, failed, … }`) e segue a
+ * geração (job `running`, `error` limpo). Campos do formulário: `job_id` (obrigatório) e `step_id` (opcional; sem ele,
+ * vale o passo `listen_images` que falhou). Não faz nada se o passo não estiver falho ou não tiver nenhuma imagem pronta
+ * em `generation_steps.result.generated`. Falha ao gravar no banco: o passo continua falho com a mensagem no `error`
+ * e as imagens prontas continuam guardadas (dá para tentar de novo).
+ */
+export async function saveAndContinueListenImages(formData: FormData) {
+  const viewer = await requireAdmin();
+  const jobId = z.uuid().parse(formData.get("job_id"));
+  const rawStep = formData.get("step_id");
+  const stepId = rawStep ? z.uuid().parse(rawStep) : null;
+  const db = viewerDb(viewer.id);
+  const [step] = await db((tx) =>
+    tx
+      .select({ id: generation_steps.id, result: generation_steps.result, story_id: generation_jobs.story_id })
+      .from(generation_steps)
+      .innerJoin(generation_jobs, eq(generation_jobs.id, generation_steps.job_id))
+      .where(
+        and(
+          eq(generation_steps.job_id, jobId),
+          eq(generation_steps.kind, "listen_images"),
+          eq(generation_steps.status, "failed"),
+          ...(stepId ? [eq(generation_steps.id, stepId)] : []),
+        ),
+      )
+      .limit(1),
+  );
+  if (!step?.story_id) return;
+  let saved: Awaited<ReturnType<typeof savePartialListenImages>>;
+  try {
+    saved = await savePartialListenImages(db, step.story_id, step.result as unknown as ListenProgress | null);
+  } catch (e) {
+    const message = e instanceof ListenCommitError ? e.message : "Falha ao salvar as imagens do modo ouvir.";
+    await db((tx) => tx.update(generation_steps).set({ error: `${message} As imagens geradas continuam guardadas: tente de novo.` }).where(eq(generation_steps.id, step.id)));
+    revalidatePath(`/admin/gerar/${jobId}`);
+    return;
+  }
+  if (!saved) return;
+  await db(async (tx) => {
+    await tx.update(generation_steps).set({ status: "done", finished_at: new Date().toISOString(), error: null, result: saved.result }).where(eq(generation_steps.id, step.id));
+    await tx.update(generation_jobs).set({ status: "running", error: null }).where(eq(generation_jobs.id, jobId));
+  });
+  revalidatePath(`/admin/gerar/${jobId}`);
+  revalidatePath("/admin", "layout");
 }
 
 export async function cancelGeneration(formData: FormData) {

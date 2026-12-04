@@ -118,3 +118,31 @@ export function reconcileCast(bibleCharacters: BibleCharacter[], cast: CastChara
   }
   return { assignments, characters };
 }
+
+const foldName = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
+
+/**
+ * Avatar (caminho) de cada participante da cena, na ordem de `names`, para a imagem base do Qwen. Casa pelo NOME
+ * COMPLETO; só cai no primeiro nome quando ele identifica uma única personagem (e nenhum outro participante
+ * disputa o mesmo primeiro nome). Ambíguo (duas personagens com o mesmo nome ou primeiro nome), sem avatar ou o
+ * mesmo avatar para duas pessoas: devolve null — a cena vai ao Seedream em vez de usar a foto errada.
+ */
+export function matchAvatarPaths(rows: readonly { name: string; avatar_path: string | null }[], names: readonly string[]): string[] | null {
+  if (!names.length) return null;
+  const firstOf = (n: string) => foldName(n).split(/\s+/)[0];
+  const out: string[] = [];
+  for (const name of names) {
+    const key = foldName(name);
+    const exact = rows.filter((r) => foldName(r.name) === key);
+    let row: { avatar_path: string | null } | undefined;
+    if (exact.length === 1) row = exact[0];
+    else if (exact.length === 0) {
+      const sameFirst = rows.filter((r) => firstOf(r.name) === firstOf(name));
+      const rivals = names.filter((n) => n !== name && firstOf(n) === firstOf(name));
+      if (sameFirst.length === 1 && !rivals.length) row = sameFirst[0];
+    }
+    if (!row?.avatar_path) return null;
+    out.push(row.avatar_path);
+  }
+  return new Set(out).size === out.length ? out : null;
+}

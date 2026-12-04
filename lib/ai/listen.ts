@@ -11,12 +11,14 @@
 import { assetPositions, storyParagraphs, WORDS_PER_MINUTE } from "@/lib/story-text";
 import type { TtsRequest } from "@/lib/ai/narration";
 import type { Intensity } from "@/lib/ai/prompts";
+import { pickPose } from "@/lib/ai/poses";
+import { cleanLookField } from "@/lib/ai/scene-look";
 
 /** Mínimo de imagens de uma história no modo ouvir (narração curta ainda ganha 3). */
 export const LISTEN_MIN_IMAGES = 3;
 
 /** Imagem só do modo ouvir, como gravada em story_contents.listen_plan.images. */
-export type ListenPlanImage = { assetId: string; paragraph: number; intimate: boolean };
+export type ListenPlanImage = { assetId: string; paragraph: number; intimate: boolean; /** Posição do casal (lib/ai/poses.ts), só nas íntimas geradas desde dez/2026. */ pose?: string };
 
 /** story_contents.listen_plan. */
 export type ListenPlan = {
@@ -141,6 +143,14 @@ export type ListenMoment = {
   prompt: string;
   /** Era `intimate` e o servidor trocou por `scene` (fora da cena principal, na leve ou antes do fim da amostra). */
   converted?: boolean;
+  /** Posição do casal (id de lib/ai/poses.ts) das imagens `intimate`, diferente das outras íntimas da história. */
+  pose?: string;
+  /** Personagens que aparecem nessa passagem (nomes da bíblia), segundo a IA. Ausente em momentos antigos. */
+  characters?: string[];
+  /** Roupa de cada uma, em inglês, conforme a passagem (só nas imagens `scene`). Ausente em momentos antigos. */
+  outfit?: string;
+  /** Lugar exato, hora e luz da passagem, em inglês. Ausente em momentos antigos. */
+  place?: string;
 };
 
 export type MainSceneRange = { start: number; end: number };
@@ -214,7 +224,7 @@ export function spreadPositions(desired: readonly number[], fixed: readonly numb
   return [];
 }
 
-type RawMoment = { paragraph?: unknown; kind?: unknown; prompt?: unknown };
+type RawMoment = { paragraph?: unknown; kind?: unknown; prompt?: unknown; pose?: unknown; characters?: unknown; outfit?: unknown; place?: unknown };
 
 /**
  * Trata a resposta da IA (momentos das imagens novas) e devolve até `count` momentos crescentes:
@@ -224,6 +234,9 @@ type RawMoment = { paragraph?: unknown; kind?: unknown; prompt?: unknown };
  *  - respeita o espaçamento mínimo entre todas as imagens (as novas e as `existing`);
  *  - `intimate` só vale DENTRO da cena principal (`scene`), depois da amostra grátis e só na média/intensa;
  *    fora disso o servidor converte para `scene` (`converted`).
+ *  - cada `intimate` ganha uma `pose` do catálogo: a pedida pela IA se for válida e ainda não usada na história
+ *    (`usedPoses`: as da cena principal e as já escolhidas); senão uma que ainda não saiu; esgotado o catálogo,
+ *    a menos recente.
  * Faltaram momentos (a IA devolveu menos): completa com a descrição do momento mais próximo, como cena.
  * Nenhum momento válido: lança erro.
  */
@@ -237,6 +250,12 @@ export function normalizeListenMoments(
     scene: MainSceneRange | null;
     sampleParagraphs: number;
     weights?: readonly number[];
+    /** Posições já usadas nas imagens íntimas da história (da mais antiga à mais recente). */
+    usedPoses?: readonly string[];
+    /** Quantas pessoas há na cena (para escolher posições que combinam); padrão: casal. */
+    people?: number;
+    /** Poses dos atos escolhidos para a cena (posesForActs, lib/ai/acts.ts): as íntimas as preferem. */
+    preferredPoses?: readonly string[];
   },
 ): ListenMoment[] {
   const list: unknown[] = Array.isArray(raw) ? raw : Array.isArray((raw as { moments?: unknown } | null)?.moments) ? (raw as { moments: unknown[] }).moments : [];
@@ -246,6 +265,10 @@ export function normalizeListenMoments(
       paragraph: Math.round(Number(m?.paragraph)),
       kind: m?.kind === "intimate" ? ("intimate" as const) : ("scene" as const),
       prompt: String(m?.prompt ?? "").replace(/\s+/g, " ").trim().slice(0, 900),
+      pose: typeof m?.pose === "string" ? m.pose.trim() : "",
+      characters: Array.isArray(m?.characters) ? m.characters.filter((n): n is string => typeof n === "string").map((n) => n.trim()).filter(Boolean).slice(0, 6) : [],
+      outfit: cleanLookField(m?.outfit),
+      place: cleanLookField(m?.place),
     }))
     .filter((m) => Number.isFinite(m.paragraph) && m.prompt)
     .map((m) => ({ ...m, paragraph: Math.max(0, Math.min(o.total - 1, m.paragraph)) }))
@@ -271,12 +294,28 @@ export function normalizeListenMoments(
   const desired = chosen.map(({ slot, moment }) => (moment && Math.abs(moment.paragraph - slot) <= window ? moment.paragraph : slot));
   const positions = spreadPositions(desired, o.existing, o.total, listenMinGap(o.total, count + o.existing.length));
 
+  const usedPoses = [...(o.usedPoses ?? [])];
   const moments: ListenMoment[] = positions.map((paragraph) => {
     // O momento da IA mais perto desta posição dá a descrição (ele pode ter sido escolhido para outra faixa).
     const source = given.reduce((best, m) => (Math.abs(m.paragraph - paragraph) < Math.abs(best.paragraph - paragraph) ? m : best), given[0]);
     const inScene = Boolean(o.scene) && paragraph >= Math.max(o.scene!.start, o.sampleParagraphs) && paragraph <= o.scene!.end;
     const intimate = source.kind === "intimate" && listenAllowsIntimate(o.intensity) && inScene;
-    return { paragraph, kind: intimate ? "intimate" : "scene", prompt: source.prompt, ...(source.kind === "intimate" && !intimate ? { converted: true } : {}) };
+    const converted = source.kind === "intimate" && !intimate;
+    const base = {
+      paragraph,
+      kind: (intimate ? "intimate" : "scene") as ListenKind,
+      prompt: source.prompt,
+      ...(converted ? { converted: true } : {}),
+      ...(source.characters.length ? { characters: source.characters } : {}),
+      // Íntima não leva roupa (nudez); convertida em cena, a roupa vem do pipeline ("fully clothed"), não da IA.
+      ...(!intimate && !converted && source.outfit ? { outfit: source.outfit } : {}),
+      ...(source.place ? { place: source.place } : {}),
+    };
+    if (!intimate) return base;
+    // Posições distintas entre todas as imagens íntimas da história: a pose pedida só vale se ainda não saiu.
+    const pose = pickPose(source.pose, usedPoses, o.people ?? 2, usedPoses.length * 5 + paragraph, o.preferredPoses ?? []);
+    usedPoses.push(pose);
+    return { ...base, pose };
   });
   return moments;
 }
@@ -303,7 +342,7 @@ export function parseListenPlan(raw: unknown): ListenPlan | null {
   const images = (Array.isArray(r.images) ? r.images : []).flatMap((i): ListenPlanImage[] => {
     const x = i as Record<string, unknown> | null;
     return x && typeof x.assetId === "string" && typeof x.paragraph === "number" && Number.isFinite(x.paragraph)
-      ? [{ assetId: x.assetId, paragraph: Math.max(0, Math.round(x.paragraph)), intimate: x.intimate === true }]
+      ? [{ assetId: x.assetId, paragraph: Math.max(0, Math.round(x.paragraph)), intimate: x.intimate === true, ...(typeof x.pose === "string" && x.pose ? { pose: x.pose } : {}) }]
       : [];
   });
   return { paragraphSeconds: isSeconds(r.paragraphSeconds) ? r.paragraphSeconds : null, estimated: r.estimated === true, images };

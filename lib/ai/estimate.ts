@@ -2,7 +2,7 @@
 // É só uma referência para o admin; o valor real depende do modelo e do tamanho do texto.
 import { wordsForMinutes } from "@/lib/story-text";
 import { planParts } from "@/lib/ai/length";
-import { DEFAULT_INTIMATE_IMAGE_MODEL } from "@/lib/ai/models";
+import { DEFAULT_INTIMATE_EDIT_MODEL, DEFAULT_SCENE_IMAGE_MODEL } from "@/lib/ai/models";
 import { DEFAULT_MUSIC_MODEL, DEFAULT_MUSIC_SECONDS, musicCostUsd } from "@/lib/ai/music";
 import { listenImagesNeeded } from "@/lib/ai/listen";
 import type { Intensity } from "@/lib/ai/prompts";
@@ -39,6 +39,7 @@ const IMAGE_PRICES: Record<string, number> = {
   "flux-2-pro": 0.03,
   "z-image-turbo": 0.01,
   "seedream-v4": 0.05,
+  "qwen-edit-uncensored": 0.04,
   "flux-2-max": 0.09,
   "nano-banana-2": 0.1,
   chroma: 0.01,
@@ -86,10 +87,18 @@ export function imageCostUsd(model: string | undefined, count = 1) {
 export const DEFAULT_NEW_CHARACTERS = 2;
 
 export type EstimateModels = {
+  /** Capa e avatares (padrão: preço desconhecido, chute alto). */
   image?: string;
+  /** Imagem de cena e do modo ouvir (padrão: flux-2-pro). */
+  sceneImage?: string;
   tts?: string;
-  /** Imagem íntima (padrão: seedream-v4). */
+  /**
+   * Imagem íntima de FALLBACK (seedream-v4, US$ 0,05, só gera do zero quando o Qwen não dá). A estimativa não usa:
+   * conta o caso normal, o Qwen (`intimateEdit`). O fallback só entra no custo executado.
+   */
   intimateImage?: string;
+  /** Imagem íntima a partir dos avatares (padrão: qwen-edit-uncensored, US$ 0,04): é o que a estimativa conta. */
+  intimateEdit?: string;
   /** Música da cena (padrão: sonilo-v1-1-music). */
   music?: string;
 };
@@ -112,18 +121,23 @@ export function expectedIntimateListenImages(intensity: string | undefined, coun
   return Math.min(Math.max(0, count), Math.round(Math.max(0, count) * share));
 }
 
+/** Preço esperado de uma imagem íntima: o modelo de edição (Qwen). O fallback (Seedream) só aparece no custo real. */
+function intimateUnitCost(models: EstimateModels, count: number) {
+  return imageCostUsd(models.intimateEdit ?? DEFAULT_INTIMATE_EDIT_MODEL, count);
+}
+
 /**
  * Custo das imagens novas do modo ouvir (1:1): a chamada de texto dos momentos + `count` imagens, das quais
- * `intimateCount` no modelo da imagem íntima e o resto no modelo de cena (≈ US$ 0,03 cada no flux-2-pro).
- * `count` 0 = 0.
+ * `intimateCount` no modelo de edição da imagem íntima (Qwen, US$ 0,04) e o resto no modelo de cena (flux-2-pro,
+ * US$ 0,03 cada). `count` 0 = 0.
  */
 export function listenImagesCostUsd(o: { count: number; intimateCount?: number }, models: EstimateModels = {}) {
   if (!(o.count > 0)) return 0;
   const intimate = Math.min(o.count, Math.max(0, o.intimateCount ?? 0));
   return (
     PRICES.listenMoments +
-    imageCostUsd(models.image, o.count - intimate) +
-    imageCostUsd(models.intimateImage ?? DEFAULT_INTIMATE_IMAGE_MODEL, intimate)
+    imageCostUsd(models.sceneImage ?? DEFAULT_SCENE_IMAGE_MODEL, o.count - intimate) +
+    intimateUnitCost(models, intimate)
   );
 }
 
@@ -143,7 +157,7 @@ export function intimateCostUsd(o: { intensity?: string; images: boolean; narrat
   if (!hasIntimateMedia(o.intensity) || !(o.images || o.narration || o.ambient)) return 0;
   return (
     PRICES.intimateAnalysis +
-    (o.images ? imageCostUsd(models.intimateImage ?? DEFAULT_INTIMATE_IMAGE_MODEL, intimateImageCount(o.intensity)) : 0)
+    (o.images ? intimateUnitCost(models, intimateImageCount(o.intensity)) : 0)
   );
 }
 
@@ -176,7 +190,7 @@ export function estimateCostUsd(
     PRICES.bible +
     image + // capa
     PRICES.textPerPart * parts +
-    (o.images ? image + imageCostUsd(models.image, o.newCharacters ?? DEFAULT_NEW_CHARACTERS) : 0) +
+    (o.images ? imageCostUsd(models.sceneImage ?? DEFAULT_SCENE_IMAGE_MODEL) + imageCostUsd(models.image, o.newCharacters ?? DEFAULT_NEW_CHARACTERS) : 0) +
     (o.narration ? ttsCostUsd(words * CHARS_PER_WORD, models.tts ?? "") : 0) +
     (o.ambient ? ambientCostUsd(o.ambientSeconds ?? 20) : 0) +
     intimateCostUsd(o, models) +

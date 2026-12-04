@@ -13,7 +13,7 @@ function usd(value: number) {
 /**
  * "Gerar mais imagens" do modo ouvir: mostra quantas imagens a história tem e quantas faltam (~1 por minuto),
  * pede a confirmação do custo e leva para a página do job (/admin/gerar/<id>). As imagens atuais só são
- * trocadas quando as novas ficam prontas.
+ * trocadas quando todas as novas ficam prontas; se o admin salvar só as que deram certo, as atuais continuam.
  */
 export function ListenImagesPanel({
   storyId,
@@ -102,7 +102,8 @@ export function ListenImagesPanel({
                 Gerar {estimate.count} {estimate.count === 1 ? "imagem nova" : "imagens novas"}
                 {estimate.intimate > 0 ? ` (${estimate.intimate} íntima${estimate.intimate === 1 ? "" : "s"}, dentro da cena principal)` : ""}? Custo
                 estimado: <strong className="whitespace-nowrap">~US$ {usd(estimate.estimatedCostUsd)}</strong> na Venice.
-                {generated > 0 && ` As ${generated} ${generated === 1 ? "imagem atual será trocada" : "imagens atuais serão trocadas"} pelas novas.`}
+                {generated > 0 &&
+                  ` ${generated === 1 ? "A imagem atual é trocada" : `As ${generated} imagens atuais são trocadas`} quando todas as novas ficam prontas; se você salvar só as que deram certo, ${generated === 1 ? "ela continua" : "as atuais continuam"}.`}
               </p>
               <div className="flex flex-wrap gap-2">
                 <button type="button" onClick={onConfirm} disabled={pending} aria-busy={pending} className={buttonStyles.primary}>

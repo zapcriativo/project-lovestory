@@ -51,16 +51,22 @@ function fakeSpeechWav(input) {
   }
   return out;
 }
+// PNG 1x1 válido: corpo BINÁRIO de /image/edit e /image/multi-edit (a Venice devolve a imagem, não JSON).
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
 // Imagem borrada (como a Venice com Safe Venice): cabeçalho x-venice-is-blurred: true.
-// MOCK_VENICE_BLUR="intimate:1,avatar:1" → a 1ª imagem íntima (safe_mode false) e o 1º avatar vêm borrados.
-// Use 99 para "sempre". Vazio = nunca.
-const blurLeft = Object.fromEntries(
-  (process.env.MOCK_VENICE_BLUR || "")
-    .split(",")
-    .map((p) => p.trim().split(":"))
-    .filter(([k]) => k)
-    .map(([k, n]) => [k, Number(n || 1)]),
-);
+// MOCK_VENICE_BLUR="intimate:1,avatar:1,scene:1,edit:1" → a 1ª imagem íntima gerada do zero (safe_mode false), o 1º avatar,
+// a 1ª cena e a 1ª imagem de /image/edit ou /image/multi-edit (Qwen) vêm borrados.
+// "edit422:N" → as N primeiras chamadas de edição respondem 422 (recusa de política).
+// Use 99 para "sempre". Vazio = nunca. Dá para trocar em tempo de execução: POST /__mock/blur com {"spec":"scene:2"}.
+const parseBlur = (spec) =>
+  Object.fromEntries(
+    (spec || "")
+      .split(",")
+      .map((p) => p.trim().split(":"))
+      .filter(([k]) => k)
+      .map(([k, n]) => [k, Number(n || 1)]),
+  );
+let blurLeft = parseBlur(process.env.MOCK_VENICE_BLUR);
 // Limite de requisições do TTS (como a Venice: janela de 60 s, 429 + cabeçalhos x-ratelimit-*).
 // MOCK_VENICE_TTS_RPM=10 node scripts/mock-venice.mjs  → 10 pedidos por minuto. 0/vazio = sem limite.
 const TTS_RPM = Number(process.env.MOCK_VENICE_TTS_RPM || 0);
@@ -118,7 +124,7 @@ function bible(parts, prompt = "") {
         ? [{ name: "Paula", age: 30, description: "Dona da pousada, curiosa e discreta.", visual: "woman, 30, brown bob haircut, apron, warm smile", existing_slug: null }]
         : [
             { name: "Clara", age: 32, description: "Arquiteta contida, ainda magoada.", visual: "woman, early 30s, dark wavy hair, olive skin, linen dress", existing_slug: null },
-            { name: "Luísa", age: 31, description: "Fotógrafa expansiva que foi embora sem avisar.", visual: "woman, early 30s, short copper hair, freckles, white shirt", existing_slug: null },
+            { name: "Luísa", age: /idade19/.test(prompt) ? 19 : 31, description: "Fotógrafa expansiva que foi embora sem avisar.", visual: "woman, early 30s, short copper hair, freckles, white shirt", existing_slug: null },
           ]),
     ],
     cover_brief: "Two adult women on a colonial cobblestone street in Paraty at dusk, foreheads almost touching, warm lanterns.",
@@ -137,7 +143,13 @@ createServer(async (req, res) => {
   for await (const chunk of req) raw += chunk;
   const body = raw ? JSON.parse(raw) : {};
   const path = req.url.replace(/^\/api\/v1/, "");
-  console.log(req.method, path, body.model ?? "");
+  console.log(req.method, path, body.model ?? body.modelId ?? "");
+
+  // Controle do mock nos testes (fora da API da Venice): troca o que vem borrado/recusado.
+  if (path === "/__mock/blur") {
+    blurLeft = parseBlur(body.spec);
+    return json(res, { ok: true, blurLeft });
+  }
 
   if (path === "/chat/completions") {
     const prompt = body.messages.map((m) => m.content).join("\n");
@@ -157,12 +169,14 @@ createServer(async (req, res) => {
       // Formato atual: "moments" (1 na leve/média; 2 na intensa, pedido com "EXATAMENTE 2 momentos").
       const two = prompt.includes("EXATAMENTE 2 momentos");
       const third = Math.max(1, Math.floor((end - start) / 3));
+      // Atos da história (lista "- id: rótulo" do prompt): cada momento diz qual ato mostra (o 1º e o 2º/3º da lista).
+      const actIds = [...(prompt.split("Atos da história, em ordem:")[1]?.split("Poses recomendadas")[0] ?? "").matchAll(/^- ([a-z_0-9]+): /gm)].map((m) => m[1]);
       const moments = two
         ? [
-            { paragraph: start + third, image_prompt: "Two adult women kissing slowly on a bed, bare shoulders, hands in each other's hair, candlelight" },
-            { paragraph: start + 2 * third, image_prompt: "Two nude adult women entwined on white sheets, one lying over the other, foreheads touching, candlelight" },
+            { paragraph: start + third, image_prompt: "Two adult women kissing slowly on a bed, bare shoulders, hands in each other's hair, candlelight", act: actIds[1] ?? "" },
+            { paragraph: start + 2 * third, image_prompt: "Two nude adult women entwined on white sheets, one lying over the other, foreheads touching, candlelight", act: actIds[2] ?? "" },
           ]
-        : [{ paragraph: start, image_prompt: "Two adult women embracing in bed under a window, bare shoulders, white sheets, candlelight" }];
+        : [{ paragraph: start, image_prompt: "Two adult women embracing in bed under a window, bare shoulders, white sheets, candlelight", act: actIds[0] ?? "" }];
       const content = {
         has_scene: total > 4,
         start_paragraph: start,
@@ -190,6 +204,9 @@ createServer(async (req, res) => {
           prompt: intimate
             ? `Two adult women entwined in bed, bare shoulders, candlelight, tender kiss, moment ${i + 1}`
             : `Two adult women walking together by the sea at dusk, laughing, moment ${i + 1}`,
+          characters: [],
+          outfit: intimate ? "" : "a light summer dress and sandals",
+          place: intimate ? "a bedroom at night, candlelight" : "a seaside promenade at dusk, golden light",
         };
       });
       console.log(`  momentos do modo ouvir: alvos=${targets.join(",")} cena=${range ? `${from}-${to}` : "nenhuma"}`);
@@ -215,17 +232,45 @@ createServer(async (req, res) => {
           })(),
           summary: `Resumo da parte ${n}.`,
           image_prompt: "Two adult women laughing at a seaside bar at night",
+          // Quem aparece, roupa e lugar da passagem (a 1ª personagem da bíblia, para provar o filtro de elenco).
+          image_cast: [prompt.match(/"name": "([^"]+)"/)?.[1] ?? ""].filter(Boolean),
+          image_outfit: `${prompt.match(/"name": "([^"]+)"/)?.[1] ?? "She"} in an elegant black evening dress and heels`,
+          image_place: "rainy street outside a seaside bar at night, neon reflections on the wet pavement",
           ambient_prompt: "waves on a quiet beach at night, distant samba",
         };
     return json(res, { choices: [{ message: { content: "```json\n" + JSON.stringify(content) + "\n```" }, finish_reason: "stop" }], cost: { usd: 0.004 } });
   }
   if (path === "/image/generate") {
-    const kind = body.safe_mode === false ? "intimate" : /profile portrait/i.test(body.prompt ?? "") ? "avatar" : "other";
+    // Cenas usam safe_mode false, como as íntimas: distingue pelo prompt (sceneImagePrompt).
+    const isScenePrompt = /editorial illustration for a romance story/i.test(body.prompt ?? "");
+    const kind = isScenePrompt ? "scene" : body.safe_mode === false ? "intimate" : /profile portrait/i.test(body.prompt ?? "") ? "avatar" : "other";
     const blurred = (blurLeft[kind] ?? 0) > 0;
     if (blurred) blurLeft[kind]--;
     console.log(`  image kind=${kind} model=${body.model} safe_mode=${body.safe_mode} aspect=${body.aspect_ratio ?? `${body.width}x${body.height}`} blurred=${blurred}`);
     res.writeHead(200, { "content-type": "application/json", "x-venice-is-blurred": String(blurred), "x-venice-is-content-violation": "false" });
     return res.end(JSON.stringify({ id: "img", images: Array.from({ length: body.variants ?? 1 }, () => WEBP) }));
+  }
+  if (path === "/image/edit" || path === "/image/multi-edit") {
+    // Edição a partir de imagens base (Qwen Edit Uncensored). Campos como no swagger: /image/edit usa `model` e `image`;
+    // /image/multi-edit usa `modelId` e `images`. Resposta BINÁRIA (a imagem) + x-venice-is-blurred; prompt até 1500
+    // caracteres (promptCharacterLimit do qwen-edit-uncensored); safe_mode padrão true (sem false, vem borrada).
+    const multi = path === "/image/multi-edit";
+    const model = multi ? body.modelId : body.model;
+    const images = multi ? body.images : [body.image];
+    const bad = (message) => json(res, { error: message }, 400);
+    if (!model) return bad("model is required");
+    if (!Array.isArray(images) || !images.length || images.some((i) => typeof i !== "string" || !i)) return bad("image(s) must be base64 strings");
+    if (/qwen-edit/.test(model) && String(body.prompt ?? "").length > 1500) return bad(`prompt exceeds ${1500} characters`);
+    if ((blurLeft.edit422 ?? 0) > 0) {
+      blurLeft.edit422--;
+      console.log(`  edit 422 (recusa simulada) imagens=${images.length}`);
+      return json(res, { error: "content policy" }, 422);
+    }
+    const blurred = body.safe_mode !== false || (blurLeft.edit ?? 0) > 0;
+    if (body.safe_mode === false && blurred) blurLeft.edit--;
+    console.log(`  image kind=edit model=${model} imagens=${images.length} safe_mode=${body.safe_mode} aspect=${body.aspect_ratio} prompt=${String(body.prompt).length} blurred=${blurred}`);
+    res.writeHead(200, { "content-type": "image/png", "x-venice-is-blurred": String(blurred), "x-venice-is-content-violation": "false" });
+    return res.end(PNG);
   }
   if (path === "/audio/speech") {
     // Mesmas regras da Venice: MiniMax e xAI só aceitam as vozes da própria lista; Kokoro usa `language`.

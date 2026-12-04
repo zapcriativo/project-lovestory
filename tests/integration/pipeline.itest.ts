@@ -59,6 +59,8 @@ const readerId = randomUUID();
 const email = (n: string) => `itest-pipe-${n}-${run}@entrelinhas.test`;
 
 const veniceCalls: string[] = [];
+/** Prompts enviados a /image/generate (para provar que a imagem de cena leva a roupa e o lugar da passagem). */
+const imagePrompts: string[] = [];
 const heldTransactions: string[] = [];
 let txCheckAvailable = false;
 const realFetch = globalThis.fetch;
@@ -101,6 +103,7 @@ beforeAll(async () => {
     if (url.startsWith(VENICE_BASE)) {
       if (!url.startsWith(`http://127.0.0.1:${MOCK_PORT}`)) throw new Error("Chamada fora do mock da Venice");
       veniceCalls.push(url.replace(VENICE_BASE, ""));
+      if (url.endsWith("/image/generate") && typeof init?.body === "string") imagePrompts.push(String(JSON.parse(init.body).prompt ?? ""));
       await assertNoTransactionHeld(url.replace(VENICE_BASE, ""));
     }
     return realFetch(input, init);
@@ -162,6 +165,18 @@ afterAll(async () => {
 
 const svc = <T>(fn: (tx: import("@/lib/db/client").Tx) => Promise<T>) => db.withServiceDb(fn);
 
+/** Muda no mock o que vem borrado/recusado a seguir (ex.: "edit:99,intimate:99"; vazio = nada). */
+async function mockBlur(spec: string) {
+  const r = await realFetch(`http://127.0.0.1:${MOCK_PORT}/__mock/blur`, { method: "POST", body: JSON.stringify({ spec }) });
+  expect(r.status).toBe(200);
+}
+
+const form = (fields: Record<string, string>) => {
+  const f = new FormData();
+  for (const [k, v] of Object.entries(fields)) f.append(k, v);
+  return f;
+};
+
 /** Roda os passos até a geração terminar (ou falhar), como a página do admin faz (uma chamada por passo). */
 async function drive(jobId: string, maxCalls = 400) {
   const outcomes: string[] = [];
@@ -195,6 +210,8 @@ describe("pipeline de ponta a ponta com a Venice falsa", () => {
       await generation.startGeneration(null, (() => {
         const f = new FormData();
         for (const [k, v] of Object.entries({ theme: `Reencontro em Paraty ${RUN}`, context: "dois adultos, consentimento", minutes: "5", intensity: "intensa", images: "on", narration: "on", ambient: "on" })) f.append(k, v);
+        // Atos escolhidos pelo admin, NA ORDEM (campo repetido `acts`).
+        for (const a of ["oral_69", "de_quatro", "em_pe"]) f.append("acts", a);
         return f;
       })());
     } catch (e) {
@@ -204,7 +221,33 @@ describe("pipeline de ponta a ponta com a Venice falsa", () => {
     jobId = url!.split("/").pop()!;
     const [job] = await svc((tx) => tx.select().from(schema.generation_jobs).where(eq(schema.generation_jobs.id, jobId)));
     storyId = job.story_id!;
-    expect(job.settings).toMatchObject({ intensity: "intensa", images: true, narration: true, ambient: true });
+    expect(job.settings).toMatchObject({ intensity: "intensa", images: true, narration: true, ambient: true, acts: ["oral_69", "de_quatro", "em_pe"] });
+  });
+
+  it("startGeneration sem atos sorteia o padrão (4, o 1º sempre sexo oral) e recusa ato inválido", async () => {
+    session.userId = adminId;
+    const submit = async (extra: string[]) => {
+      let url: string | null = null;
+      let state: { error?: string } | undefined;
+      try {
+        const f = new FormData();
+        for (const [k, v] of Object.entries({ theme: `Padrão de atos ${RUN}`, minutes: "3", intensity: "leve" })) f.append(k, v);
+        for (const a of extra) f.append("acts", a);
+        state = (await generation.startGeneration(null, f)) as { error?: string } | undefined;
+      } catch (e) {
+        url = /NEXT_REDIRECT:(.+)/.exec((e as Error).message)?.[1] ?? null;
+      }
+      return { url, state };
+    };
+    const ok = await submit([]);
+    const [job] = await svc((tx) => tx.select().from(schema.generation_jobs).where(eq(schema.generation_jobs.id, ok.url!.split("/").pop()!)));
+    const acts = (job.settings as { acts: string[] }).acts;
+    expect(acts).toHaveLength(4);
+    expect(["oral_ela", "oral_ele", "oral_69"]).toContain(acts[0]);
+    expect(new Set(acts).size).toBe(4);
+    const bad = await submit(["de_quatro", "nao_existe"]);
+    expect(bad.url).toBeNull();
+    expect(bad.state?.error).toBe("Ato ou posição inválido.");
   });
 
   it("roda todos os passos até 'done' (sem transação aberta nas chamadas à Venice, com pool de 1 conexão)", async () => {
@@ -224,7 +267,7 @@ describe("pipeline de ponta a ponta com a Venice falsa", () => {
   it("a história saiu do banco completa e como RASCUNHO, com elenco novo, tags, texto, mídias e plano do modo ouvir", async () => {
     const [story] = await svc((tx) => tx.select().from(schema.stories).where(eq(schema.stories.id, storyId)));
     expect(story).toMatchObject({ title: "Maré de Paraty", status: "draft", always_free: false });
-    expect(story.slug).toBe("mare-de-paraty");
+    expect(story.slug).toMatch(/^mare-de-paraty(-\d+)?$/); // sufixo se já houver rascunhos de outras execuções no banco local
     expect(story.cover_path).toMatch(new RegExp(`^${storyId}/\\d+\\.webp$`));
     expect(story.narration_path).toMatch(new RegExp(`^${storyId}/narracao-`));
     expect(story.narration_seconds).toBeGreaterThan(5);
@@ -273,6 +316,43 @@ describe("pipeline de ponta a ponta com a Venice falsa", () => {
     expect(plan.images.every((i, k, arr) => k === 0 || arr[k - 1].paragraph <= i.paragraph)).toBe(true);
   });
 
+  it("as imagens íntimas saíram do Qwen (edição a partir dos avatares, /image/multi-edit), com poses diferentes e o modelo registrado", async () => {
+    expect(veniceCalls).toContain("/image/multi-edit");
+    const [step] = await svc((tx) => tx.select().from(schema.generation_steps).where(and(eq(schema.generation_steps.job_id, jobId), eq(schema.generation_steps.kind, "intimate_image"))));
+    const result = step.result as { images: { asset_id: string; model: string; fallback: boolean; pose: string }[]; model: string; models: string[]; fallbacks: number };
+    expect(result.images).toHaveLength(2);
+    expect(result.models).toEqual(["qwen-edit-uncensored", "qwen-edit-uncensored"]);
+    expect(result.model).toBe("qwen-edit-uncensored");
+    expect(result.fallbacks).toBe(0);
+    expect(new Set(result.images.map((i) => i.pose)).size).toBe(2); // posições diferentes
+    // o Qwen devolve PNG: o arquivo e o tipo gravados acompanham
+    const assets = await svc((tx) => tx.select().from(schema.story_assets).where(eq(schema.story_assets.id, result.images[0].asset_id)));
+    expect(assets[0].path).toMatch(/intima-.+\.png$/);
+    expect((await storage.storage("story-media").head(assets[0].path)).data?.contentType).toBe("image/png");
+    // a posição de cada íntima foi gravada na análise da cena
+    const [scene] = await svc((tx) => tx.select().from(schema.generation_steps).where(and(eq(schema.generation_steps.job_id, jobId), eq(schema.generation_steps.kind, "intimate_scene"))));
+    const moments = (scene.result as { moments: { pose: string; act?: string }[] }).moments;
+    expect(moments.map((m) => m.pose)).toEqual(result.images.map((i) => i.pose));
+    // os atos escolhidos ficam no resultado da cena e as poses das imagens combinam com o ato de cada uma
+    const sceneResult = scene.result as { acts?: string[] };
+    expect(sceneResult.acts).toEqual(["oral_69", "de_quatro", "em_pe"]);
+    const { posesForAct } = await import("@/lib/ai/acts");
+    expect(moments.map((m) => m.act)).toEqual(["de_quatro", "em_pe"]);
+    moments.forEach((m) => expect(posesForAct(m.act)).toContain(m.pose));
+  });
+
+  it("a imagem de cena leva só quem está na passagem, com a roupa e o lugar do texto (e nada do vocabulário explícito)", async () => {
+    const scenePrompts = imagePrompts.filter((p) => /editorial illustration for a romance story/i.test(p));
+    expect(scenePrompts.length).toBeGreaterThan(0);
+    const wide = scenePrompts.find((p) => /cinematic wide composition/i.test(p))!;
+    expect(wide).toMatch(/ONLY these people appear/);
+    expect(wide).toMatch(/Outfits in this scene[^:]*: .* in an elegant black evening dress and heels/);
+    expect(wide).toMatch(/Place, time and light of this exact moment[^:]*: rainy street outside a seaside bar at night/);
+    const listen = scenePrompts.find((p) => /Square editorial/i.test(p));
+    if (listen) expect(listen).toMatch(/Outfits in this scene[^:]*: a light summer dress and sandals/);
+    for (const p of scenePrompts) expect(p).not.toMatch(/fuck|chup|buceta|blowjob/i);
+  });
+
   it("o custo do job bate com a soma dos custos reportados e rodar 'done' de novo não gasta nem duplica nada", async () => {
     const [before] = await svc((tx) => tx.select().from(schema.generation_jobs).where(eq(schema.generation_jobs.id, jobId)));
     const assetsBefore = await svc((tx) => tx.select({ id: schema.story_assets.id }).from(schema.story_assets).where(eq(schema.story_assets.story_id, storyId)));
@@ -314,6 +394,162 @@ describe("pipeline de ponta a ponta com a Venice falsa", () => {
     expect(story.status).toBe("published");
     if (txCheckAvailable) expect(heldTransactions).toEqual([]);
   }, 120_000);
+
+  it("Qwen borrado duas vezes: cai no Seedream, registra o modelo e o custo soma as duas tentativas", async () => {
+    const settings = { targetMinutes: 5, parts: 1, wordsPerPart: 750, intensity: "media" as const, images: true, narration: false, ambient: false, textModel: "mock" };
+    const intimateOf = async (id: string) => {
+      const [step] = await svc((tx) => tx.select().from(schema.generation_steps).where(and(eq(schema.generation_steps.job_id, id), eq(schema.generation_steps.kind, "intimate_image"))));
+      const [job] = await svc((tx) => tx.select().from(schema.generation_jobs).where(eq(schema.generation_jobs.id, id)));
+      return { result: step.result as { models: string[]; fallbacks: number; images: { asset_id: string }[] }, cost: Number(job.cost_usd) };
+    };
+    await mockBlur("");
+    const normal = await pipeline.createGenerationJob({ theme: `Qwen normal ${RUN}`, context: "", userId: adminId, settings });
+    expect((await drive(normal.jobId)).out).toEqual({ state: "done" });
+    const a = await intimateOf(normal.jobId);
+    expect(a.result).toMatchObject({ models: ["qwen-edit-uncensored"], fallbacks: 0 });
+
+    await mockBlur("edit:2"); // a 1ª edição vem borrada nas duas tentativas
+    const blurred = await pipeline.createGenerationJob({ theme: `Qwen borrado ${RUN}`, context: "", userId: adminId, settings });
+    expect((await drive(blurred.jobId)).out).toEqual({ state: "done" });
+    const b = await intimateOf(blurred.jobId);
+    expect(b.result).toMatchObject({ models: ["seedream-v4"], fallbacks: 1 });
+    // custo: 2 × Qwen (as borradas também cobram) + Seedream no lugar de 1 × Qwen → +US$ 0,09
+    expect(b.cost - a.cost).toBeCloseTo(2 * 0.04 + 0.05 - 0.04, 5);
+    const [asset] = await svc((tx) => tx.select().from(schema.story_assets).where(eq(schema.story_assets.id, b.result.images[0].asset_id)));
+    expect(asset.path).toMatch(/intima-.+\.webp$/);
+
+    await mockBlur("edit422:1"); // recusa de política no Qwen: também cai no Seedream
+    const refused = await pipeline.createGenerationJob({ theme: `Qwen recusado ${RUN}`, context: "", userId: adminId, settings });
+    expect((await drive(refused.jobId)).out).toEqual({ state: "done" });
+    expect((await intimateOf(refused.jobId)).result).toMatchObject({ models: ["seedream-v4"], fallbacks: 1 });
+    await mockBlur("");
+  }, 180_000);
+
+  it("participante com 19 anos: o Qwen NÃO é usado (rosto do avatar), vai direto ao Seedream com fallbackReason 'age'", async () => {
+    const settings = { targetMinutes: 5, parts: 1, wordsPerPart: 750, intensity: "media" as const, images: true, narration: false, ambient: false, textModel: "mock" };
+    await mockBlur("");
+    const editsBefore = veniceCalls.filter((c) => /\/image\/(multi-)?edit/.test(c)).length;
+    const young = await pipeline.createGenerationJob({ theme: `Idade menor de 21 (idade19) ${RUN}`, context: "", userId: adminId, settings });
+    expect((await drive(young.jobId)).out).toEqual({ state: "done" });
+    expect(veniceCalls.filter((c) => /\/image\/(multi-)?edit/.test(c)).length).toBe(editsBefore); // nenhuma chamada ao Qwen
+    const [step] = await svc((tx) => tx.select().from(schema.generation_steps).where(and(eq(schema.generation_steps.job_id, young.jobId), eq(schema.generation_steps.kind, "intimate_image"))));
+    const result = step.result as { models: string[]; fallbacks: number; images: { fallback: boolean; fallbackReason?: string }[] };
+    expect(result).toMatchObject({ models: ["seedream-v4"], fallbacks: 1 });
+    expect(result.images[0]).toMatchObject({ fallback: true, fallbackReason: "age" });
+  }, 180_000);
+
+  describe("modo ouvir: falha parcial não perde imagens prontas", () => {
+    const listenAssets = () => svc((tx) => tx.select().from(schema.story_assets).where(and(eq(schema.story_assets.story_id, storyId), eq(schema.story_assets.kind, "listen_image"))));
+    /** Nenhum arquivo `ouvir-*` no Storage sem linha em story_assets (e vice-versa). */
+    const expectNoOrphans = async () => {
+      const keys = (await rawKeys(`story-media/${storyId}/ouvir-`)).map((k) => k.replace(/^story-media\//, "")).sort();
+      const paths = (await listenAssets()).map((a) => a.path).sort();
+      expect(keys).toEqual(paths);
+    };
+    /** Gera as imagens do modo ouvir com as imagens íntimas falhando (borradas no Qwen e no Seedream) até o passo falhar. */
+    const failListenJob = async () => {
+      await mockBlur("edit:99,intimate:99");
+      const started = await listen.generateListenImages(storyId);
+      expect(started.ok).toBe(true);
+      const id = started.ok ? started.jobId : "";
+      const { out } = await drive(id);
+      expect(out.state).toBe("failed");
+      const [step] = await svc((tx) => tx.select().from(schema.generation_steps).where(and(eq(schema.generation_steps.job_id, id), eq(schema.generation_steps.kind, "listen_images"))));
+      expect(step.status).toBe("failed");
+      const result = step.result as { moments: unknown[]; generated: Record<string, string> };
+      return { id, step, result, message: out.message ?? "" };
+    };
+
+    it("a falha deixa o progresso no passo e diz 'geradas X de N, falhou Y' sem jargão", async () => {
+      const { result, message } = await failListenJob();
+      const done = Object.keys(result.generated).length;
+      expect(done).toBeGreaterThan(0);
+      expect(done).toBeLessThan(result.moments.length);
+      // falham as íntimas que estavam em andamento juntas (concorrência 3): "1 falhou" ou "N falharam"
+      expect(message).toMatch(new RegExp(`^Geradas ${done} de ${result.moments.length} imagens do modo ouvir; (1 falhou|[2-9] falharam)\\. A Venice borrou a imagem duas vezes\\.$`));
+      expect(message).not.toMatch(/seedream|qwen|flux|modelo|422|http|venice respondeu/i);
+      for (const path of Object.values(result.generated)) expect((await storage.storage("story-media").head(path)).data).toBeTruthy();
+      // nada gravado no banco ainda: as imagens antigas do modo ouvir seguem iguais (as novas só viram linha em "Salvar e continuar")
+    }, 120_000);
+
+    it("'Salvar e continuar' grava só as prontas, mantém as antigas, conclui o passo e a geração termina", async () => {
+      await mockBlur("");
+      const olds = await listenAssets();
+      expect(olds.length).toBeGreaterThan(0);
+      const { id, step, result } = await (async () => {
+        // a falha do teste anterior ainda está aberta: reaproveita o job (generateListenImages devolve o mesmo)
+        const running = await svc((tx) => tx.select().from(schema.generation_jobs).where(and(eq(schema.generation_jobs.story_id, storyId), eq(schema.generation_jobs.status, "failed"))));
+        const job = running.find((j) => (j.settings as { listenImagesOnly?: boolean }).listenImagesOnly)!;
+        const [st] = await svc((tx) => tx.select().from(schema.generation_steps).where(and(eq(schema.generation_steps.job_id, job.id), eq(schema.generation_steps.kind, "listen_images"))));
+        return { id: job.id, step: st, result: st.result as { moments: unknown[]; generated: Record<string, string> } };
+      })();
+      const ready = Object.keys(result.generated).length;
+
+      await generation.saveAndContinueListenImages(form({ job_id: id, step_id: step.id }));
+
+      const [after] = await svc((tx) => tx.select().from(schema.generation_steps).where(eq(schema.generation_steps.id, step.id)));
+      expect(after.status).toBe("done");
+      expect(after.error).toBeNull();
+      expect(after.result).toMatchObject({ count: ready, failed: result.moments.length - ready, partial: true });
+      const [job] = await svc((tx) => tx.select().from(schema.generation_jobs).where(eq(schema.generation_jobs.id, id)));
+      expect(job.status).toBe("running");
+      expect(job.error).toBeNull();
+
+      const now = await listenAssets();
+      expect(now.length).toBe(olds.length + ready); // as antigas ficam e as prontas entram
+      for (const o of olds) expect(now.some((a) => a.id === o.id)).toBe(true);
+      for (const path of Object.values(result.generated)) expect(now.some((a) => a.path === path)).toBe(true);
+      const [content] = await svc((tx) => tx.select().from(schema.story_contents).where(eq(schema.story_contents.story_id, storyId)));
+      const plan = content.listen_plan as { images: { assetId: string; paragraph: number }[] };
+      expect(plan.images.map((i) => i.assetId).sort()).toEqual(now.map((a) => a.id).sort());
+      expect(plan.images.every((i, k, arr) => k === 0 || arr[k - 1].paragraph <= i.paragraph)).toBe(true);
+      await expectNoOrphans();
+
+      // chamar de novo não duplica nada (o passo já não está falho)
+      await generation.saveAndContinueListenImages(form({ job_id: id }));
+      expect((await listenAssets()).length).toBe(now.length);
+
+      expect((await drive(id)).out).toEqual({ state: "done" });
+    }, 120_000);
+
+    it("'Pular' o passo com imagens prontas salva as prontas antes de pular (nada vira arquivo órfão)", async () => {
+      const olds = await listenAssets();
+      const { id, step, result } = await failListenJob();
+      const ready = Object.keys(result.generated).length;
+      expect(ready).toBeGreaterThan(0);
+
+      await mockBlur("");
+      await generation.skipFailedStep(form({ job_id: id }));
+
+      const [after] = await svc((tx) => tx.select().from(schema.generation_steps).where(eq(schema.generation_steps.id, step.id)));
+      expect(after.status).toBe("skipped");
+      expect(after.result).toMatchObject({ count: ready, failed: result.moments.length - ready });
+      const now = await listenAssets();
+      expect(now.length).toBe(olds.length + ready);
+      for (const path of Object.values(result.generated)) expect(now.some((a) => a.path === path)).toBe(true);
+      await expectNoOrphans();
+      const [job] = await svc((tx) => tx.select().from(schema.generation_jobs).where(eq(schema.generation_jobs.id, id)));
+      expect(job.status).toBe("running");
+      expect((await drive(id)).out).toEqual({ state: "done" });
+    }, 120_000);
+
+    it("'Tentar de novo' continua do que já estava pronto e, com tudo gerado, troca as antigas", async () => {
+      const olds = await listenAssets();
+      const { id, result } = await failListenJob();
+      const ready = Object.keys(result.generated).length;
+      const callsBefore = veniceCalls.filter((c) => c === "/image/generate" || c.startsWith("/image/edit") || c.startsWith("/image/multi-edit")).length;
+
+      await mockBlur("");
+      await generation.retryGeneration(form({ job_id: id }));
+      expect((await drive(id)).out).toEqual({ state: "done" });
+      const calls = veniceCalls.filter((c) => c === "/image/generate" || c.startsWith("/image/edit") || c.startsWith("/image/multi-edit")).length - callsBefore;
+      expect(calls).toBe(result.moments.length - ready); // só as que faltavam (nada pago de novo)
+      const now = await listenAssets();
+      expect(now.length).toBe(result.moments.length);
+      expect(now.some((a) => olds.some((o) => o.id === a.id))).toBe(false); // todas as antigas trocadas
+      await expectNoOrphans();
+    }, 120_000);
+  });
 
   it("armazenamento indisponível: o passo falha, o custo gasto entra no job e NENHUMA linha aponta para arquivo que não subiu", async () => {
     const prevEndpoint = process.env.S3_ENDPOINT;

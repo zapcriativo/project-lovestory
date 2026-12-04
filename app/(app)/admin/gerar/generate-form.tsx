@@ -1,16 +1,19 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useActionState, useEffect, useState } from "react";
 import { startGeneration } from "@/lib/actions/generation";
 import { estimateCostUsd, hasIntimateMedia, intimateImageCount } from "@/lib/ai/estimate";
+import { ACT_OPTIONS, DEFAULT_ACTS_COUNT, defaultActs } from "@/lib/ai/acts";
 import { listenImagesNeeded } from "@/lib/ai/listen";
 import { maxMinutesFor, MIN_MINUTES, planParts, sceneImageFraction } from "@/lib/ai/length";
 import { wordsForMinutes } from "@/lib/story-text";
 import { buttonStyles, cx, FormMessage, Icon, inputStyles } from "@/components/ui";
+import { ActsPicker } from "./acts-picker";
 
 const textareaClass = inputStyles;
 const selectClass = inputStyles;
 const SHORTCUTS = [5, 10, 15, 20, 30] as const;
+const ACT_LABELS = new Map(ACT_OPTIONS.map((o) => [o.id, o.label]));
 
 type ModelOption = { id: string; label: string; price: string };
 
@@ -21,6 +24,8 @@ export function GenerateForm({
   defaultTextModel,
   imageModel,
   intimateImageModel,
+  intimateEditModel,
+  sceneImageModel,
   ttsModel,
   characters,
   tags,
@@ -32,18 +37,40 @@ export function GenerateForm({
   imageModel: string;
   /** Modelo da imagem íntima do casal (todas as intensidades). */
   intimateImageModel: string;
+  /** Modelo da imagem íntima a partir dos avatares (o que a estimativa conta). */
+  intimateEditModel: string;
+  /** Modelo das imagens de cena (cena principal e modo ouvir não íntimas). */
+  sceneImageModel: string;
   ttsModel: string;
   characters: { id: string; name: string; kind: "individual" | "couple"; status: "draft" | "published"; stories: number }[];
   /** Tags de representação e estilo existentes (a intensidade tem campo próprio). */
   tags: { slug: string; name: string; kind: "representation" | "style" }[];
 }) {
   const [state, action, pending] = useActionState(startGeneration, null);
+  // Tema, contexto e modelo de texto são controlados: o React 19 reseta o <form> depois da action, e um erro do servidor
+  // não pode apagar o que a pessoa digitou.
+  const [theme, setTheme] = useState("");
+  const [context, setContext] = useState("");
+  const [textModel, setTextModel] = useState(defaultTextModel);
   const [castIds, setCastIds] = useState<string[]>([]);
   const [tagSlugs, setTagSlugs] = useState<string[]>([]);
   // Representações que se contradizem (hétero com sáfico/lésbico/gay): não bloqueia, só avisa.
   const tagConflict = tagSlugs.includes("hetero") && tagSlugs.some((s) => ["safico", "lesbico", "gay"].includes(s));
   const [opts, setOpts] = useState({ minutes: 10, images: true, narration: true, ambient: true });
   const [intensity, setIntensity] = useState<"leve" | "media" | "intensa">("media");
+  // Atos e posições da cena íntima, em ordem. null = padrão ainda não sorteado: sorteia depois de montar (efeito), nunca
+  // no render, para o HTML do servidor bater com o do cliente.
+  const [acts, setActs] = useState<string[] | null>(null);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- sorteio aleatório só no cliente, após a hidratação
+    setActs(defaultActs());
+  }, []);
+  const actsSummary =
+    acts === null
+      ? null
+      : acts.length === 0
+        ? `${DEFAULT_ACTS_COUNT} atos sorteados ao gerar (o 1º sempre sexo oral)`
+        : acts.map((id, i) => `${i + 1}. ${ACT_LABELS.get(id) ?? id}`).join(" · ");
   const intimate = hasIntimateMedia(intensity);
   const intimateCount = intimateImageCount(intensity);
   // Onde entra a imagem de cena: ~40% do texto; na intensa, na abertura (~12%), antes da cena íntima.
@@ -70,7 +97,7 @@ export function GenerateForm({
         : "";
   const cost = estimateCostUsd(
     { ...opts, minutes, ambientSeconds, intensity },
-    { image: imageModel, tts: ttsModel, intimateImage: intimateImageModel },
+    { image: imageModel, tts: ttsModel, intimateImage: intimateImageModel, intimateEdit: intimateEditModel, sceneImage: sceneImageModel },
   );
   const setMinutes = (m: number) => {
     setMinutesText(String(m));
@@ -97,6 +124,8 @@ export function GenerateForm({
         <span className="text-sm font-medium text-cream">Tema</span>
         <textarea
           name="theme"
+          value={theme}
+          onChange={(e) => setTheme(e.target.value)}
           required
           minLength={10}
           maxLength={500}
@@ -109,6 +138,8 @@ export function GenerateForm({
         <span className="text-sm font-medium text-cream">Contexto do prompt</span>
         <textarea
           name="context"
+          value={context}
+          onChange={(e) => setContext(e.target.value)}
           maxLength={4000}
           rows={6}
           placeholder={"Personagens, idades (18+), cidade, época, tom, ponto de vista, o que deve ou não acontecer, referências de estilo…"}
@@ -279,9 +310,11 @@ export function GenerateForm({
         </label>
       </div>
 
+      <ActsPicker acts={acts} onChange={setActs} intensity={intensity} />
+
       <label className="block space-y-1.5">
         <span className="text-sm font-medium text-cream">Modelo de texto</span>
-        <select name="text_model" defaultValue={defaultTextModel} className={selectClass}>
+        <select name="text_model" value={textModel} onChange={(e) => setTextModel(e.target.value)} className={selectClass}>
           {textModels.map((m) => (
             <option key={m.id} value={m.id}>
               {m.label} · US$ {m.price} por 1M tokens
@@ -343,6 +376,11 @@ export function GenerateForm({
           <span className="text-cream">
             Custo estimado na Venice: <span className="text-amber">ajuste a duração ({MIN_MINUTES} a {MAX_MINUTES} min) para calcular</span>
           </span>
+        )}
+        {actsSummary && (
+          <p className="w-full text-xs text-muted">
+            <span className="text-cream">Cena íntima{intensity === "leve" ? " (só sugerida, sem detalhes)" : ""}:</span> {actsSummary}
+          </p>
         )}
         <span className="text-xs text-muted">Leva alguns minutos. Mantenha a página aberta.</span>
       </div>

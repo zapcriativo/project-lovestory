@@ -35,6 +35,8 @@ export default async function GeneratePage() {
           defaultTextModel={veniceModels.text()}
           imageModel={veniceModels.image()}
           intimateImageModel={veniceModels.intimateImage()}
+          intimateEditModel={veniceModels.intimateEdit()}
+          sceneImageModel={veniceModels.sceneImage()}
           ttsModel={veniceModels.tts()}
           tags={(tagRows ?? []).map((t) => ({ slug: t.slug, name: t.name, kind: t.kind as "representation" | "style" }))}
           characters={characters
@@ -42,7 +44,8 @@ export default async function GeneratePage() {
             .map((c) => ({ id: c.id, name: c.name, kind: c.kind, status: c.status, stories: c.published_stories ?? 0 }))}
         />
         <p className="text-xs text-muted">
-          Outros modelos: imagem <code>{veniceModels.image()}</code> · imagem íntima <code>{veniceModels.intimateImage()}</code> · voz <code>{veniceModels.tts()}</code> (
+          Outros modelos: capa e avatares <code>{veniceModels.image()}</code> · imagem de cena <code>{veniceModels.sceneImage()}</code> · cena de sexo{" "}
+          <code>{veniceModels.intimateEdit()}</code> (alternativa sem avatar: <code>{veniceModels.intimateImage()}</code>) · voz <code>{veniceModels.tts()}</code> (
           {veniceModels.ttsVoice()}) · som <code>{veniceModels.sfx()}</code>. Troque no .env.local.
         </p>
       </div>

@@ -3,7 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
 import { getGenerationJob } from "@/lib/data";
-import { cancelGeneration, retryGeneration, skipFailedStep } from "@/lib/actions/generation";
+import { cancelGeneration, retryGeneration, saveAndContinueListenImages, skipFailedStep } from "@/lib/actions/generation";
 import type { GenerationSettings } from "@/lib/ai/prompts";
 import { StoryCover } from "@/components/story-cover";
 import { Badge, buttonStyles, cx, FormMessage, Icon } from "@/components/ui";
@@ -46,9 +46,18 @@ function isSkippedResult(result: unknown) {
 
 /** Detalhe curto do resultado de um passo concluído: motivo de pular (ex.: sem cena íntima) e efeitos na narração. */
 function stepNote(kind: string, result: unknown, intensity: GenerationSettings["intensity"] | undefined): string | null {
-  const r = result as { skipped?: unknown; effects?: unknown; images?: unknown } | null;
+  const r = result as { skipped?: unknown; effects?: unknown; images?: unknown; count?: unknown; failed?: unknown; partial?: unknown } | null;
   if (!r) return null;
   if (typeof r.skipped === "string" && r.skipped) return r.skipped;
+  if (kind === "listen_images" && typeof r.count === "number") {
+    const missing = typeof r.failed === "number" ? r.failed : 0;
+    // Salvou só as prontas (salvar e continuar ou pular depois de uma falha): diz o que faltou e como completar.
+    if (r.partial === true && missing > 0) {
+      const total = r.count + missing;
+      return `${r.count === 1 ? "Salva" : "Salvas"} ${r.count} de ${total} ${total === 1 ? "imagem" : "imagens"}; ${missing === 1 ? "faltou 1" : `faltaram ${missing}`} (dá para gerar mais depois em "Gerar mais imagens" na história).`;
+    }
+    return r.count === 1 ? "1 imagem salva" : `${r.count} imagens salvas`;
+  }
   if (kind === "intimate_image" && Array.isArray(r.images) && r.images.length > 0) {
     return r.images.length === 1 ? "1 imagem gerada" : `${r.images.length} imagens geradas`;
   }
@@ -58,6 +67,18 @@ function stepNote(kind: string, result: unknown, intensity: GenerationSettings["
     return `${r.effects} ${r.effects === 1 ? "efeito" : "efeitos"} (${what}) nos trechos íntimos`;
   }
   return null;
+}
+
+/**
+ * Imagens do modo ouvir de um passo em andamento ou que falhou: result = { moments[], generated{} } → "X de N".
+ * Passo concluído guarda outro formato ({ count, … }), então volta null.
+ */
+function listenImagesProgress(result: unknown) {
+  const p = result as { moments?: unknown; generated?: unknown } | null;
+  if (!p || !Array.isArray(p.moments) || p.moments.length === 0) return null;
+  const done = p.generated && typeof p.generated === "object" ? Object.keys(p.generated).length : 0;
+  const total = p.moments.length;
+  return { done, total, missing: Math.max(0, total - done) };
 }
 
 export default async function GenerationPage({ params }: PageProps<"/admin/gerar/[id]">) {
@@ -87,6 +108,9 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
   const finished = all.filter((s) => s.status === "done" || s.status === "skipped").length;
   const failed = all.find((s) => s.status === "failed");
   const canSkip = failed && failed.kind !== "bible" && failed.kind !== "part_text";
+  // Imagens do modo ouvir que falharam com algumas já prontas: dá para salvar as prontas e seguir.
+  const failedListen = failed?.kind === "listen_images" ? listenImagesProgress(failed.result) : null;
+  const canSaveListen = Boolean(failedListen && failedListen.done > 0);
   // Narração em andamento: result = { done, plan[] } → "N de M trechos".
   const narrationProgress = (r: unknown) => {
     const p = r as { done?: number; plan?: unknown[] } | null;
@@ -176,22 +200,47 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
           {job.status === "failed" && (
             <div className="space-y-3">
               <FormMessage error={job.error ?? "A geração parou com erro."} />
-              <div className="flex flex-wrap gap-2">
+              {failedListen && (
+                <p role="status" className="text-sm text-cream">
+                  <strong>
+                    {failedListen.done} de {failedListen.total} {failedListen.total === 1 ? "imagem pronta" : "imagens prontas"}
+                  </strong>{" "}
+                  · {failedListen.missing} faltando
+                  {canSaveListen
+                    ? ". As prontas ficam guardadas: dá para salvar e continuar, ou tentar de novo só as que faltam."
+                    : ". Nenhuma ficou pronta ainda."}
+                </p>
+              )}
+              <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-start">
+                {canSaveListen && (
+                  <form action={saveAndContinueListenImages}>
+                    <input type="hidden" name="job_id" value={job.id} />
+                    {failed && <input type="hidden" name="step_id" value={failed.id} />}
+                    <button type="submit" className={cx(buttonStyles.primary, "w-full sm:w-auto")}>
+                      Salvar as prontas e continuar
+                    </button>
+                  </form>
+                )}
                 <form action={retryGeneration}>
                   <input type="hidden" name="job_id" value={job.id} />
-                  <button type="submit" className={buttonStyles.primary}>
+                  <button type="submit" className={cx(canSaveListen ? buttonStyles.outline : buttonStyles.primary, "w-full sm:w-auto")}>
                     Tentar de novo
                   </button>
                 </form>
                 {canSkip && (
                   <form action={skipFailedStep}>
                     <input type="hidden" name="job_id" value={job.id} />
-                    <button type="submit" className={buttonStyles.outline}>
+                    <button type="submit" className={cx(canSaveListen ? buttonStyles.ghost : buttonStyles.outline, "w-full sm:w-auto")}>
                       Pular esta etapa e continuar
                     </button>
                   </form>
                 )}
               </div>
+              {canSaveListen && canSkip && (
+                <p className="text-xs text-muted">
+                  Ao pular, as imagens prontas também são salvas; só as que faltam ficam de fora.
+                </p>
+              )}
             </div>
           )}
           {job.status === "done" && story && (
@@ -269,6 +318,27 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
                       aria-valuemin={0}
                       aria-valuemax={p.total}
                       aria-label="Trechos narrados"
+                    >
+                      <span className="block h-full rounded-full bg-rose transition-[width]" style={{ width: `${(p.done / p.total) * 100}%` }} />
+                    </span>
+                  </span>
+                );
+              })()}
+              {s.kind === "listen_images" && s.status !== "done" && s.status !== "skipped" && (() => {
+                const p = listenImagesProgress(s.result);
+                if (!p) return null;
+                return (
+                  <span className="mt-1.5 block max-w-xs space-y-1">
+                    <span className="block text-xs text-cream">
+                      {p.done} de {p.total} {p.total === 1 ? "imagem" : "imagens"}
+                    </span>
+                    <span
+                      className="block h-1.5 overflow-hidden rounded-full bg-wine-soft"
+                      role="progressbar"
+                      aria-valuenow={p.done}
+                      aria-valuemin={0}
+                      aria-valuemax={p.total}
+                      aria-label="Imagens do modo ouvir geradas"
                     >
                       <span className="block h-full rounded-full bg-rose transition-[width]" style={{ width: `${(p.done / p.total) * 100}%` }} />
                     </span>

@@ -11,6 +11,7 @@ import {
   sceneImageFraction,
   sceneImagePart,
 } from "@/lib/ai/length";
+import { INTIMATE_POSES } from "@/lib/ai/poses";
 import { insertAssetMarker, paragraphBeforeAsset, sampleCut, storyParagraphs } from "@/lib/story-text";
 import { biblePrompt, intimateScenePrompt, intimateSceneSchema, partPrompt, SAFETY_RULES, type Bible, type GenerationSettings } from "@/lib/ai/prompts";
 
@@ -124,7 +125,9 @@ describe("análise da cena íntima", () => {
   it("schema exige `moments` com parágrafo e descrição", () => {
     const schema = intimateSceneSchema.schema;
     expect(schema.required).toContain("moments");
-    expect(schema.properties.moments.items.required).toEqual(["paragraph", "image_prompt"]);
+    expect(schema.properties.moments.items.required).toEqual(["paragraph", "image_prompt", "act", "pose"]);
+    // pose: só ids do catálogo
+    expect(schema.properties.moments.items.properties.pose.enum).toEqual(INTIMATE_POSES.map((p) => p.id));
   });
 });
 

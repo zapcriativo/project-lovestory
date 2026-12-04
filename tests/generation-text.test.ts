@@ -55,13 +55,24 @@ describe("estimateCostUsd", () => {
   });
 
   it("com imagens soma a cena e 1 avatar por personagem nova (mesma tarifa de imagem)", () => {
-    const models = { image: "flux-2-pro" };
+    const models = { image: "flux-2-pro", sceneImage: "flux-2-pro" };
     const base = estimateCostUsd({ minutes: 15, images: false, narration: false, ambient: false }, models);
     const withImages = estimateCostUsd({ minutes: 15, images: true, narration: false, ambient: false }, models);
     expect(withImages - base).toBeCloseTo(imageCostUsd("flux-2-pro", 1 + DEFAULT_NEW_CHARACTERS));
     const three = estimateCostUsd({ minutes: 15, images: true, narration: false, ambient: false, newCharacters: 3 }, models);
     expect(three - base).toBeCloseTo(imageCostUsd("flux-2-pro", 4));
     expect(imageCostUsd("flux-2-pro", 2)).toBeCloseTo(0.06);
+  });
+
+  it("imagem de cena usa o preço do modelo de cena; capa e avatares seguem em models.image", () => {
+    const models = { image: "flux-2-pro", sceneImage: "seedream-v4" };
+    const base = estimateCostUsd({ minutes: 15, images: false, narration: false, ambient: false }, models);
+    const withImages = estimateCostUsd({ minutes: 15, images: true, narration: false, ambient: false }, models);
+    // cena 0,05 (seedream-v4, trocado de propósito) + 2 avatares × 0,03 (flux-2-pro) + imagens do modo ouvir (sem narração = 0)
+    expect(withImages - base).toBeCloseTo(0.05 + DEFAULT_NEW_CHARACTERS * 0.03, 5);
+    // sem sceneImage informado, assume o padrão flux-2-pro (US$ 0,03)
+    const flux = estimateCostUsd({ minutes: 15, images: true, narration: false, ambient: false }, { image: "flux-2-pro" });
+    expect(flux - base).toBeCloseTo(0.03 + DEFAULT_NEW_CHARACTERS * 0.03, 5);
   });
 });
 

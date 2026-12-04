@@ -17,6 +17,11 @@
 import type { Intensity } from "@/lib/ai/prompts";
 import type { NarrationSegment } from "@/lib/story-text";
 import { INTIMATE_EFFECTS_MAX, intimateImageCount } from "@/lib/ai/estimate";
+import { choosePoses } from "@/lib/ai/poses";
+import { actForImage, preferredPosesForImages } from "@/lib/ai/acts";
+
+// Catálogo de posições das imagens íntimas (poses.ts): re-exportado aqui, onde o resto da cena íntima mora.
+export { choosePoses, INTIMATE_POSES, isPoseId, pickPose, poseCatalogText, poseDescription, posesFor, type IntimatePose } from "@/lib/ai/poses";
 
 /**
  * Sons de prazer: respiração ofegante, suspiro, gemido suave (todas as intensidades) e gemido (só intensa).
@@ -50,6 +55,13 @@ export type IntimateMoment = {
   anchor: string;
   /** Descrição visual em inglês (passa por sanitizeIntimateScene no prompt da imagem). */
   prompt: string;
+  /**
+   * Posição do casal (id do catálogo, lib/ai/poses.ts), diferente nas imagens da história. Ausente em resultados
+   * antigos (antes de dez/2026): a imagem sai só com a descrição.
+   */
+  pose?: string;
+  /** Ato da cena (lib/ai/acts.ts) que a imagem mostra; ausente em resultados antigos ou sem atos escolhidos. */
+  act?: string;
 };
 
 /** Resultado do passo `intimate_scene` (generation_steps.result). */
@@ -68,6 +80,8 @@ export type IntimateScene = {
    * (antes de dez/2026): use sceneMoments(scene).
    */
   moments?: IntimateMoment[];
+  /** Atos/posições escolhidos para a cena (ids de lib/ai/acts.ts, em ordem); ausente em histórias antigas. */
+  acts?: string[];
   effects: IntimateEffect[];
 };
 
@@ -121,7 +135,7 @@ type RawAnalysis = {
   /** Formato antigo (1 imagem): descrição solta. */
   image_prompt?: string;
   /** Formato atual: momentos que viram imagem (1 na leve/média, 2 na intensa). */
-  moments?: { paragraph?: number; image_prompt?: string }[];
+  moments?: { paragraph?: number; image_prompt?: string; pose?: string; act?: string }[];
   effects?: { paragraph?: number; character?: string; sound?: string }[];
 };
 
@@ -131,9 +145,10 @@ type RawAnalysis = {
  * vira gemido suave; inhale/exhale viram breath), no máximo maxEffects(intensity), em ordem e sem repetir o mesmo parágrafo+personagem.
  * Momentos: até imageCount(intensity), com descrição, em ordem de parágrafo; parágrafo fora da cena (ou
  * repetido) vira o terço correspondente da cena. Faltou momento: usa a descrição de outro (ou a do formato
- * antigo, `image_prompt`) no terço que falta.
+ * antigo, `image_prompt`) no terço que falta. Cada momento ganha uma `pose` do catálogo, diferente das outras
+ * (a IA escolhe; id inexistente ou repetido é trocado por uma que ainda não saiu).
  */
-export function normalizeIntimateAnalysis(raw: RawAnalysis, paragraphs: string[], cast: string[], intensity: Intensity): IntimateScene {
+export function normalizeIntimateAnalysis(raw: RawAnalysis, paragraphs: string[], cast: string[], intensity: Intensity, acts: readonly string[] = []): IntimateScene {
   const allowed = allowedSounds(intensity);
   if (!allowed.length || !raw?.has_scene || !paragraphs.length) return noScene(intensity);
   const last = paragraphs.length - 1;
@@ -166,7 +181,7 @@ export function normalizeIntimateAnalysis(raw: RawAnalysis, paragraphs: string[]
     effects.push({ paragraph: p, anchor: anchorOf(paragraphs[p]), character, sound });
   }
 
-  const moments = normalizeMoments(raw, paragraphs, start, end, imageCount(intensity));
+  const moments = normalizeMoments(raw, paragraphs, start, end, imageCount(intensity), participants.length || cast.length, acts);
   return {
     found: true,
     intensity,
@@ -177,6 +192,7 @@ export function normalizeIntimateAnalysis(raw: RawAnalysis, paragraphs: string[]
     participants,
     imagePrompt: moments[0]?.prompt ?? String(raw.image_prompt ?? "").trim(),
     moments,
+    ...(acts.length ? { acts: [...acts] } : {}),
     effects,
   };
 }
@@ -189,13 +205,21 @@ export function sceneSlot(start: number, end: number, k: number, count: number) 
   return count <= 1 ? start : start + Math.floor(((end - start) * (k + 1)) / (count + 1));
 }
 
-function normalizeMoments(raw: RawAnalysis, paragraphs: string[], start: number, end: number, count: number): IntimateMoment[] {
+function normalizeMoments(raw: RawAnalysis, paragraphs: string[], start: number, end: number, count: number, people?: number, acts: readonly string[] = []): IntimateMoment[] {
   if (count <= 0) return [];
   const given = (Array.isArray(raw.moments) ? raw.moments : [])
-    .map((m) => ({ paragraph: Number(m?.paragraph), prompt: String(m?.image_prompt ?? "").trim() }))
+    .map((m) => ({
+      paragraph: Number(m?.paragraph),
+      prompt: String(m?.image_prompt ?? "").trim(),
+      pose: typeof m?.pose === "string" ? m.pose : "",
+      act: typeof m?.act === "string" ? m.act.trim() : "",
+    }))
     .filter((m) => m.prompt);
   const fallbackPrompt = given[0]?.prompt ?? String(raw.image_prompt ?? "").trim();
-  const out: { paragraph: number; prompt: string }[] = [];
+  // Com atos escolhidos, a pose combina com o ato da imagem (o que a IA indicou, ou o da posição na cena).
+  const hinted = given.slice(0, count).map((m) => m.act);
+  const poses = choosePoses({ count, requested: given.slice(0, count).map((m) => m.pose), people, preferred: preferredPosesForImages(acts, count, hinted) });
+  const out: { paragraph: number; prompt: string; pose: string; act?: string }[] = [];
   for (let k = 0; k < count; k++) {
     const m = given[k];
     const slot = sceneSlot(start, end, k, count);
@@ -204,7 +228,8 @@ function normalizeMoments(raw: RawAnalysis, paragraphs: string[], start: number,
     // Em ordem e sem repetir: o próximo fica depois do anterior (se couber na cena).
     const prev = out[out.length - 1];
     if (prev && paragraph <= prev.paragraph) paragraph = Math.min(end, Math.max(slot, prev.paragraph + 1));
-    out.push({ paragraph, prompt: m?.prompt || given[given.length - 1]?.prompt || fallbackPrompt });
+    const act = acts.length ? (hinted[k] && acts.includes(hinted[k]) ? hinted[k] : actForImage(acts, k, count)) : undefined;
+    out.push({ paragraph, prompt: m?.prompt || given[given.length - 1]?.prompt || fallbackPrompt, pose: poses[k], ...(act ? { act } : {}) });
   }
   return out.map((m) => ({ ...m, anchor: anchorOf(paragraphs[m.paragraph] ?? "") }));
 }

@@ -23,6 +23,7 @@ import {
   generateImages,
   queueMusic,
   generateImagesDetailed,
+  type GeneratedImages,
   parseJsonLoose,
   queueAudio,
   retrieveAudio,
@@ -31,11 +32,13 @@ import {
   TTS_MAX_CHARS,
   veniceModels,
   VeniceBlurredError,
+  VeniceError,
 } from "@/lib/venice/client";
 import { narratePending, narrationErrorMessage, RateGate, ttsConcurrency } from "@/lib/ai/tts-batch";
 import { buildCoverPrompt } from "@/lib/venice/cover-prompt";
 import { buildPortraitPrompt } from "@/lib/venice/portrait-prompt";
-import { buildIntimatePrompt, INTIMATE_NEGATIVE_PROMPT, sanitizeIntimateScene } from "@/lib/venice/intimate-prompt";
+import { sanitizeIntimateScene } from "@/lib/venice/intimate-prompt";
+import { generateIntimateImage, IntimateImageError, INTIMATE_EDIT_MAX_IMAGES, qwenAgeAllowed, type IntimateImageResult } from "@/lib/ai/intimate-image";
 import {
   anchorOf,
   applyIntimateEffects,
@@ -47,6 +50,8 @@ import {
   normalizeSound,
   resolveMainScene,
   noScene,
+  choosePoses,
+  poseDescription,
   sceneMoments,
   type IntimateScene,
   type IntimateSound,
@@ -95,7 +100,9 @@ import { ensureStoryVoices } from "@/lib/ai/voice-cast";
 import { ambientCostUsd, hasIntimateMedia, imageCostUsd, listenImagesCostUsd, ttsRequestsCostUsd } from "@/lib/ai/estimate";
 import { buildAmbientPrompt } from "@/lib/ai/ambient";
 import { sceneImageFraction, sceneImagePart } from "@/lib/ai/length";
-import { MAX_CAST_STORIES, nextFreeSlug, reconcileCast, slugify, type CastCharacter } from "@/lib/ai/cast";
+import { matchAvatarPaths, MAX_CAST_STORIES, nextFreeSlug, reconcileCast, slugify, type CastCharacter } from "@/lib/ai/cast";
+import { defaultActs, normalizeActs, preferredPosesForImages, posesForActs } from "@/lib/ai/acts";
+import { buildSceneLook, cleanLookField } from "@/lib/ai/scene-look";
 import {
   bibleSchema,
   biblePrompt,
@@ -129,8 +136,12 @@ export type StepOutcome = { state: "advanced" | "waiting" | "done" | "failed" | 
 const MEDIA_BUCKET = "story-media";
 
 export async function createGenerationJob(input: { theme: string; context: string; settings: GenerationSettings; userId: string }) {
+  const settings0 = input.settings;
   const db = viewerDb(input.userId);
-  const { settings } = input;
+  // Geração completa (não só de mídia): os atos/posições da cena íntima entram no job. Sem escolha: padrão sorteado
+  // (4 atos, o 1º sempre sexo oral); a lista fica gravada para a retomada e a página do job mostrarem os mesmos atos.
+  const fullGeneration = !settings0.narrationOnly && !settings0.ambientOnly && !settings0.musicOnly && !settings0.listenImagesOnly;
+  const settings: GenerationSettings = fullGeneration ? { ...settings0, acts: settings0.acts?.length ? normalizeActs(settings0.acts) : defaultActs() } : settings0;
 
   // Ordem: bíblia → avatares (com imagens) → capa → partes do texto → imagem de cena → cena íntima (todas as
   // intensidades: análise; com imagens, as imagens íntimas — 1 na leve/média, 2 na intensa) → narração (com
@@ -177,9 +188,10 @@ export async function createGenerationJob(input: { theme: string; context: strin
           models: {
             text: settings.textModel || veniceModels.text(),
             image: veniceModels.image(),
+            sceneImage: veniceModels.sceneImage(),
             tts: veniceModels.tts(),
             sfx: veniceModels.sfx(),
-            ...(hasIntimateMedia(settings.intensity) && settings.images ? { intimateImage: veniceModels.intimateImage() } : {}),
+            ...(hasIntimateMedia(settings.intensity) && settings.images ? { intimateEdit: veniceModels.intimateEdit(), intimateImage: veniceModels.intimateImage() } : {}),
             ...(hasIntimateMedia(settings.intensity) && settings.ambient ? { music: veniceModels.music() } : {}),
           },
         },
@@ -837,7 +849,17 @@ async function runPartText(db: DbRunner, job: Job, bible: Bible, settings: Gener
   const words = countWords(body);
   if (words < settings.wordsPerPart * 0.5) throw new Error(`A parte ${number} do texto veio curta demais (${words} palavras). Tente de novo.`);
 
-  const result: PartDraft & { words: number } = { body, summary: draft.summary, image_prompt: draft.image_prompt, ambient_prompt: draft.ambient_prompt, words };
+  const result: PartDraft & { words: number } = {
+    body,
+    summary: draft.summary,
+    image_prompt: draft.image_prompt,
+    ambient_prompt: draft.ambient_prompt,
+    // Quem aparece, roupa e lugar/hora da passagem (a imagem de cena os usa); partes antigas não têm.
+    image_cast: Array.isArray(draft.image_cast) ? draft.image_cast.filter((n) => typeof n === "string").slice(0, 6) : [],
+    image_outfit: cleanLookField(draft.image_outfit),
+    image_place: cleanLookField(draft.image_place),
+    words,
+  };
   done.set(number, result);
   const full = await assembleStoryText(db, storyId, done);
   return { result: { ...result, totalWords: countWords(full) }, costUsd };
@@ -848,7 +870,20 @@ async function runSceneImage(db: DbRunner, job: Job, bible: Bible, settings: Gen
   const part = sceneImagePart(settings.parts, settings.intensity);
   const draft = (await partResults(db, job.id)).get(part);
   const scene = draft?.image_prompt || bible.parts.find((p) => p.number === part)?.outline || bible.cover_brief;
-  const [image] = await generateImages(sceneImagePrompt(scene, bible), { variants: 1, aspect: "16:9" });
+  // Modelo de cena (padrão flux-2-pro), safe_mode desligado. Borrada duas vezes: falha com aviso (recuperável).
+  const sceneModel = veniceModels.sceneImage();
+  let generated: GeneratedImages;
+  try {
+    // Quem aparece, a roupa e o lugar/hora vêm da passagem (a parte do texto): sem o que a IA disse, os nomes citados no trecho.
+    const look = buildSceneLook({ characters: draft?.image_cast, outfit: draft?.image_outfit, place: draft?.image_place }, bible.characters, draft?.body ?? "");
+    generated = await generateImagesDetailed(sceneImagePrompt(scene, bible, "wide", look), { variants: 1, aspect: "16:9", model: sceneModel, safeMode: false, rejectBlurred: true });
+  } catch (e) {
+    if (e instanceof VeniceBlurredError) {
+      throw new SpentError(`A imagem da cena veio borrada pela Venice duas vezes (modelo ${sceneModel}).`, imageCostUsd(sceneModel, e.billed));
+    }
+    throw e;
+  }
+  const [image] = generated.images;
   if (!image) throw new Error("A Venice não devolveu a imagem da cena.");
 
   const media = storage(MEDIA_BUCKET);
@@ -871,7 +906,7 @@ async function runSceneImage(db: DbRunner, job: Job, bible: Bible, settings: Gen
     await media.remove([path]);
     throw e;
   }
-  return { result: { asset_id: assetId }, costUsd: imageCostUsd(veniceModels.image()) };
+  return { result: { asset_id: assetId }, costUsd: imageCostUsd(sceneModel, generated.billed) };
 }
 
 /** Cada parágrafo vai cortado na análise da cena íntima (limita o custo em histórias longas). */
@@ -898,6 +933,7 @@ async function runIntimateScene(db: DbRunner, bible: Bible, settings: Generation
       intensity: settings.intensity,
       maxEffects: maxEffects(settings.intensity),
       imageCount: imageCount(settings.intensity),
+      acts: settings.acts,
     }),
     { jsonSchema: intimateSceneSchema, maxTokens: 3000, temperature: 0.2, model: settings.textModel, disableThinking: true },
   );
@@ -906,6 +942,7 @@ async function runIntimateScene(db: DbRunner, bible: Bible, settings: Generation
     paragraphs,
     bible.characters.map((c) => c.name),
     settings.intensity,
+    settings.acts ?? [],
   );
   return { result: scene, costUsd };
 }
@@ -920,11 +957,47 @@ async function intimateSceneOfJob(tx: Tx, jobId: string): Promise<IntimateScene 
   return (data?.result as unknown as IntimateScene | null) ?? null;
 }
 
+/** Extensão do arquivo pelo tipo devolvido pela Venice (o Qwen devolve PNG; os demais, WEBP). */
+const imageExt = (mime: string) => (/png/i.test(mime) ? "png" : /jpe?g/i.test(mime) ? "jpg" : "webp");
+
+/**
+ * Avatares (base64) dos participantes da cena, na ordem de `names`, só os 2 primeiros (limite do Qwen): são as
+ * imagens base da cena de sexo. null quando falta o avatar de qualquer um (ou não dá para ler): a cena vai direto ao
+ * Seedream. O Qwen não faz nada sem a aparência das personagens: ela vem destas fotos (Flux).
+ */
+async function loadIntimateAvatars(db: DbRunner, storyId: string, names: string[]): Promise<string[] | null> {
+  const wanted = names.slice(0, INTIMATE_EDIT_MAX_IMAGES);
+  if (!wanted.length) return null;
+  const rows = await db((tx) =>
+    tx
+      .select({ name: characters.name, avatar_path: characters.avatar_path })
+      .from(story_characters)
+      .innerJoin(characters, eq(characters.id, story_characters.character_id))
+      .where(and(eq(story_characters.story_id, storyId), eq(characters.kind, "individual"))),
+  );
+  // Nome completo primeiro; primeiro nome só se for inequívoco. Ambíguo (duas "Helena", dois participantes com o mesmo
+  // primeiro nome): sem avatar, a cena vai ao Seedream em vez de usar a foto da personagem errada.
+  const paths = matchAvatarPaths(rows, wanted);
+  if (!paths) return null;
+  const bucket = storage("character-avatars");
+  const images: string[] = [];
+  for (const path of paths) {
+    const { data, error } = await bucket.download(path);
+    if (error || !data) return null;
+    images.push(Buffer.from(await data.arrayBuffer()).toString("base64"));
+  }
+  return images;
+}
+
 /**
  * Imagens íntimas do casal (com imagens): ilustração erótica e artística, sem explícito
- * (lib/venice/intimate-prompt.ts), com safe_mode desligado e modelo próprio (VENICE_INTIMATE_IMAGE_MODEL).
+ * (lib/venice/intimate-prompt.ts), com safe_mode desligado. Cada imagem sai de generateIntimateImage
+ * (lib/ai/intimate-image.ts): primeiro o Qwen Edit Uncensored a partir dos avatares dos participantes; sem avatar,
+ * com erro ou borrada duas vezes, o Seedream (VENICE_INTIMATE_IMAGE_MODEL) gerando do zero. O resultado do passo
+ * registra o modelo de cada imagem (`images[].model`, `fallback`) e o custo soma o que foi cobrado nas duas.
  * Leve/média: 1 imagem no começo da cena. Intensa: 2 imagens dentro da cena, nos momentos da análise (1º e
- * 2º terço), com poses diferentes. Cada uma vira um story_asset `intimate_image` (mesmo acesso das outras
+ * 2º terço), cada uma com uma posição diferente do catálogo (lib/ai/poses.ts). Cada uma vira um story_asset
+ * `intimate_image` (mesmo acesso das outras
  * mídias: só acesso completo) e um {{asset:id}} no texto, sempre depois da amostra grátis e longe da
  * imagem suave. A posição de cada uma é o próprio marcador no texto (o leitor lê a ordem de lá).
  * Idempotente e seguro para regerar ("Tentar de novo"): gera as novas primeiro; só depois de salvas troca
@@ -971,9 +1044,18 @@ async function runIntimateImage(db: DbRunner, job: Job, bible: Bible, storyId: s
 
   const people = bible.characters.filter((c) => !scene.participants.length || scene.participants.includes(c.name));
   const subjects = people.map((c) => ({ name: c.name, age: c.age, visual: c.visual }));
-  const model = veniceModels.intimateImage();
-  let billed = 0;
-  const created: { id: string; path: string; after: number; moment: number }[] = [];
+  // Participante com menos de 21 anos (ou idade desconhecida): sem Qwen (o rosto do avatar seria a base), nem baixa os avatares.
+  const avatars = qwenAgeAllowed(subjects) ? await loadIntimateAvatars(db, storyId, subjects.map((s) => s.name)) : null;
+  // Resultado antigo sem `pose` nos momentos: escolhe posições diferentes aqui (só as íntimas desta história).
+  // Com os atos da cena (resultados novos), a pose combina com o ato da imagem.
+  const poses = choosePoses({
+    count: positions.length,
+    requested: moments.map((m) => m.pose),
+    people: subjects.length || undefined,
+    preferred: preferredPosesForImages(scene.acts, positions.length, moments.map((m) => m.act)),
+  });
+  let spentUsd = 0;
+  const created: { id: string; path: string; after: number; moment: number; model: string; fallback: boolean; fallbackReason?: string; pose: string }[] = [];
   const cleanup = async () => {
     if (!created.length) return;
     await db((tx) => tx.delete(story_assets).where(inArray(story_assets.id, created.map((c) => c.id))));
@@ -981,30 +1063,35 @@ async function runIntimateImage(db: DbRunner, job: Job, bible: Bible, storyId: s
   };
   const fail = async (message: string): Promise<never> => {
     await cleanup();
-    throw new SpentError(message, imageCostUsd(model, billed));
+    throw new SpentError(message, spentUsd);
   };
 
   for (const [i, after] of positions.entries()) {
     const label = positions.length > 1 ? `A imagem íntima ${i + 1} de ${positions.length}` : "A imagem íntima";
-    const prompt = buildIntimatePrompt({ scene: moments[i]?.prompt || scene.imagePrompt, setting: bible.setting, subjects });
-    let generated;
+    let generated: IntimateImageResult;
     try {
-      // Imagem borrada pela Venice (x-venice-is-blurred): uma nova tentativa sozinha; borrada de novo, falha.
-      generated = await generateImagesDetailed(prompt, { variants: 1, aspect: "16:9", model, safeMode: false, rejectBlurred: true, negative: INTIMATE_NEGATIVE_PROMPT });
+      // Qwen a partir dos avatares; sem avatar/erro/borrão, Seedream. Borrada duas vezes nos dois: falha.
+      generated = await generateIntimateImage({
+        scene: moments[i]?.prompt || scene.imagePrompt,
+        pose: poseDescription(poses[i]),
+        setting: bible.setting,
+        subjects,
+        avatars,
+        format: "wide",
+      });
     } catch (e) {
-      if (e instanceof VeniceBlurredError) {
-        billed += e.billed;
-        return fail(`${label} veio borrada pela Venice duas vezes (modelo ${model}). Tente de novo, troque VENICE_INTIMATE_IMAGE_MODEL ou pule este passo.`);
+      if (e instanceof IntimateImageError) {
+        spentUsd += e.costUsd;
+        return fail(e.blurred ? `${label} veio borrada pela Venice duas vezes (modelo ${e.model}). Tente de novo, troque VENICE_INTIMATE_IMAGE_MODEL ou pule este passo.` : `${label} não veio da Venice.`);
       }
       await cleanup();
-      if (billed) throw new SpentError(publicErrorMessage(e, "Erro inesperado."), imageCostUsd(model, billed));
+      if (spentUsd) throw new SpentError(publicErrorMessage(e, "Erro inesperado."), spentUsd);
       throw e;
     }
-    billed += generated.billed;
-    const [image] = generated.images;
-    if (!image) return fail(`${label} não veio da Venice.`);
+    spentUsd += generated.costUsd;
+    const { image } = generated;
 
-    const path = `${storyId}/intima-${randomUUID()}.webp`;
+    const path = `${storyId}/intima-${randomUUID()}.${imageExt(image.mime)}`;
     const { error } = await media.upload(path, Buffer.from(image.base64, "base64"), { contentType: image.mime });
     if (error) return fail(`Falha ao salvar a imagem íntima${positions.length > 1 ? ` ${i + 1}` : ""}.`);
     let assetId: string | undefined;
@@ -1017,9 +1104,9 @@ async function runIntimateImage(db: DbRunner, job: Job, bible: Bible, storyId: s
       await media.remove([path]);
       return fail("Falha ao registrar a imagem íntima.");
     }
-    created.push({ id: assetId, path, after, moment: i + 1 });
+    created.push({ id: assetId, path, after, moment: i + 1, model: generated.model, fallback: generated.fallback, ...(generated.fallbackReason ? { fallbackReason: generated.fallbackReason } : {}), pose: poses[i] });
   }
-  const costUsd = imageCostUsd(model, billed);
+  const costUsd = spentUsd;
 
   // Troca no texto: tira os marcadores antigos e põe os novos (a contagem de parágrafos ignora marcadores,
   // então a ordem de inserção não muda a posição). Texto e remoção das linhas antigas: atômico.
@@ -1040,9 +1127,12 @@ async function runIntimateImage(db: DbRunner, job: Job, bible: Bible, storyId: s
       // Compatibilidade: 1ª imagem nos campos antigos.
       asset_id: created[0].id,
       after_paragraph: created[0].after,
-      images: created.map((c) => ({ asset_id: c.id, after_paragraph: c.after, moment: c.moment })),
+      images: created.map((c) => ({ asset_id: c.id, after_paragraph: c.after, moment: c.moment, model: c.model, fallback: c.fallback, ...(c.fallbackReason ? { fallbackReason: c.fallbackReason } : {}), pose: c.pose })),
       paragraphs: paragraphs.length,
-      model,
+      // Modelo que gerou a 1ª imagem; `models` traz o de cada uma e `fallbacks` quantas caíram no Seedream.
+      model: created[0].model,
+      models: created.map((c) => c.model),
+      fallbacks: created.filter((c) => c.fallback).length,
     },
     costUsd,
   };
@@ -1543,7 +1633,7 @@ async function listenImagesInfoTx(tx: Tx, storyId: string): Promise<ListenImages
     expectedIntimate,
     estimatedCostUsd: listenImagesCostUsd(
       { count: needed, intimateCount: expectedIntimate },
-      { image: veniceModels.image(), intimateImage: veniceModels.intimateImage() },
+      { image: veniceModels.image(), sceneImage: veniceModels.sceneImage(), intimateEdit: veniceModels.intimateEdit(), intimateImage: veniceModels.intimateImage() },
     ),
     hasListenPlan: parseListenPlan(content?.listen_plan) !== null,
   };
@@ -1598,7 +1688,13 @@ export async function createListenImagesJob(input: { storyId: string; userId: st
         bible: withBible?.bible ?? null,
         settings: {
           ...settings,
-          models: { text: settings.textModel, image: veniceModels.image(), intimateImage: veniceModels.intimateImage() },
+          models: {
+            text: settings.textModel,
+            image: veniceModels.image(),
+            sceneImage: veniceModels.sceneImage(),
+            intimateEdit: veniceModels.intimateEdit(),
+            intimateImage: veniceModels.intimateImage(),
+          },
         },
       })
       .returning({ id: generation_jobs.id });
@@ -1633,135 +1729,68 @@ const LISTEN_BATCH = 6;
 const LISTEN_CONCURRENCY = 3;
 const LISTEN_SOFT_BUDGET_MS = 150_000;
 
-type ListenProgress = {
+/** Progresso do passo `listen_images` (generation_steps.result): o front-end lê `moments` e `generated` na falha. */
+export type ListenProgress = {
   moments: ListenMoment[];
   minutes: number;
   /** Índice do momento → arquivo já salvo no Storage (retoma sem pagar de novo). */
   generated: Record<string, string>;
+  /** Índice do momento → modelo que gerou a imagem (progresso antigo não tem). */
+  generatedModels?: Record<string, string>;
+  /** Índice do momento → motivo do fallback no Seedream ("age", "no_avatar", "error", "blurred"); só das íntimas que caíram nele. */
+  generatedFallbackReasons?: Record<string, string>;
+  /** Modelo das cenas não íntimas (flux-2-pro). */
   sceneModel: string;
+  /** Fallback das íntimas (Seedream; gera do zero). */
   intimateModel: string;
+  /** Qwen Edit das íntimas (a partir dos avatares); progresso antigo não tem: vale o do ambiente. */
+  intimateEditModel?: string;
 };
 
+/** Falha ao gravar as imagens do modo ouvir no banco (`stage`: assets ou plano). Nada fica gravado (transação). */
+export class ListenCommitError extends Error {
+  constructor(
+    message: string,
+    readonly stage: "assets" | "plan",
+  ) {
+    super(message);
+    this.name = "ListenCommitError";
+  }
+}
+
+/** Índices dos momentos que já têm imagem pronta no Storage, em ordem. */
+export function generatedListenIndices(progress: Pick<ListenProgress, "moments" | "generated"> | null | undefined): number[] {
+  if (!progress?.moments || !progress.generated) return [];
+  return progress.moments.map((_, i) => i).filter((i) => Boolean(progress.generated[String(i)]));
+}
+
 /**
- * Imagens do modo ouvir (1:1), ~1 por minuto da narração (mínimo 3) contando as que já existem. Uma chamada de
- * texto escolhe os momentos (espalhados, crescentes; `intimate` só dentro da cena principal e só na média/
- * intensa — o servidor converte o resto em `scene`); depois cada imagem é gerada em lotes (cena: modelo de cena;
- * íntima: mesmo modelo e MESMAS regras da imagem íntima). Os arquivos vão para o Storage conforme ficam prontos
- * (uma nova tentativa não paga de novo), mas os `story_assets` e o `listen_plan` só são gravados DEPOIS de
- * todas geradas; falhou no meio: as `listen_image` antigas ficam e o custo gasto entra no job. Regerar troca as
- * anteriores.
+ * Grava no banco as imagens do modo ouvir dos momentos `indices` (os que têm arquivo em `progress.generated`): linhas
+ * `story_assets(kind='listen_image')` e `story_contents.listen_plan`, numa transação só (qualquer falha desfaz tudo).
+ *  - Todos os momentos prontos (`indices` cobre todos): troca as `listen_image` antigas pelas novas e apaga os arquivos
+ *    antigos do Storage (comportamento de sempre).
+ *  - Só alguns (modo parcial: "Salvar e continuar" / "Pular" depois de uma falha): grava só esses índices, MANTÉM as
+ *    `listen_image` antigas (e as suas entradas no plano) e acrescenta as novas.
+ * Arquivos gerados que ficam de fora de `indices` são apagados do Storage (não aproveitados). Idempotente: um arquivo
+ * que já virou asset não é registrado de novo. Não limpa os arquivos novos se a gravação falhar (quem chama decide:
+ * o passo de geração apaga; as ações de salvar/pular deixam, porque o passo ainda os referencia). Lança
+ * ListenCommitError.
  */
-async function runListenImages(db: DbRunner, job: Job, bible: Bible | null, settings: GenerationSettings, storyId: string, step: Step): Promise<Executed> {
-  let progress = step.result as unknown as ListenProgress | null;
+export async function commitListenImages(
+  db: DbRunner,
+  storyId: string,
+  progress: Pick<ListenProgress, "moments" | "generated">,
+  indices: number[],
+): Promise<{ plan: ListenPlan; count: number; full: boolean; replaced: number; unused: number }> {
+  const picked = [...new Set(indices)].filter((i) => Boolean(progress.moments[i]) && Boolean(progress.generated[String(i)])).sort((a, b) => a - b);
+  if (!picked.length) throw new ListenCommitError("Nenhuma imagem pronta para salvar.", "assets");
+  const full = progress.moments.every((_, i) => picked.includes(i));
+  const paths = picked.map((i) => progress.generated[String(i)]);
+  const unusedPaths = Object.entries(progress.generated)
+    .filter(([i]) => !picked.includes(Number(i)))
+    .map(([, path]) => path);
   const media = storage(MEDIA_BUCKET);
 
-  if (!progress?.moments) {
-    const { info, cast } = await db(async (tx) => {
-      const info = await listenImagesInfoTx(tx, storyId);
-      if (!info.hasText || info.needed <= 0) return { info, cast: null };
-      return { info, cast: await listenCast(tx, bible, storyId) };
-    });
-    if (!info.hasText) throw new Error("A história ainda não tem texto.");
-    if (info.needed <= 0 || !cast) return { result: { skipped: `Já há imagens suficientes (${info.existing.length} de ${info.target}).` } };
-    const { characters: people, setting } = cast;
-    const intensity = settings.intensity ?? info.intensity;
-    const clip = (t: string) => (t.length > INTIMATE_PARAGRAPH_CLIP ? t.slice(0, INTIMATE_PARAGRAPH_CLIP) + "…" : t);
-    const { content: answer, costUsd } = await chat(
-      listenMomentsPrompt({
-        paragraphs: info.paragraphs.map(clip),
-        characters: people,
-        setting,
-        intensity,
-        targets: info.slots,
-        scene: info.scene,
-        existing: info.existing,
-        sampleParagraphs: info.sampleParagraphs,
-      }),
-      { jsonSchema: listenMomentsSchema, maxTokens: 800 + 170 * info.needed, temperature: 0.5, model: settings.textModel, disableThinking: true },
-    );
-    let moments: ListenMoment[];
-    try {
-      moments = normalizeListenMoments(parseJsonLoose(answer), {
-        count: info.needed,
-        total: info.paragraphs.length,
-        existing: info.existing,
-        intensity,
-        scene: info.scene,
-        sampleParagraphs: info.sampleParagraphs,
-        weights: info.paragraphs.map((p) => p.length + 1),
-      });
-    } catch (e) {
-      throw new SpentError(publicErrorMessage(e, "Resposta da IA inválida."), costUsd);
-    }
-    progress = { moments, minutes: info.minutes, generated: {}, sceneModel: veniceModels.image(), intimateModel: veniceModels.intimateImage() };
-    return { partial: true, result: progress, costUsd };
-  }
-
-  const { cast, sceneRow } = await db(async (tx) => ({ cast: await listenCast(tx, bible, storyId), sceneRow: await latestIntimateScene(tx, storyId) }));
-  const { characters: castPeople, setting } = cast;
-  const people = castPeople.filter((c) => !sceneRow?.participants?.length || sceneRow.participants.includes(c.name));
-  const subjects = (people.length ? people : castPeople).map((c) => ({ name: c.name, age: c.age, visual: c.visual }));
-  const generated = { ...progress.generated };
-  const pending = progress.moments.map((_, i) => i).filter((i) => !generated[String(i)]);
-  let billedScene = 0;
-  let billedIntimate = 0;
-  let failure: Error | null = null;
-
-  if (pending.length) {
-    const queue = pending.slice(0, LISTEN_BATCH);
-    const deadline = Date.now() + LISTEN_SOFT_BUDGET_MS;
-    const worker = async () => {
-      for (let i = queue.shift(); i !== undefined; i = queue.shift()) {
-        if (failure || Date.now() > deadline) return;
-        const moment = progress!.moments[i];
-        const intimate = moment.kind === "intimate";
-        const model = intimate ? progress!.intimateModel : progress!.sceneModel;
-        const prompt = intimate
-          ? buildIntimatePrompt({ scene: moment.prompt, setting, subjects, format: "square" })
-          : sceneImagePrompt(
-              `${sanitizeIntimateScene(moment.prompt)}${moment.converted ? ", both fully clothed, tender and romantic, no nudity" : ""}`,
-              { characters: castPeople, setting },
-              "square",
-            );
-        try {
-          // Imagem borrada (x-venice-is-blurred): uma nova tentativa sozinha; borrada de novo, falha.
-          const result = await generateImagesDetailed(
-            prompt,
-            intimate
-              ? { variants: 1, aspect: "1:1", model, safeMode: false, rejectBlurred: true, negative: INTIMATE_NEGATIVE_PROMPT }
-              : { variants: 1, aspect: "1:1", model, rejectBlurred: true },
-          );
-          if (intimate) billedIntimate += result.billed;
-          else billedScene += result.billed;
-          const [image] = result.images;
-          if (!image) throw new Error(`A imagem ${i + 1} do modo ouvir não veio da Venice.`);
-          const path = `${storyId}/ouvir-${randomUUID()}.webp`;
-          const { error } = await media.upload(path, Buffer.from(image.base64, "base64"), { contentType: image.mime });
-          if (error) throw new Error(`Falha ao salvar a imagem ${i + 1} do modo ouvir.`);
-          generated[String(i)] = path;
-        } catch (e) {
-          if (e instanceof VeniceBlurredError) {
-            if (intimate) billedIntimate += e.billed;
-            else billedScene += e.billed;
-            failure = new Error(`A imagem ${i + 1} do modo ouvir veio borrada pela Venice duas vezes (modelo ${model}). Tente de novo ou troque o modelo.`);
-          } else failure = e instanceof Error ? e : new Error("Erro inesperado.");
-        }
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(LISTEN_CONCURRENCY, queue.length) }, worker));
-  }
-
-  const costUsd = imageCostUsd(progress.sceneModel, billedScene) + imageCostUsd(progress.intimateModel, billedIntimate);
-  const next: ListenProgress = { ...progress, generated };
-  if (failure) throw new SpentError(publicErrorMessage(failure, "Falha ao gerar as imagens."), costUsd, next);
-  if (progress.moments.some((_, i) => !generated[String(i)])) return { partial: true, result: next, costUsd };
-
-  // Todas geradas: só agora registra os assets e o plano, e troca as imagens anteriores do modo ouvir. Tudo numa
-  // transação (se qualquer parte falhar, nenhuma linha fica registrada e os arquivos novos são removidos).
-  const paths = progress.moments.map((_, i) => generated[String(i)]);
-  const cleanupNew = async () => {
-    await media.remove(paths);
-  };
   let stage: "assets" | "plan" = "assets";
   let registered: { olds: { id: string; path: string }[]; plan: ListenPlan };
   try {
@@ -1770,12 +1799,17 @@ async function runListenImages(db: DbRunner, job: Job, bible: Bible | null, sett
         .select({ id: story_assets.id, path: story_assets.path })
         .from(story_assets)
         .where(and(eq(story_assets.story_id, storyId), eq(story_assets.kind, "listen_image")));
-      const rows = await tx
-        .insert(story_assets)
-        .values(paths.map((path) => ({ story_id: storyId, kind: "listen_image" as const, path, caption: null })))
-        .returning({ id: story_assets.id, path: story_assets.path });
+      // Já registradas numa tentativa anterior (o passo não chegou a ser atualizado): não duplica.
+      const known = new Map(olds.filter((o) => paths.includes(o.path)).map((o) => [o.path, o.id]));
+      const fresh = paths.filter((path) => !known.has(path));
+      if (fresh.length) {
+        const rows = await tx
+          .insert(story_assets)
+          .values(fresh.map((path) => ({ story_id: storyId, kind: "listen_image" as const, path, caption: null })))
+          .returning({ id: story_assets.id, path: story_assets.path });
+        for (const r of rows) known.set(r.path, r.id);
+      }
       stage = "plan";
-      const idByPath = new Map(rows.map((r) => [r.path, r.id]));
       const [content] = await tx.select({ body: story_contents.body, listen_plan: story_contents.listen_plan }).from(story_contents).where(eq(story_contents.story_id, storyId)).limit(1);
       const paragraphs = storyParagraphs(content?.body ?? "");
       const previous = parseListenPlan(content?.listen_plan);
@@ -1790,27 +1824,260 @@ async function runListenImages(db: DbRunner, job: Job, bible: Bible | null, sett
         paragraphSeconds = story?.narration_path && story.narration_seconds ? estimateParagraphSeconds(paragraphs, story.narration_seconds) : null;
         estimated = paragraphSeconds !== null;
       }
-      const plan: ListenPlan = {
-        paragraphSeconds,
-        estimated,
-        images: progress!.moments
-          .map((m, i) => ({ assetId: idByPath.get(paths[i])!, paragraph: m.paragraph, intimate: m.kind === "intimate" }))
-          .sort((a, b) => a.paragraph - b.paragraph),
-      };
+      const added = picked.map((i) => {
+        const m = progress.moments[i];
+        return { assetId: known.get(progress.generated[String(i)])!, paragraph: m.paragraph, intimate: m.kind === "intimate", ...(m.kind === "intimate" && m.pose ? { pose: m.pose } : {}) };
+      });
+      // Parcial: as anteriores continuam (só as que ainda existem como asset); completo: só as novas.
+      const kept = full ? [] : (previous?.images ?? []).filter((img) => olds.some((o) => o.id === img.assetId) && !added.some((a) => a.assetId === img.assetId));
+      const plan: ListenPlan = { paragraphSeconds, estimated, images: [...kept, ...added].sort((a, b) => a.paragraph - b.paragraph) };
       await tx.update(story_contents).set({ listen_plan: plan }).where(eq(story_contents.story_id, storyId));
-      if (olds.length) await tx.delete(story_assets).where(inArray(story_assets.id, olds.map((o) => o.id)));
-      return { olds, plan };
+      const replaced = full ? olds.filter((o) => !paths.includes(o.path)) : [];
+      if (replaced.length) await tx.delete(story_assets).where(inArray(story_assets.id, replaced.map((o) => o.id)));
+      return { olds: replaced, plan };
     });
   } catch {
-    await cleanupNew();
-    throw new SpentError(
-      stage === "assets" ? "Falha ao registrar as imagens do modo ouvir." : "Falha ao gravar o plano do modo ouvir.",
-      costUsd,
-      { ...next, generated: {} },
-    );
+    throw new ListenCommitError(stage === "assets" ? "Falha ao registrar as imagens do modo ouvir." : "Falha ao gravar o plano do modo ouvir.", stage);
   }
   const { olds, plan } = registered;
-  if (olds.length) await media.remove(olds.map((o) => o.path));
+  const stale = [...olds.map((o) => o.path), ...unusedPaths];
+  if (stale.length) await media.remove(stale);
+  return { plan, count: picked.length, full, replaced: olds.length, unused: unusedPaths.length };
+}
+
+/**
+ * "Salvar e continuar" / "Pular" num passo `listen_images` que falhou: grava as imagens que ficaram prontas
+ * (commit parcial: mantém as antigas) e devolve o resultado do passo `{ count, failed, … }`. Sem nenhuma pronta, devolve
+ * null (nada a salvar). Lança ListenCommitError se o banco falhar (as imagens continuam no passo; nada se perde).
+ */
+export async function savePartialListenImages(db: DbRunner, storyId: string, progress: ListenProgress | null): Promise<{ count: number; failed: number; result: Record<string, unknown> } | null> {
+  const ready = generatedListenIndices(progress);
+  if (!progress || !ready.length) return null;
+  const { plan, count } = await commitListenImages(db, storyId, progress, ready);
+  const failed = progress.moments.length - ready.length;
+  const edit = progress.intimateEditModel ?? veniceModels.intimateEdit();
+  const models = Object.values(progress.generatedModels ?? {});
+  return {
+    count,
+    failed,
+    result: {
+      count,
+      failed,
+      partial: true,
+      images: plan.images,
+      intimate: plan.images.filter((i) => i.intimate).length,
+      converted: progress.moments.filter((m) => m.converted).length,
+      minutes: progress.minutes,
+      sceneModel: progress.sceneModel,
+      intimateModel: progress.intimateModel,
+      intimateEditModel: edit,
+      intimateByEdit: models.filter((m) => m === edit).length,
+      intimateByFallback: models.filter((m) => m === progress.intimateModel).length,
+      // Íntimas que foram ao Seedream por idade (participante < 21 ou idade desconhecida).
+      intimateFallbackByAge: Object.values(progress.generatedFallbackReasons ?? {}).filter((r) => r === "age").length,
+    },
+  };
+}
+
+/** Texto curto da falha do passo, sem jargão técnico: o que ficou pronto, o que falhou e (se útil) por quê. */
+export function listenImagesFailureMessage(o: { generated: number; total: number; failed: number; reason?: string }): string {
+  const failed = o.failed === 1 ? "1 falhou" : `${o.failed} falharam`;
+  return `Geradas ${o.generated} de ${o.total} imagens do modo ouvir; ${failed}.${o.reason ? ` ${o.reason}` : ""}`;
+}
+
+/** Motivo da falha em palavras simples (nada de status, JSON ou nome de modelo); vazio quando não há o que dizer. */
+function listenFailureReason(e: unknown): string {
+  if (e instanceof VeniceBlurredError || (e instanceof IntimateImageError && e.blurred)) return "A Venice borrou a imagem duas vezes.";
+  if (e instanceof VeniceError && [401, 402, 422, 429, 503].includes(e.status)) return e.message;
+  return "";
+}
+
+/**
+ * Imagens do modo ouvir (1:1), ~1 por minuto da narração (mínimo 3) contando as que já existem. Uma chamada de
+ * texto escolhe os momentos (espalhados, crescentes; `intimate` só dentro da cena principal e só na média/
+ * intensa — o servidor converte o resto em `scene`; cada íntima ganha uma posição diferente do catálogo); depois cada
+ * imagem é gerada em lotes (cena: modelo de cena, flux-2-pro; íntima: generateIntimateImage — Qwen a partir dos
+ * avatares, com fallback no Seedream — e as MESMAS regras da imagem íntima). Os arquivos vão para o Storage conforme
+ * ficam prontos (uma nova tentativa não paga de novo), mas os `story_assets` e o `listen_plan` só são gravados DEPOIS
+ * de todas geradas (commitListenImages); falhou no meio: as `listen_image` antigas ficam, o progresso (`generated`) fica
+ * no passo e o custo gasto entra no job. O admin escolhe tentar de novo, salvar o que ficou pronto e continuar
+ * (saveAndContinueListenImages) ou pular (que também salva as prontas). Regerar troca as anteriores.
+ */
+async function runListenImages(db: DbRunner, job: Job, bible: Bible | null, settings: GenerationSettings, storyId: string, step: Step): Promise<Executed> {
+  let progress = step.result as unknown as ListenProgress | null;
+  const media = storage(MEDIA_BUCKET);
+
+  if (!progress?.moments) {
+    const { info, cast, scene: sceneRow } = await db(async (tx) => {
+      const info = await listenImagesInfoTx(tx, storyId);
+      if (!info.hasText || info.needed <= 0) return { info, cast: null, scene: null };
+      return { info, cast: await listenCast(tx, bible, storyId), scene: await latestIntimateScene(tx, storyId) };
+    });
+    if (!info.hasText) throw new Error("A história ainda não tem texto.");
+    if (info.needed <= 0 || !cast) return { result: { skipped: `Já há imagens suficientes (${info.existing.length} de ${info.target}).` } };
+    const { characters: people, setting } = cast;
+    const intensity = settings.intensity ?? info.intensity;
+    const clip = (t: string) => (t.length > INTIMATE_PARAGRAPH_CLIP ? t.slice(0, INTIMATE_PARAGRAPH_CLIP) + "…" : t);
+    // Posições já usadas nas imagens íntimas da cena principal (as do modo ouvir saem diferentes delas).
+    const usedPoses = sceneMoments(sceneRow ?? noScene(intensity))
+      .map((m) => m.pose)
+      .filter((p): p is string => Boolean(p));
+    const participants = sceneRow?.participants?.length ?? 0;
+    const { content: answer, costUsd } = await chat(
+      listenMomentsPrompt({
+        paragraphs: info.paragraphs.map(clip),
+        characters: people,
+        setting,
+        intensity,
+        targets: info.slots,
+        scene: info.scene,
+        existing: info.existing,
+        sampleParagraphs: info.sampleParagraphs,
+        usedPoses,
+        acts: sceneRow?.acts,
+      }),
+      { jsonSchema: listenMomentsSchema, maxTokens: 800 + 190 * info.needed, temperature: 0.5, model: settings.textModel, disableThinking: true },
+    );
+    let moments: ListenMoment[];
+    try {
+      moments = normalizeListenMoments(parseJsonLoose(answer), {
+        count: info.needed,
+        total: info.paragraphs.length,
+        existing: info.existing,
+        intensity,
+        scene: info.scene,
+        sampleParagraphs: info.sampleParagraphs,
+        weights: info.paragraphs.map((p) => p.length + 1),
+        usedPoses,
+        people: participants || undefined,
+        preferredPoses: posesForActs(sceneRow?.acts),
+      });
+    } catch (e) {
+      throw new SpentError(publicErrorMessage(e, "Resposta da IA inválida."), costUsd);
+    }
+    progress = {
+      moments,
+      minutes: info.minutes,
+      generated: {},
+      generatedModels: {},
+      sceneModel: veniceModels.sceneImage(),
+      intimateModel: veniceModels.intimateImage(),
+      intimateEditModel: veniceModels.intimateEdit(),
+    };
+    return { partial: true, result: progress, costUsd };
+  }
+
+  const { cast, sceneRow } = await db(async (tx) => ({ cast: await listenCast(tx, bible, storyId), sceneRow: await latestIntimateScene(tx, storyId) }));
+  const { characters: castPeople, setting } = cast;
+  const people = castPeople.filter((c) => !sceneRow?.participants?.length || sceneRow.participants.includes(c.name));
+  const subjects = (people.length ? people : castPeople).map((c) => ({ name: c.name, age: c.age, visual: c.visual }));
+  const generated = { ...progress.generated };
+  const generatedModels = { ...(progress.generatedModels ?? {}) };
+  const generatedFallbackReasons = { ...(progress.generatedFallbackReasons ?? {}) };
+  const pending = progress.moments.map((_, i) => i).filter((i) => !generated[String(i)]);
+  const queue = pending.slice(0, LISTEN_BATCH);
+  // Avatares dos participantes (imagens base do Qwen), lidos uma vez só se este lote tem imagem íntima.
+  const avatars = queue.some((i) => progress!.moments[i].kind === "intimate") && qwenAgeAllowed(subjects) ? await loadIntimateAvatars(db, storyId, subjects.map((s) => s.name)) : null;
+  // Trecho do texto ao redor de cada momento: se a IA não disse quem aparece, vale quem o trecho cita.
+  const storyBody = queue.some((i) => progress!.moments[i].kind === "scene")
+    ? ((await db((tx) => tx.select({ body: story_contents.body }).from(story_contents).where(eq(story_contents.story_id, storyId)).limit(1)))[0]?.body ?? "")
+    : "";
+  const storyParas = storyParagraphs(storyBody);
+  let billedScene = 0;
+  let intimateUsd = 0;
+  const failures: { index: number; error: Error }[] = [];
+
+  if (pending.length) {
+    const deadline = Date.now() + LISTEN_SOFT_BUDGET_MS;
+    const worker = async () => {
+      for (let i = queue.shift(); i !== undefined; i = queue.shift()) {
+        if (failures.length || Date.now() > deadline) return;
+        const moment = progress!.moments[i];
+        const intimate = moment.kind === "intimate";
+        try {
+          let image: { base64: string; mime: string } | undefined;
+          let modelUsed: string;
+          let fallbackReason: string | undefined;
+          if (intimate) {
+            // Qwen a partir dos avatares; sem avatar/erro/borrão: Seedream. Borrada nos dois: falha.
+            const r = await generateIntimateImage({
+              scene: moment.prompt,
+              pose: poseDescription(moment.pose),
+              setting,
+              subjects,
+              avatars,
+              format: "square",
+              editModel: progress!.intimateEditModel,
+              fallbackModel: progress!.intimateModel,
+            });
+            intimateUsd += r.costUsd;
+            image = r.image;
+            modelUsed = r.model;
+            fallbackReason = r.fallbackReason;
+          } else {
+            // Quem aparece, a roupa e o lugar/hora vêm da passagem do texto (momento da IA + trecho ao redor).
+            const passage = storyParas.slice(Math.max(0, moment.paragraph - 1), moment.paragraph + 2).join("\n");
+            const look = buildSceneLook({ characters: moment.characters, outfit: moment.outfit, place: moment.place }, castPeople, passage);
+            const prompt = sceneImagePrompt(
+              `${sanitizeIntimateScene(moment.prompt)}${moment.converted ? ", both fully clothed in outfits that fit the place and time, tender and romantic, no nudity" : ""}`,
+              { characters: castPeople, setting },
+              "square",
+              look,
+            );
+            // Imagem borrada (x-venice-is-blurred): uma nova tentativa sozinha; borrada de novo, falha.
+            let result: GeneratedImages;
+            try {
+              result = await generateImagesDetailed(prompt, { variants: 1, aspect: "1:1", model: progress!.sceneModel, safeMode: false, rejectBlurred: true });
+            } catch (e) {
+              if (e instanceof VeniceBlurredError) billedScene += e.billed;
+              throw e;
+            }
+            billedScene += result.billed;
+            image = result.images[0];
+            modelUsed = result.model;
+          }
+          if (!image) throw new Error(`A imagem ${i + 1} do modo ouvir não veio da Venice.`);
+          const path = `${storyId}/ouvir-${randomUUID()}.${imageExt(image.mime)}`;
+          const { error } = await media.upload(path, Buffer.from(image.base64, "base64"), { contentType: image.mime });
+          if (error) throw new Error(`Falha ao salvar a imagem ${i + 1} do modo ouvir.`);
+          generated[String(i)] = path;
+          generatedModels[String(i)] = modelUsed;
+          if (fallbackReason) generatedFallbackReasons[String(i)] = fallbackReason;
+        } catch (e) {
+          if (e instanceof IntimateImageError) intimateUsd += e.costUsd;
+          failures.push({ index: i, error: e instanceof Error ? e : new Error("Erro inesperado.") });
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(LISTEN_CONCURRENCY, queue.length) }, worker));
+  }
+
+  const costUsd = imageCostUsd(progress.sceneModel, billedScene) + intimateUsd;
+  const next: ListenProgress = { ...progress, generated, generatedModels, generatedFallbackReasons };
+  if (failures.length) {
+    const first = failures[0].error;
+    console.error("[listen_images] falha ao gerar imagem:", first);
+    const message = listenImagesFailureMessage({
+      generated: generatedListenIndices(next).length,
+      total: progress.moments.length,
+      failed: failures.length,
+      reason: listenFailureReason(first),
+    });
+    throw new SpentError(message, costUsd, next);
+  }
+  if (progress.moments.some((_, i) => !generated[String(i)])) return { partial: true, result: next, costUsd };
+
+  // Todas geradas: só agora registra os assets e o plano, e troca as imagens anteriores do modo ouvir (transação).
+  // Se qualquer parte falhar, nenhuma linha fica registrada e os arquivos novos são removidos.
+  let committed: Awaited<ReturnType<typeof commitListenImages>>;
+  try {
+    committed = await commitListenImages(db, storyId, next, generatedListenIndices(next));
+  } catch (e) {
+    await media.remove(progress.moments.map((_, i) => generated[String(i)]));
+    throw new SpentError(e instanceof ListenCommitError ? e.message : "Falha ao registrar as imagens do modo ouvir.", costUsd, { ...next, generated: {}, generatedModels: {} });
+  }
+  const { plan } = committed;
+  const models = Object.values(generatedModels);
   return {
     result: {
       images: plan.images,
@@ -1820,6 +2087,11 @@ async function runListenImages(db: DbRunner, job: Job, bible: Bible | null, sett
       minutes: progress.minutes,
       sceneModel: progress.sceneModel,
       intimateModel: progress.intimateModel,
+      intimateEditModel: progress.intimateEditModel ?? veniceModels.intimateEdit(),
+      // Quantas íntimas o Qwen gerou e quantas caíram no Seedream (fallback).
+      intimateByEdit: models.filter((m) => m === (progress.intimateEditModel ?? veniceModels.intimateEdit())).length,
+      intimateByFallback: models.filter((m) => m === progress.intimateModel).length,
+      intimateFallbackByAge: Object.values(generatedFallbackReasons).filter((r) => r === "age").length,
     },
     costUsd,
   };

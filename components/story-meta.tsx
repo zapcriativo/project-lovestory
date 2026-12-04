@@ -102,7 +102,7 @@ export function freeRing(story: FreeSource): string | null {
 
 type TagLike = { slug: string; name: string; kind: string };
 
-/** Níveis de intensidade (tags `kind = "intensity"`): quantas das 3 estrelas ficam cheias. */
+/** Níveis de intensidade (tags `kind = "intensity"`): quantos dos 3 corações em chamas ficam cheios. */
 const INTENSITY_LEVELS: Record<string, { level: 1 | 2 | 3; label: string }> = {
   leve: { level: 1, label: "Leve" },
   media: { level: 2, label: "Média" },
@@ -118,11 +118,11 @@ export function intensityOf(tags: readonly TagLike[] | null | undefined): { leve
 }
 
 /**
- * Intensidade em estrelas: Leve = 1 de 3, Média = 2 de 3, Intensa = 3 de 3.
- * Cheias em rosa, vazias só com contorno apagado (a forma também muda, não só a cor).
+ * Intensidade em corações em chamas: Leve = 1 de 3, Média = 2 de 3, Intensa = 3 de 3.
+ * Cheios em rosa, vazios só com contorno apagado (a forma também muda, não só a cor).
  * `withLabel` mostra o nome por extenso ao lado ("Média"). Sem tag de intensidade, não renderiza nada.
  */
-export function IntensityStars({
+export function IntensityFlames({
   tags,
   withLabel,
   size = "sm",
@@ -136,15 +136,15 @@ export function IntensityStars({
   const intensity = intensityOf(tags);
   if (!intensity) return null;
   const description = `Intensidade: ${intensity.label} (${intensity.level} de 3)`;
-  const star = size === "xs" ? "size-3" : "size-4";
+  const heart = size === "xs" ? "size-3.5" : "size-[18px]";
   return (
     <span role="img" aria-label={description} title={description} className={cx("inline-flex items-center gap-1.5", className)}>
-      <span className="inline-flex items-center gap-px" aria-hidden>
+      <span className="inline-flex items-center" aria-hidden>
         {[1, 2, 3].map((n) =>
           n <= intensity.level ? (
-            <Icon key={n} name="star-filled" className={cx(star, "text-rose")} />
+            <Icon key={n} name="heart-flame" className={cx(heart, "text-rose")} />
           ) : (
-            <Icon key={n} name="star" className={cx(star, "text-muted/40")} />
+            <Icon key={n} name="heart-flame-outline" className={cx(heart, "text-muted/60")} />
           ),
         )}
       </span>
