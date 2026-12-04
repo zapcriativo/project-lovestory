@@ -19,12 +19,18 @@ export type GenerationSettings = {
   textModel?: string;
   /** Personagens já cadastradas que o editor escolheu para esta história (máx. 4). */
   castIds?: string[];
+  /** Slugs de tags (representação/estilo) escolhidas pelo editor; a história deve refletir todas. */
+  tagSlugs?: string[];
   /** Geração só de narração (renarrar a história inteira com as vozes atuais). */
   narrationOnly?: boolean;
   /** Geração só do som ambiente de uma história existente (generateAmbient). */
   ambientOnly?: boolean;
   /** Prompt do som ambiente já montado na criação do job (buildAmbientPrompt); sem ele, vem da parte 1. */
   ambientPrompt?: string;
+  /** Geração só da música da cena íntima de uma história existente (generateSceneMusic). */
+  musicOnly?: boolean;
+  /** Geração só das imagens do modo ouvir de uma história existente (generateListenImages). */
+  listenImagesOnly?: boolean;
 };
 
 export type Bible = {
@@ -127,6 +133,10 @@ Regras para o elenco existente:
 - Você pode criar personagens novas (com "existing_slug": null), desde que o total fique entre 2 e ${maxCharacters}.
 `
     : "";
+  const chosenTags = (settings.tagSlugs ?? []).filter((s) => tagSlugs.includes(s));
+  const tagsBlock = chosenTags.length
+    ? `\nTags escolhidas pelo editor — a história deve refletir: ${chosenTags.join(", ")}. Elas são obrigatórias: devolva todas em "tags" (pode acrescentar outras da lista, nunca remover estas).\n`
+    : "";
   return [
     {
       role: "system" as const,
@@ -144,12 +154,12 @@ Contexto e orientações do editor: ${context || "(nenhum)"}
 Duração: cerca de ${settings.targetMinutes} minutos de narração (≈ ${words} palavras no total).
 Número de partes do roteiro: ${settings.parts}
 Intensidade: ${settings.intensity} — ${INTENSITY_GUIDE[settings.intensity]}
-${settings.intensity === "intensa" ? intensaStructure(settings) : ""}${castBlock}
+${settings.intensity === "intensa" ? intensaStructure(settings) : ""}${tagsBlock}${castBlock}
 Devolva JSON com:
 - "title": título curto e marcante (até 40 caracteres).
 - "subtitle": chamada de uma frase (até 110 caracteres), como "Um encontro improvável em um bar de São Paulo e tudo o que vem depois."
 - "synopsis": sinopse de 2 a 3 frases, sem spoilers do final.
-- "tags": slugs escolhidos SOMENTE desta lista: ${tagSlugs.join(", ")}. Inclua ao menos uma representação, um estilo e exatamente uma intensidade.
+- "tags": slugs escolhidos SOMENTE desta lista: ${tagSlugs.join(", ")}. Inclua ao menos uma representação, um estilo e exatamente uma intensidade${chosenTags.length ? ", mais todas as tags escolhidas pelo editor" : ""}.
 - "setting": cidade/lugar e época.
 - "tone": tom e estilo da narração (pessoa do narrador, ritmo).
 - "characters": 2 a ${maxCharacters} personagens com "name", "age" (18 ou mais), "description" (personalidade, desejo, conflito nesta história), "visual" (aparência física em INGLÊS, para ilustração consistente) e "existing_slug" (slug do elenco existente, ou null se for personagem nova).
@@ -264,10 +274,15 @@ export const partSchema = {
   },
 };
 
-/** Direção de arte das ilustrações de cena (horizontal, mesma linguagem das capas). */
-export function sceneImagePrompt(scene: string, bible: Bible) {
+/**
+ * Direção de arte das ilustrações de cena (mesma linguagem das capas). Padrão horizontal; `square` é a imagem do
+ * modo ouvir (1:1).
+ */
+export function sceneImagePrompt(scene: string, bible: { characters: { name: string; visual: string }[]; setting: string }, format: "wide" | "square" = "wide") {
   return [
-    "Horizontal editorial illustration for a romance story, cinematic wide composition.",
+    format === "square"
+      ? "Square editorial illustration for a romance story, balanced centered composition, the subject stays clear in a 1:1 frame."
+      : "Horizontal editorial illustration for a romance story, cinematic wide composition.",
     "Digital painting look, delicate expressive brushwork, refined details, characters with emotion and personality, intimate and narrative mood.",
     "Cinematic lighting, soft shadows, warm points of light. Palette of deep warm tones: wine, plum, burnt rose, amber, lilac.",
     "All characters are clearly adults. Tasteful and sensual, no explicit nudity. No text, no letters, no watermark.",
@@ -281,7 +296,8 @@ export function sceneImagePrompt(scene: string, bible: Bible) {
  * Análise da cena íntima (todas as intensidades), feita depois do texto pronto: onde começa e termina a cena
  * de sexo (índices dos parágrafos numerados), quem participa, os momentos da cena que viram imagem íntima
  * (`imageCount`: 1 na leve/média, 2 na intensa — cada um com a descrição visual e o parágrafo depois do qual
- * a imagem entra) e os pontos de efeito sonoro (suspiro, respiração; gemido só na intensa) na narração.
+ * a imagem entra) e os pontos de som de prazer na narração (respiração, suspiro e gemido suave; gemido pleno
+ * só na intensa).
  * Não reescreve o texto.
  */
 export function intimateScenePrompt(input: {
@@ -293,12 +309,12 @@ export function intimateScenePrompt(input: {
   /** Quantas imagens íntimas (momentos) pedir: 1 (leve/média) ou 2 (intensa). */
   imageCount?: number;
 }) {
+  // Sons de PRAZER (nunca cansaço, dor ou esforço): respiração ofegante de excitação, suspiro de prazer,
+  // gemido suave; gemido pleno só na intensa.
   const sounds =
     input.intensity === "intensa"
-      ? `"breath" (respiração ofegante), "inhale", "exhale", "sigh" (suspiro) e "moan" (gemido)`
-      : input.intensity === "leve"
-        ? `"breath" (respiração), "inhale", "exhale" e "sigh" (suspiro), sempre suaves — nada de gemidos nesta intensidade`
-        : `"breath" (respiração), "inhale", "exhale" e "sigh" (suspiro) — nada de gemidos nesta intensidade`;
+      ? `"breath" (respiração ofegante de excitação), "sigh" (suspiro de prazer), "moan_soft" (gemido baixinho de prazer) e "moan" (gemido de prazer, para os momentos mais intensos)`
+      : `"breath" (respiração ofegante de excitação), "sigh" (suspiro de prazer) e "moan_soft" (gemido baixinho e contido de prazer) — nada de gemido alto nesta intensidade`;
   const images = Math.max(1, Math.min(2, Math.round(input.imageCount ?? 1)));
   const nudity = `Pode ter nudez total (corpos nus por inteiro, inclusive o sexo visível de forma natural, como num desenho erótico artístico) e poses eróticas do casal (carícias, beijos pelo corpo, corpos entrelaçados, preliminares), mas SEM close-up dos genitais, sem penetração em primeiro plano e sem fluidos. Todos claramente adultos, afetuosos e consentindo. Use a aparência das personagens: ${input.characters.map((c) => `${c.name}: ${c.visual}`).join("; ")}. Lugar: ${input.setting}.`;
   const momentsTask =
@@ -324,7 +340,7 @@ Tarefas:
 2. "start_paragraph": número do parágrafo em que a cena começa de fato (o primeiro toque íntimo, não a conversa antes). "end_paragraph": onde ela termina.
 3. "participants": nomes (exatamente como na lista de personagens) de quem está na cena.
 ${momentsTask}
-5. "effects": até ${input.maxEffects} pontos DENTRO da cena em que a narração em áudio ganha um som não verbal de uma personagem, logo depois do parágrafo indicado. Cada um com "paragraph" (número), "character" (nome de quem faz o som) e "sound": ${sounds}. Distribua pela cena, crescendo junto com ela, de acordo com quem está sentindo/reagindo naquele parágrafo.`,
+5. "effects": até ${input.maxEffects} pontos DENTRO da cena em que a narração em áudio ganha um som de PRAZER de uma personagem, logo depois do parágrafo indicado. Cada um com "paragraph" (número), "character" (nome de quem faz o som) e "sound": ${sounds}. Os sons expressam desejo e prazer — nunca cansaço, dor, esforço ou alívio. Escolha a personagem que está recebendo o carinho/sentindo prazer naquele parágrafo e prefira parágrafos em que ela fala ou reage. Distribua pela cena, crescendo junto com ela (respiração e suspiro no começo, gemidos perto do clímax).`,
     },
   ];
 }
@@ -359,7 +375,7 @@ export const intimateSceneSchema = {
           properties: {
             paragraph: { type: "integer" },
             character: { type: "string" },
-            sound: { type: "string", enum: ["breath", "inhale", "exhale", "sigh", "moan"] },
+            sound: { type: "string", enum: ["breath", "sigh", "moan_soft", "moan"] },
           },
         },
       },
@@ -401,6 +417,79 @@ export const speakerSchema = {
           additionalProperties: false,
           required: ["id", "speaker"],
           properties: { id: { type: "integer" }, speaker: { type: "string" } },
+        },
+      },
+    },
+  },
+};
+
+// --- Imagens do modo ouvir --------------------------------------------------------------------------
+
+/**
+ * Momentos das imagens novas do modo ouvir (lib/ai/listen.ts): a IA lê o texto pronto (parágrafos numerados) e
+ * descreve uma imagem para cada faixa reservada pelo servidor (`targets`, um parágrafo-alvo por imagem). O servidor
+ * confere tudo depois (ordem, espaçamento, `intimate` só dentro da cena principal e só na média/intensa).
+ */
+export function listenMomentsPrompt(input: {
+  paragraphs: string[];
+  characters: { name: string; age: number; visual: string }[];
+  setting: string;
+  intensity: Intensity;
+  /** Um parágrafo-alvo por imagem, em ordem crescente. */
+  targets: number[];
+  /** Cena íntima principal (parágrafos, inclusive), se houver. */
+  scene: { start: number; end: number } | null;
+  /** Parágrafos que já têm imagem (as novas não repetem esses momentos). */
+  existing: number[];
+  /** Tamanho mínimo do começo a ignorar para imagem íntima (amostra grátis), em parágrafos. */
+  sampleParagraphs: number;
+}) {
+  const intimateAllowed = input.intensity !== "leve" && Boolean(input.scene);
+  const sceneRule = intimateAllowed
+    ? `A cena íntima principal vai dos parágrafos ${Math.max(input.scene!.start, input.sampleParagraphs)} a ${input.scene!.end}. Para os parágrafos-alvo DENTRO desse intervalo use "kind": "intimate" (ilustração artística e sensual do casal: pode ter nudez total e poses eróticas — carícias, beijos pelo corpo, corpos entrelaçados, preliminares —, mas SEM close-up dos genitais, sem penetração em primeiro plano e sem fluidos; todos claramente adultos, afetuosos e consentindo; descreva o casal inteiro em quadro). Nos demais use "kind": "scene".`
+    : `Use sempre "kind": "scene".`;
+  return [
+    {
+      role: "system" as const,
+      content: `Você é diretora de arte de uma plataforma brasileira de ficção romântica e erótica para adultos. Você lê um texto pronto, sem reescrevê-lo, e escolhe os momentos que viram ilustrações enquanto a história é ouvida.
+${SAFETY_RULES}
+Responda somente com JSON válido no formato pedido.`,
+    },
+    {
+      role: "user" as const,
+      content: `Personagens: ${input.characters.map((c) => `${c.name} (${c.age} anos)`).join(", ")}.
+Aparência (use para manter a consistência entre as imagens): ${input.characters.map((c) => `${c.name}: ${c.visual}`).join("; ")}. Lugar: ${input.setting}.
+
+Texto da história, em parágrafos numerados:
+${input.paragraphs.map((p, i) => `[${i}] ${p}`).join("\n")}
+
+Tarefa: devolva EXATAMENTE ${input.targets.length} momentos em "moments", na ordem do texto, um para cada parágrafo-alvo: ${input.targets.join(", ")}. O servidor reservou esses parágrafos para as imagens ficarem espalhadas pela história; escolha o momento mais visual até 2 parágrafos de distância de cada alvo (o "paragraph" que você devolve é o parágrafo que a imagem ilustra). ${input.existing.length ? `Já existem imagens nos parágrafos ${input.existing.join(", ")}: não repita esses momentos. ` : ""}Cada momento é diferente dos outros (lugar, gesto, luz, enquadramento).
+Cada momento tem:
+- "paragraph": número do parágrafo;
+- "kind": "scene" ou "intimate". ${sceneRule}
+- "prompt": descrição visual em INGLÊS, objetiva, de uma imagem QUADRADA: quem aparece (com a aparência acima), o que fazem, expressão, lugar, luz. Sem texto na imagem. Personagens sempre claramente adultas.`,
+    },
+  ];
+}
+
+export const listenMomentsSchema = {
+  name: "historia_momentos_ouvir",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["moments"],
+    properties: {
+      moments: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["paragraph", "kind", "prompt"],
+          properties: {
+            paragraph: { type: "integer" },
+            kind: { type: "string", enum: ["scene", "intimate"] },
+            prompt: { type: "string" },
+          },
         },
       },
     },

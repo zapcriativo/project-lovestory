@@ -1,5 +1,6 @@
 // Validação do formulário "Gerar com IA" (server action startGeneration). Módulo puro, testável.
 import { z } from "zod";
+import { MAX_CHOSEN_TAGS } from "@/lib/ai/tags";
 import { MAX_MINUTES, MIN_MINUTES, maxMinutesFor } from "@/lib/ai/length";
 
 export const startGenerationSchema = z.object({
@@ -18,6 +19,8 @@ export const startGenerationSchema = z.object({
   text_model: z.string().trim().optional(),
   /** Personagens já cadastradas que voltam nesta história (campo repetido `cast_ids` no formulário). */
   castIds: z.array(z.uuid()).max(4, "Escolha no máximo 4 personagens do elenco.").default([]),
+  /** Tags de representação/estilo escolhidas pelo editor (campo repetido `tag_slugs`). Existência e tipo são checados na action. */
+  tagSlugs: z.array(z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, "Tag inválida.")).max(MAX_CHOSEN_TAGS, `Escolha no máximo ${MAX_CHOSEN_TAGS} tags.`).default([]),
 }).refine((d) => d.minutes <= maxMinutesFor(d.intensity), {
   // Só a intensa tem teto menor que o geral (abertura curta, cena longa, desfecho curto).
   path: ["minutes"],

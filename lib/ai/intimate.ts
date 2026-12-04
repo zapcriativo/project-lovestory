@@ -1,19 +1,37 @@
 // Cena íntima das histórias (leve, média e intensa): análise (onde está, quem participa, momentos que viram
 // imagem, pontos de efeito sonoro), posição das imagens íntimas e efeitos na narração. Regras puras, testáveis.
-// Leve: 1 imagem e poucos efeitos suaves (sem gemido); média: 1 imagem, sem gemido; intensa: 2 imagens
+// Leve e média: 1 imagem e efeitos suaves (respiração, suspiro e gemido SUAVE de prazer); intensa: 2 imagens
 // dentro da cena e gemidos.
 //
-// Efeitos na narração (testado na Venice com tts-xai-v1, dez/2026): o xAI TTS aceita tags não verbais
-// [breath], [inhale], [exhale], [sigh] (documentadas) e [moan] (não documentada, mas sai como gemido
-// curto, não é lida em voz alta). Um pedido só com a tag ("[sigh]") devolve ~1,3 s de som. As tags vão nas
-// falas da PRÓPRIA personagem (voz dela, feminina ou masculina), nunca no narrador, e só no plano de TTS:
-// o texto salvo da história e a amostra não mudam.
+// Efeitos na narração (xAI TTS, tts-xai-v1): tags não verbais [breath], [inhale], [exhale], [sigh]
+// (documentadas), [moan] (não documentada, sai como gemido curto) e as de embrulho <soft>, <whisper>, <slow>.
+// Até nov/2026 cada efeito era um pedido SÓ com a tag ("[sigh]"): ~1,3 s de som solto, que soava como cansaço.
+// Desde dez/2026 o som de prazer:
+//  - entra NA FALA da personagem quando ela fala naquele parágrafo ("[moan] Não para…"), com o contexto da
+//    frase dando a entonação; ou
+//  - vira uma micro-vocalização dela ("Hum… [moan]", "[breath] Ah…"), na voz DELA.
+// Leve e média usam <soft> e o gemido suave ("moan_soft"); a intensa tem o gemido pleno ("moan").
+// As tags vão só no plano de TTS (lib/ai/narration.ts): o texto salvo da história e a amostra não mudam,
+// e o narrador nunca recebe efeito.
 
 import type { Intensity } from "@/lib/ai/prompts";
 import type { NarrationSegment } from "@/lib/story-text";
 import { INTIMATE_EFFECTS_MAX, intimateImageCount } from "@/lib/ai/estimate";
 
-export type IntimateSound = "breath" | "inhale" | "exhale" | "sigh" | "moan";
+/**
+ * Sons de prazer: respiração ofegante, suspiro, gemido suave (todas as intensidades) e gemido (só intensa).
+ * Resultados antigos podem ter "inhale"/"exhale" (viram "breath") e "moan" na leve/média (vira "moan_soft").
+ */
+export type IntimateSound = "breath" | "sigh" | "moan_soft" | "moan";
+
+/** Segmento da narração com o som de prazer da personagem (só no plano de TTS). */
+export type EffectSegment = NarrationSegment & {
+  /**
+   * Fala: o som entra junto da fala ("[moan] Não para…"). Trecho de fala com texto vazio: micro-vocalização
+   * sozinha na voz da personagem ("Hum… [moan]").
+   */
+  effect?: IntimateSound;
+};
 
 export type IntimateEffect = {
   /** Parágrafo (numeração de storyParagraphs) depois do qual o som entra. */
@@ -56,15 +74,27 @@ export type IntimateScene = {
 /** Sem acento e minúsculo (para comparar nomes e começos de parágrafo). */
 const foldText = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
-const SOUNDS: readonly IntimateSound[] = ["breath", "inhale", "exhale", "sigh", "moan"];
+const SOUNDS: readonly IntimateSound[] = ["breath", "sigh", "moan_soft", "moan"];
 
-const SOFT_SOUNDS: readonly IntimateSound[] = ["breath", "inhale", "exhale", "sigh"];
+const SOFT_SOUNDS: readonly IntimateSound[] = ["breath", "sigh", "moan_soft"];
 
-/** Sons permitidos por intensidade: leve e média só os suaves (sem gemido); intensa tudo. */
+/** Sons permitidos por intensidade: leve e média os suaves (com gemido SUAVE); intensa também o gemido pleno. */
 export function allowedSounds(intensity: Intensity): readonly IntimateSound[] {
   if (intensity === "intensa") return SOUNDS;
   if (intensity === "media" || intensity === "leve") return SOFT_SOUNDS;
   return [];
+}
+
+/**
+ * Som da análise (atual ou antiga) → som permitido na intensidade, ou null. "inhale"/"exhale" (antigos) viram
+ * "breath"; "moan" na leve/média vira "moan_soft"; "moan_soft" fica.
+ */
+export function normalizeSound(raw: unknown, intensity: Intensity): IntimateSound | null {
+  let sound = String(raw ?? "").trim().toLowerCase();
+  if (sound === "inhale" || sound === "exhale") sound = "breath";
+  if (sound === "moan" && intensity !== "intensa") sound = "moan_soft";
+  const allowed = allowedSounds(intensity);
+  return (allowed as readonly string[]).includes(sound) ? (sound as IntimateSound) : null;
 }
 
 /** Teto de efeitos na narração: leve 5, média 8, intensa 16. */
@@ -98,7 +128,7 @@ type RawAnalysis = {
 /**
  * Valida a resposta da IA contra o texto e o elenco: índices dentro do texto (fim ≥ início), participantes
  * e personagens dos efeitos só do elenco, efeitos dentro da cena, sons da intensidade (gemido na leve/média
- * vira suspiro), no máximo maxEffects(intensity), em ordem e sem repetir o mesmo parágrafo+personagem.
+ * vira gemido suave; inhale/exhale viram breath), no máximo maxEffects(intensity), em ordem e sem repetir o mesmo parágrafo+personagem.
  * Momentos: até imageCount(intensity), com descrição, em ordem de parágrafo; parágrafo fora da cena (ou
  * repetido) vira o terço correspondente da cena. Faltou momento: usa a descrição de outro (ou a do formato
  * antigo, `image_prompt`) no terço que falta.
@@ -128,9 +158,8 @@ export function normalizeIntimateAnalysis(raw: RawAnalysis, paragraphs: string[]
     if (!Number.isFinite(p) || p < start || p > end) continue;
     const character = castName(e.character);
     if (!character || (participants.length && !participants.includes(character))) continue;
-    let sound = String(e.sound ?? "") as IntimateSound;
-    if (sound === "moan" && !allowed.includes("moan")) sound = "sigh";
-    if (!allowed.includes(sound)) continue;
+    const sound = normalizeSound(e.sound, intensity);
+    if (!sound) continue;
     const key = `${p}:${character}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -269,46 +298,98 @@ export function intimateImageParagraphs(o: {
   return out;
 }
 
-/** Tag do xAI para o som. */
-export const soundTag = (sound: IntimateSound) => `[${sound}]`;
-
 /**
- * Põe os efeitos da cena íntima na narração: depois do último trecho do parágrafo indicado entra um trecho
- * de fala da personagem só com a tag (ex.: "[sigh]"), com a voz DELA. Quem não tem voz própria (cairia no
- * narrador) fica sem efeito. A pausa que vinha depois do parágrafo passa para depois do efeito.
- * Puro: devolve uma lista nova, com ids renumerados.
+ * Põe os sons de prazer da cena íntima na narração (só no plano de TTS). Para cada efeito (depois do
+ * parágrafo `paragraph`, da personagem `character`):
+ *  - se a personagem FALA nesse parágrafo, o som entra na última fala dela ali (`effect` no segmento): a frase
+ *    dá contexto e a entonação sai de prazer, não de cansaço;
+ *  - senão, entra depois do parágrafo um trecho de fala dela só com o som (texto vazio + `effect`), que o
+ *    plano vira micro-vocalização ("Hum… [moan]").
+ * Quem não tem voz própria (cairia no narrador) fica sem efeito. A pausa que vinha depois do parágrafo passa
+ * para depois do som. Puro: devolve uma lista nova, com ids renumerados.
  */
 export function applyIntimateEffects(
   segments: NarrationSegment[],
   effects: { paragraph: number; character: string; sound: IntimateSound }[],
   voices: ReadonlyMap<string, string>,
-): NarrationSegment[] {
+): EffectSegment[] {
   if (!effects.length) return segments;
-  const byParagraph = new Map<number, { character: string; sound: IntimateSound }[]>();
+  const out: EffectSegment[] = segments.map((s) => ({ ...s }));
+  const standalone = new Map<number, { character: string; sound: IntimateSound }[]>();
   for (const e of effects) {
     if (!voices.has(e.character)) continue;
-    byParagraph.set(e.paragraph, [...(byParagraph.get(e.paragraph) ?? []), e]);
+    // Última fala da personagem no parágrafo que ainda não tem som.
+    let speech = -1;
+    out.forEach((s, i) => {
+      if (s.paragraph === e.paragraph && s.kind === "speech" && s.speaker === e.character && !s.effect && s.text.trim()) speech = i;
+    });
+    if (speech !== -1) out[speech].effect = e.sound;
+    else standalone.set(e.paragraph, [...(standalone.get(e.paragraph) ?? []), e]);
   }
-  const out: NarrationSegment[] = [];
-  segments.forEach((s, i) => {
-    const next = segments[i + 1];
+  if (!standalone.size) return out.map((s, id) => ({ ...s, id }));
+
+  const result: EffectSegment[] = [];
+  out.forEach((s, i) => {
+    const next = out[i + 1];
     const lastOfParagraph = s.paragraph !== undefined && next?.paragraph !== s.paragraph;
-    const list = lastOfParagraph ? byParagraph.get(s.paragraph!) : undefined;
+    const list = lastOfParagraph ? standalone.get(s.paragraph!) : undefined;
     if (!list?.length) {
-      out.push({ ...s });
+      result.push(s);
       return;
     }
-    out.push({ ...s, breakAfter: "none" });
+    result.push({ ...s, breakAfter: "none" });
     list.forEach((e, j) => {
-      out.push({
+      result.push({
         id: 0,
         speaker: e.character,
         kind: "speech",
-        text: soundTag(e.sound),
+        text: "",
+        effect: e.sound,
         paragraph: s.paragraph,
         breakAfter: j === list.length - 1 ? s.breakAfter : "none",
       });
     });
   });
-  return out.map((s, id) => ({ ...s, id }));
+  return result.map((s, id) => ({ ...s, id }));
+}
+
+/**
+ * Cena íntima principal para o leitor/player (story_contents.main_scene resolvida). Parágrafos na numeração de
+ * storyParagraphs (inclusive). Segundos na narração atual; null quando não há narração ou a marcação é de
+ * outra narração. `estimated`: segundos estimados pela proporção do texto (narração gravada antes da marcação).
+ */
+export type ReaderMainScene = {
+  startParagraph: number;
+  endParagraph: number;
+  startSeconds: number | null;
+  endSeconds: number | null;
+  estimated: boolean;
+};
+
+/**
+ * Resolve a marcação gravada contra o texto atual (acha os parágrafos de novo pelo começo, se o texto foi
+ * editado) e a narração atual (segundos só se forem desta narração). Marcação ausente/inválida: null.
+ */
+export function resolveMainScene(raw: unknown, paragraphs: string[], narrationPath: string | null | undefined): ReaderMainScene | null {
+  if (!raw || typeof raw !== "object" || !paragraphs.length) return null;
+  const m = raw as Record<string, unknown>;
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  const startSaved = num(m.startParagraph);
+  const endSaved = num(m.endParagraph);
+  if (startSaved === null || endSaved === null) return null;
+  const start = locateParagraph(paragraphs, typeof m.startAnchor === "string" ? m.startAnchor : "", startSaved);
+  if (start < 0) return null;
+  const endFound = locateParagraph(paragraphs, typeof m.endAnchor === "string" ? m.endAnchor : "", endSaved);
+  const end = Math.max(start, endFound < 0 ? start + (endSaved - startSaved) : endFound);
+  const sameNarration = Boolean(narrationPath) && m.narrationPath === narrationPath;
+  const startSeconds = sameNarration ? num(m.startSeconds) : null;
+  const endSeconds = sameNarration ? num(m.endSeconds) : null;
+  const timed = startSeconds !== null && endSeconds !== null && endSeconds >= startSeconds;
+  return {
+    startParagraph: start,
+    endParagraph: Math.min(paragraphs.length - 1, end),
+    startSeconds: timed ? startSeconds : null,
+    endSeconds: timed ? endSeconds : null,
+    estimated: timed ? m.estimated === true : false,
+  };
 }

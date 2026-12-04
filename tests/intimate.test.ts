@@ -8,6 +8,8 @@ import {
   locateParagraph,
   maxEffects,
   normalizeIntimateAnalysis,
+  normalizeSound,
+  resolveMainScene,
   sceneMoments,
   type IntimateScene,
 } from "@/lib/ai/intimate";
@@ -55,14 +57,14 @@ describe("normalizeIntimateAnalysis", () => {
     ],
   };
 
-  it("leve tem cena e efeitos suaves: gemido vira suspiro, no máximo 5, nunca no narrador", () => {
-    expect(allowedSounds("leve")).toEqual(["breath", "inhale", "exhale", "sigh"]);
+  it("leve tem cena e sons suaves de prazer: gemido vira gemido suave, no máximo 5, nunca no narrador", () => {
+    expect(allowedSounds("leve")).toEqual(["breath", "sigh", "moan_soft"]);
     expect(allowedSounds("leve")).not.toContain("moan");
     expect(maxEffects("leve")).toBe(5);
     const scene = normalizeIntimateAnalysis(raw, paragraphs, cast, "leve");
     expect(scene.found).toBe(true);
     expect(scene.effects.map((e) => e.sound)).not.toContain("moan");
-    expect(scene.effects.find((e) => e.paragraph === 13)?.sound).toBe("sigh");
+    expect(scene.effects.find((e) => e.paragraph === 13)?.sound).toBe("moan_soft");
     expect(scene.effects.some((e) => e.character === "Narrador")).toBe(false);
     const many = normalizeIntimateAnalysis(
       { ...raw, effects: Array.from({ length: 12 }, (_, i) => ({ paragraph: 12 + (i % 5), character: i % 2 ? "Clara" : "Rafael", sound: "moan" })) },
@@ -84,9 +86,15 @@ describe("normalizeIntimateAnalysis", () => {
     expect(scene.effects[0].anchor).toBe(anchorOf(paragraphs[12]));
   });
 
-  it("média troca gemido por suspiro", () => {
+  it("média troca gemido pleno por gemido suave; análises antigas (inhale/exhale) viram respiração", () => {
     const scene = normalizeIntimateAnalysis(raw, paragraphs, cast, "media");
-    expect(scene.effects.find((e) => e.paragraph === 13)?.sound).toBe("sigh");
+    expect(scene.effects.find((e) => e.paragraph === 13)?.sound).toBe("moan_soft");
+    expect(normalizeSound("inhale", "media")).toBe("breath");
+    expect(normalizeSound("exhale", "intensa")).toBe("breath");
+    expect(normalizeSound("moan", "intensa")).toBe("moan");
+    expect(normalizeSound("moan_soft", "leve")).toBe("moan_soft");
+    expect(normalizeSound("grito", "intensa")).toBeNull();
+    expect(allowedSounds("intensa")).toEqual(["breath", "sigh", "moan_soft", "moan"]);
   });
 
   it("sem cena ou índice inválido: found=false; índices fora do texto são limitados", () => {
@@ -154,7 +162,7 @@ describe("efeitos na narração", () => {
     ["Rafael", "orion"],
   ]);
 
-  it("põe a tag na voz da personagem depois do parágrafo, nunca no narrador, e não muda o texto da história", () => {
+  it("som sem fala vira micro-vocalização na voz da personagem depois do parágrafo, nunca no narrador, sem mudar o texto", () => {
     const segments = segmentForNarration(story, people);
     expect(segments.map((s) => s.paragraph)).toEqual([0, 1, 1, 2, 3, 3]);
     const out = applyIntimateEffects(
@@ -167,21 +175,46 @@ describe("efeitos na narração", () => {
       voices,
     );
     expect(out.length).toBe(segments.length + 2);
-    const effects = out.filter((s) => /^\[\w+\]$/.test(s.text));
-    expect(effects.map((s) => [s.speaker, s.text, s.paragraph])).toEqual([
-      ["Clara", "[sigh]", 2],
-      ["Rafael", "[breath]", 3],
+    const standalone = out.filter((s) => s.effect && !s.text);
+    expect(standalone.map((s) => [s.speaker, s.effect, s.paragraph])).toEqual([
+      ["Clara", "sigh", 2],
+      ["Rafael", "breath", 3],
     ]);
-    // A pausa do fim do parágrafo passa para depois do efeito.
-    const sighAt = out.findIndex((s) => s.text === "[sigh]");
+    // A pausa do fim do parágrafo passa para depois do som.
+    const sighAt = out.findIndex((s) => s.effect === "sigh");
     expect(out[sighAt - 1].breakAfter).toBe("none");
     expect(out[sighAt].breakAfter).toBe("paragraph");
     expect(out.map((s) => s.id)).toEqual(out.map((_, i) => i));
+    // O texto dos segmentos originais não muda.
+    expect(out.filter((s) => !s.effect).map((s) => s.text)).toEqual(segments.map((s) => s.text));
 
-    const plan = buildNarrationPlan(out, { maxChars: 4000, narratorVoice: "sal", voices, pauses: "xai" });
-    expect(plan.find((r) => r.text.includes("[sigh]"))?.voice).toBe("ara");
+    const plan = buildNarrationPlan(out, { maxChars: 4000, narratorVoice: "sal", voices, pauses: "xai", gaps: "audio", intensity: "media" });
+    const clara = plan.find((r) => r.text.includes("[sigh]"));
+    expect(clara?.voice).toBe("ara");
+    // Micro-vocalização com interjeição (não um pedido só com a tag) e suave na média.
+    expect(clara?.text).toMatch(/^<soft>.*(Hum…|Ah…).*<\/soft>$/);
+    expect(clara?.text).not.toBe("[sigh]");
     expect(plan.find((r) => r.text.includes("[breath]"))?.voice).toBe("orion");
     expect(plan.filter((r) => r.voice === "sal").some((r) => /\[(sigh|breath|moan)\]/.test(r.text))).toBe(false);
+  });
+
+  it("quando a personagem fala no parágrafo, o som entra na fala dela (contexto de prazer)", () => {
+    const segments = segmentForNarration(story, people);
+    const out = applyIntimateEffects(segments, [{ paragraph: 3, character: "Clara", sound: "moan_soft" }], voices);
+    expect(out.length).toBe(segments.length);
+    expect(out.find((s) => s.text === "Não para")?.effect).toBe("moan_soft");
+    const leve = buildNarrationPlan(out, { maxChars: 4000, narratorVoice: "sal", voices, pauses: "xai", gaps: "audio", intensity: "leve", characterStyle: "plain" });
+    // Gemido suave na leve: dentro de <soft> mesmo com o estilo "plain".
+    expect(leve.find((r) => r.voice === "ara")?.text).toBe("<soft>[moan] Não para.</soft>");
+    const intensa = buildNarrationPlan(
+      applyIntimateEffects(segments, [{ paragraph: 3, character: "Clara", sound: "moan" }], voices),
+      { maxChars: 4000, narratorVoice: "sal", voices, pauses: "xai", gaps: "audio", intensity: "intensa" },
+    );
+    // Gemido pleno na intensa: sem <soft>.
+    expect(intensa.find((r) => r.voice === "ara")?.text).toBe("[moan] Não para.");
+    // Fora do xAI (MiniMax), nenhuma tag.
+    const minimax = buildNarrationPlan(out, { maxChars: 4000, narratorVoice: "CalmWoman", voices: new Map([["Clara", "SweetGirl"], ["Rafael", "DeepVoiceMan"]]) });
+    expect(minimax.some((r) => /\[|<soft>/.test(r.text))).toBe(false);
   });
 
   it("sem efeitos, a lista fica igual", () => {
@@ -296,7 +329,8 @@ describe("custo extra", () => {
     expect(intimateCostUsd({ intensity: "leve", images: false, narration: true })).toBeCloseTo(0.008, 5);
     expect(intimateCostUsd({ intensity: "media", images: false, narration: true })).toBeCloseTo(0.008, 5);
     expect(intimateCostUsd({ intensity: "intensa", images: false, narration: false })).toBe(0);
-    const base = { minutes: 10, images: true, narration: true, ambient: false };
+    // Sem narração (com ela, as imagens do modo ouvir completam ~1 por minuto: o total de imagens não muda com a intensidade).
+    const base = { minutes: 10, images: true, narration: false, ambient: false };
     expect(estimateCostUsd({ ...base, intensity: "intensa" }) - estimateCostUsd({ ...base, intensity: "media" })).toBeCloseTo(0.05, 5);
     expect(estimateCostUsd({ ...base, intensity: "leve" })).toBeCloseTo(estimateCostUsd({ ...base, intensity: "media" }), 5);
   });
@@ -413,5 +447,38 @@ describe("posição das imagens íntimas", () => {
     ]);
     // Asset sem marcador no texto não entra.
     expect(orderIntimateImages(body, { [ID]: { url: "u", caption: null, intimate: true } })).toEqual([]);
+  });
+});
+
+describe("marcação da cena para o leitor (resolveMainScene)", () => {
+  const paragraphs = Array.from({ length: 10 }, (_, i) => `Parágrafo número ${i} com um começo bem diferente dos outros, item ${i}.`);
+  const saved = {
+    startParagraph: 4,
+    endParagraph: 7,
+    startAnchor: anchorOf(paragraphs[4]),
+    endAnchor: anchorOf(paragraphs[7]),
+    startSeconds: 120.5,
+    endSeconds: 260,
+    narrationPath: "s/narracao-1.mp3",
+    estimated: false,
+  };
+
+  it("devolve parágrafos e segundos da narração atual", () => {
+    expect(resolveMainScene(saved, paragraphs, "s/narracao-1.mp3")).toEqual({ startParagraph: 4, endParagraph: 7, startSeconds: 120.5, endSeconds: 260, estimated: false });
+  });
+
+  it("narração trocada depois da marcação: segundos somem, parágrafos ficam", () => {
+    expect(resolveMainScene(saved, paragraphs, "s/narracao-2.mp3")).toMatchObject({ startParagraph: 4, startSeconds: null, endSeconds: null, estimated: false });
+    expect(resolveMainScene(saved, paragraphs, null)?.startSeconds).toBeNull();
+  });
+
+  it("texto editado (parágrafo novo no começo): acha a cena pelo começo dos parágrafos", () => {
+    expect(resolveMainScene(saved, ["Novo começo.", ...paragraphs], "s/narracao-1.mp3")).toMatchObject({ startParagraph: 5, endParagraph: 8 });
+  });
+
+  it("marcação ausente ou inválida: null", () => {
+    expect(resolveMainScene(null, paragraphs, "x")).toBeNull();
+    expect(resolveMainScene({ startParagraph: "a" }, paragraphs, "x")).toBeNull();
+    expect(resolveMainScene(saved, [], "x")).toBeNull();
   });
 });

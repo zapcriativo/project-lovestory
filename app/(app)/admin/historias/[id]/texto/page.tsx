@@ -25,7 +25,9 @@ export default async function EditStoryTextPage({ params }: PageProps<"/admin/hi
     assets.map((a) => [a.id, { kind: readerAssetKind(a.kind), url: urlFor(a.path), caption: a.caption, intimate: a.kind === "intimate_image" }]),
   );
   const ambient = assets.filter((a) => a.kind === "ambient");
-  const scene = assets.filter((a) => a.kind !== "ambient");
+  const music = assets.filter((a) => a.kind === "music");
+  // Música da cena e imagens do modo ouvir não têm marcador no texto: ficam fora da lista de mídias de cena.
+  const scene = assets.filter((a) => a.kind !== "ambient" && a.kind !== "music" && a.kind !== "listen_image");
 
   return (
     <div className="space-y-6">
@@ -101,6 +103,20 @@ export default async function EditStoryTextPage({ params }: PageProps<"/admin/hi
               </div>
             ))}
             <MediaUpload storyId={id} purpose="ambient" />
+            {music.map((a) => (
+              <div key={a.id} className="space-y-1 border-t border-line/50 pt-3">
+                <AudioPlayer src={urlFor(a.path)} label="Música da cena" compact />
+                <form action={deleteStoryAsset}>
+                  <input type="hidden" name="asset_id" value={a.id} />
+                  <button type="submit" className="text-xs text-muted underline-offset-2 hover:text-rose hover:underline">
+                    Remover música da cena
+                  </button>
+                </form>
+              </div>
+            ))}
+            <Link href={`/admin/historias/${id}#musica`} className="inline-flex items-center gap-1.5 text-xs text-rose hover:underline">
+              Música da cena com IA <Icon name="arrow-right" className="size-3.5" />
+            </Link>
           </section>
 
           <section aria-labelledby="scene-title" className="space-y-3 rounded-xl border border-line/60 bg-plum p-4">

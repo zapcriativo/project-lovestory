@@ -103,20 +103,22 @@ describe("prompts da intensa", () => {
 describe("análise da cena íntima", () => {
   const input = { paragraphs: ["a", "b"], characters: [{ name: "Clara", age: 32, visual: "woman" }], setting: "Paraty", maxEffects: 5 };
 
-  it("intensa pede 2 momentos diferentes (1º e 2º terço) e permite gemido", () => {
+  it("intensa pede 2 momentos diferentes (1º e 2º terço) e permite gemido de prazer", () => {
     const [system, user] = intimateScenePrompt({ ...input, intensity: "intensa", imageCount: 2 });
     expect(user.content).toMatch(/EXATAMENTE 2 momentos DIFERENTES/);
     expect(user.content).toMatch(/primeiro terço/);
-    expect(user.content).toMatch(/"moan" \(gemido\)/);
+    expect(user.content).toMatch(/"moan" \(gemido de prazer/);
+    expect(user.content).toMatch(/nunca cansaço, dor, esforço/);
     expect(user.content).toMatch(/SEM close-up dos genitais, sem penetração em primeiro plano e sem fluidos/);
     expect(system.content).toContain(SAFETY_RULES);
   });
 
-  it("leve pede 1 momento e só sons suaves, sem gemido", () => {
+  it("leve pede 1 momento e só sons suaves de prazer (gemido suave, nunca o pleno)", () => {
     const user = intimateScenePrompt({ ...input, intensity: "leve", imageCount: 1 })[1].content;
     expect(user).toMatch(/lista com 1 momento/);
-    expect(user).toMatch(/nada de gemidos/);
-    expect(user).not.toMatch(/"moan" \(gemido\)/);
+    expect(user).toMatch(/"moan_soft" \(gemido baixinho e contido de prazer\)/);
+    expect(user).toMatch(/nada de gemido alto/);
+    expect(user).not.toMatch(/"moan" \(gemido/);
   });
 
   it("schema exige `moments` com parágrafo e descrição", () => {

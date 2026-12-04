@@ -4,6 +4,7 @@ import { DEFAULT_INTIMATE_IMAGE_MODEL, DEFAULT_TEXT_MODEL } from "@/lib/ai/model
 import { DEFAULT_TTS_MODEL, defaultNarratorVoice, isMultiVoiceModel, ttsLanguageFor } from "@/lib/ai/voices";
 import { VeniceBlurredError, VeniceError } from "@/lib/venice/errors";
 import { readRateLimit, retryAfterMs, type RateLimitState } from "@/lib/venice/rate-limit";
+import { DEFAULT_MUSIC_MODEL, DEFAULT_MUSIC_SECONDS, musicSpec } from "@/lib/ai/music";
 
 export { DEFAULT_TTS_MODEL, isMultiVoiceModel, VeniceBlurredError, VeniceError };
 export type { RateLimitState };
@@ -31,6 +32,9 @@ export const veniceModels = {
   ttsLanguage: () => process.env.VENICE_TTS_LANGUAGE || "pt",
   sfx: () => process.env.VENICE_SFX_MODEL || "elevenlabs-sound-effects-v2",
   sfxSeconds: () => Number(process.env.VENICE_SFX_SECONDS || 20),
+  // Música de fundo da cena íntima (lib/ai/music.ts). Padrão: sonilo-v1-1-music (licenciada para uso comercial).
+  music: () => process.env.VENICE_MUSIC_MODEL || DEFAULT_MUSIC_MODEL,
+  musicSeconds: () => Number(process.env.VENICE_MUSIC_SECONDS || DEFAULT_MUSIC_SECONDS),
 };
 
 export function veniceEnabled() {
@@ -258,15 +262,30 @@ export async function speech(input: string, opts: { voice?: string; model?: stri
  */
 export async function speechWithRateLimit(
   input: string,
-  { voice, model, timeoutMs = 90_000 }: { voice?: string; model?: string; timeoutMs?: number } = {},
+  {
+    voice,
+    model,
+    timeoutMs = 90_000,
+    format = "mp3",
+    speed,
+  }: {
+    voice?: string;
+    model?: string;
+    timeoutMs?: number;
+    /** "wav" na narração do xAI (montagem em PCM: lib/audio/pcm.ts); "mp3" nos demais. */
+    format?: "mp3" | "wav";
+    /** Velocidade (0,7–1,5 no xAI). Ausente = padrão do modelo. Só o script de amostras usa por enquanto. */
+    speed?: number;
+  } = {},
 ): Promise<{ audio: Buffer; rate: RateLimitState | null }> {
   const ttsModel = model || veniceModels.tts();
   const body: Record<string, unknown> = {
     model: ttsModel,
     input,
     voice: voice || veniceModels.ttsVoice(),
-    response_format: "mp3",
+    response_format: format,
   };
+  if (speed !== undefined) body.speed = speed;
   // xAI: sempre "pt-BR" (sem ele, falas curtas e nomes próprios saíam com sotaque inglês). MiniMax detecta
   // sozinho; Kokoro e outros de uma voz recebem VENICE_TTS_LANGUAGE. Regra em ttsLanguageFor (lib/ai/voices.ts).
   const language = ttsLanguageFor(ttsModel, veniceModels.ttsLanguage());
@@ -293,9 +312,28 @@ export async function queueAudio(prompt: string, durationSeconds: number): Promi
   return json.queue_id;
 }
 
-/** null enquanto processa; o arquivo quando pronto. */
-export async function retrieveAudio(queueId: string): Promise<{ data: Buffer; mime: string } | null> {
-  const res = await venice("/audio/retrieve", { model: veniceModels.sfx(), queue_id: queueId });
+/**
+ * Música da cena na fila de áudio (modelos de música: lib/ai/music.ts). Só manda os campos que o modelo
+ * aceita (a Venice recusa campos extras): force_instrumental e loop quando suportados.
+ */
+export async function queueMusic(prompt: string, { model = veniceModels.music(), seconds }: { model?: string; seconds: number }): Promise<string> {
+  const spec = musicSpec(model);
+  const body: Record<string, unknown> = {
+    model,
+    prompt: prompt.slice(0, spec.promptLimit),
+    duration_seconds: Math.max(spec.minSeconds, Math.min(spec.maxSeconds, Math.round(seconds))),
+  };
+  if (spec.forceInstrumental) body.force_instrumental = true;
+  if (spec.loop) body.loop = true;
+  const res = await venice("/audio/queue", body);
+  const json = (await res.json()) as { queue_id?: string };
+  if (!json.queue_id) throw new VeniceError("A Venice não devolveu o id da fila de áudio.", 200);
+  return json.queue_id;
+}
+
+/** null enquanto processa; o arquivo quando pronto. `model`: o da fila (padrão: o de efeitos/ambiente). */
+export async function retrieveAudio(queueId: string, model: string = veniceModels.sfx()): Promise<{ data: Buffer; mime: string } | null> {
+  const res = await venice("/audio/retrieve", { model, queue_id: queueId });
   const type = res.headers.get("content-type") ?? "";
   if (type.includes("application/json")) {
     const json = (await res.json()) as { status?: string; error?: string };
@@ -305,6 +343,6 @@ export async function retrieveAudio(queueId: string): Promise<{ data: Buffer; mi
   return { data: Buffer.from(await res.arrayBuffer()), mime: type.split(";")[0] || "audio/mpeg" };
 }
 
-export async function completeAudio(queueId: string) {
-  await venice("/audio/complete", { model: veniceModels.sfx(), queue_id: queueId }).catch(() => {});
+export async function completeAudio(queueId: string, model: string = veniceModels.sfx()) {
+  await venice("/audio/complete", { model, queue_id: queueId }).catch(() => {});
 }

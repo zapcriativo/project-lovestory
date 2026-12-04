@@ -349,14 +349,14 @@ isOneToOne: false
                   ]
                 },"story_contents": {
                   Row: {
-                    "body": string,"sample": string | null,"story_id": string,"updated_at": string
+                    "body": string,"listen_plan": Json | null,"main_scene": Json | null,"sample": string | null,"story_id": string,"updated_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "body"?: string,"sample"?: never,"story_id": string,"updated_at"?: string
+                    "body"?: string,"listen_plan"?: Json | null,"main_scene"?: Json | null,"sample"?: never,"story_id": string,"updated_at"?: string
                   }
                   Update: {
-                    "body"?: string,"sample"?: never,"story_id"?: string,"updated_at"?: string
+                    "body"?: string,"listen_plan"?: Json | null,"main_scene"?: Json | null,"sample"?: never,"story_id"?: string,"updated_at"?: string
                   }
                   Relationships: [
                     {
@@ -521,7 +521,7 @@ isOneToOne: true
                            }
           }
           Enums: {
-            "age_verification_status": "pending"|"self_declared"|"verified"|"rejected","asset_kind": "image"|"audio"|"ambient"|"intimate_image","character_kind": "individual"|"couple","generation_status": "running"|"paused"|"done"|"failed"|"canceled","generation_step_kind": "bible"|"cover"|"chapter_text"|"chapter_image"|"narration"|"ambient"|"outline"|"part_text"|"scene_image"|"avatars"|"intimate_scene"|"intimate_image","generation_step_status": "pending"|"running"|"waiting"|"done"|"failed"|"skipped","story_status": "draft"|"published","subscription_status": "active"|"canceled"|"past_due"|"expired","tag_kind": "representation"|"style"|"intensity","user_role": "reader"|"admin"
+            "age_verification_status": "pending"|"self_declared"|"verified"|"rejected","asset_kind": "image"|"audio"|"ambient"|"intimate_image"|"music"|"listen_image","character_kind": "individual"|"couple","generation_status": "running"|"paused"|"done"|"failed"|"canceled","generation_step_kind": "bible"|"cover"|"chapter_text"|"chapter_image"|"narration"|"ambient"|"outline"|"part_text"|"scene_image"|"avatars"|"intimate_scene"|"intimate_image"|"music"|"listen_images","generation_step_status": "pending"|"running"|"waiting"|"done"|"failed"|"skipped","story_status": "draft"|"published","subscription_status": "active"|"canceled"|"past_due"|"expired","tag_kind": "representation"|"style"|"intensity","user_role": "reader"|"admin"
           }
           CompositeTypes: {
             [_ in never]: never
@@ -641,7 +641,7 @@ export const Constants = {
           }
         },"public": {
           Enums: {
-            "age_verification_status": ["pending", "self_declared", "verified", "rejected"],"asset_kind": ["image", "audio", "ambient", "intimate_image"],"character_kind": ["individual", "couple"],"generation_status": ["running", "paused", "done", "failed", "canceled"],"generation_step_kind": ["bible", "cover", "chapter_text", "chapter_image", "narration", "ambient", "outline", "part_text", "scene_image", "avatars", "intimate_scene", "intimate_image"],"generation_step_status": ["pending", "running", "waiting", "done", "failed", "skipped"],"story_status": ["draft", "published"],"subscription_status": ["active", "canceled", "past_due", "expired"],"tag_kind": ["representation", "style", "intensity"],"user_role": ["reader", "admin"]
+            "age_verification_status": ["pending", "self_declared", "verified", "rejected"],"asset_kind": ["image", "audio", "ambient", "intimate_image", "music", "listen_image"],"character_kind": ["individual", "couple"],"generation_status": ["running", "paused", "done", "failed", "canceled"],"generation_step_kind": ["bible", "cover", "chapter_text", "chapter_image", "narration", "ambient", "outline", "part_text", "scene_image", "avatars", "intimate_scene", "intimate_image", "music", "listen_images"],"generation_step_status": ["pending", "running", "waiting", "done", "failed", "skipped"],"story_status": ["draft", "published"],"subscription_status": ["active", "canceled", "past_due", "expired"],"tag_kind": ["representation", "style", "intensity"],"user_role": ["reader", "admin"]
           }
         }
 } as const

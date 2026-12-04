@@ -9,18 +9,19 @@ import { veniceEnabled, veniceModels } from "@/lib/venice/client";
 import { isAllowedTextModel } from "@/lib/ai/models";
 import { planParts } from "@/lib/ai/length";
 import { startGenerationSchema as startSchema } from "@/lib/ai/generation-form";
+import { CHOOSABLE_TAG_KINDS } from "@/lib/ai/tags";
 import { createGenerationJob, runNextStep, type StepOutcome } from "@/lib/ai/pipeline";
 import type { FormState } from "@/lib/actions/auth";
 
 /**
  * Formulário do gerador. Campos: theme, context, minutes (3 a maxMinutesFor(intensity): 60 na leve/média,
  * 10 na intensa), intensity (leve|media|intensa),
- * images/narration/ambient ("on"), text_model, cast_ids (repetido). Sucesso: redireciona para /admin/gerar/<jobId>.
+ * images/narration/ambient ("on"), text_model, cast_ids (repetido), tag_slugs (repetido; tags de representação/estilo). Sucesso: redireciona para /admin/gerar/<jobId>.
  */
 export async function startGeneration(_prev: FormState, formData: FormData): Promise<FormState> {
   const viewer = await requireAdmin();
   if (!veniceEnabled()) return { error: "Configure VENICE_API_KEY no .env.local para gerar com IA." };
-  const parsed = startSchema.safeParse({ ...Object.fromEntries(formData), castIds: [...new Set(formData.getAll("cast_ids").map(String).filter(Boolean))] });
+  const parsed = startSchema.safeParse({ ...Object.fromEntries(formData), castIds: [...new Set(formData.getAll("cast_ids").map(String).filter(Boolean))], tagSlugs: [...new Set(formData.getAll("tag_slugs").map(String).filter(Boolean))] });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Confira os campos." };
   const d = parsed.data;
   const envModel = veniceModels.text();
@@ -31,6 +32,12 @@ export async function startGeneration(_prev: FormState, formData: FormData): Pro
     const supabase = await createClient();
     const { data: found } = await supabase.from("characters").select("id").in("id", d.castIds);
     if ((found ?? []).length !== d.castIds.length) return { error: "Alguma personagem do elenco não existe mais." };
+  }
+
+  if (d.tagSlugs.length) {
+    const supabase = await createClient();
+    const { data: found } = await supabase.from("tags").select("slug").in("slug", d.tagSlugs).in("kind", [...CHOOSABLE_TAG_KINDS]);
+    if ((found ?? []).length !== d.tagSlugs.length) return { error: "Alguma tag escolhida não existe." };
   }
 
   const length = planParts(d.minutes, d.intensity);
@@ -50,6 +57,7 @@ export async function startGeneration(_prev: FormState, formData: FormData): Pro
         ambient: d.ambient === "on",
         textModel,
         castIds: d.castIds,
+        ...(d.tagSlugs.length ? { tagSlugs: d.tagSlugs } : {}),
       },
     }));
   } catch {

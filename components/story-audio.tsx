@@ -5,6 +5,10 @@ import { saveProgress } from "@/lib/actions/library";
 import { formatDuration } from "@/lib/format";
 import { cx, Icon } from "@/components/ui";
 import { redirectIfSessionExpired } from "@/components/session-expired";
+import { SceneMusic } from "@/components/scene-music";
+import { ListenMode } from "@/components/listen-mode";
+import type { ListenReading } from "@/lib/ai/listen";
+import type { ReaderMainScene } from "@/lib/ai/intimate";
 
 // Preferência da leitora: o som ambiente vem LIGADO por padrão e ela pode desligar.
 // Fica salva no aparelho e vale para as próximas histórias.
@@ -35,9 +39,23 @@ const SAVE_EVERY_MS = 10_000; // enquanto toca, salva no máximo a cada 10 s
 const SPEEDS = [1, 1.25, 1.5, 0.85] as const;
 const SKIP = 15;
 
+// Música da cena: por cima do ambiente, ainda mais baixa com a narração.
+const MUSIC_WITH_NARRATION = 0.2;
+const MUSIC_READING = 0.25;
+/** Rampas (s): entrada/saída natural da cena; `estimated` = segundos aproximados, rampa mais longa. */
+const MUSIC_FADE_IN = 3;
+const MUSIC_FADE_OUT = 4;
+const MUSIC_FADE_ESTIMATED = 6;
+/** Pausa, play, pulo (seek) ou liga/desliga: rampa curta, para acompanhar o gesto sem estalo. */
+const MUSIC_QUICK_IN = 1.2;
+const MUSIC_QUICK_OUT = 0.8;
+
 /**
- * Narração da história (com retomada e salvamento de `audioSeconds`) + som ambiente.
+ * Narração da história (com retomada e salvamento de `audioSeconds`) + som ambiente + música da cena.
  * Com narração, o ambiente toca junto (e pausa junto) enquanto estiver ligado. Sem narração, o botão liga/desliga o ambiente.
+ * A música da cena segue o mesmo liga/desliga e só toca dentro da cena principal: pelo tempo da narração
+ * (`mainScene.startSeconds`–`endSeconds`) quando ela está tocando, ou pela rolagem do texto (parágrafos) quando
+ * não há segundos ou quando só se lê com o ambiente ligado.
  * Quando o player sai da tela tocando, aparece uma barra fixa com play/pausa.
  */
 export function StoryAudio({
@@ -46,6 +64,10 @@ export function StoryAudio({
   narrationSrc,
   narrationSeconds,
   ambientSrc,
+  musicSrc = null,
+  mainScene = null,
+  listen = null,
+  subtitle = null,
   startAt = 0,
   autoPlay,
 }: {
@@ -55,6 +77,13 @@ export function StoryAudio({
   /** Duração conhecida (do banco), para mostrar antes de o áudio carregar. */
   narrationSeconds: number | null;
   ambientSrc: string | null;
+  /** Música instrumental da cena principal (só com acesso completo). Sem ela ou sem `mainScene`, nada muda. */
+  musicSrc?: string | null;
+  mainScene?: ReaderMainScene | null;
+  /** Imagens do modo ouvir (só com acesso completo). Sem imagens ou sem narração, o modo ouvir não existe. */
+  listen?: ListenReading | null;
+  /** Linha de apoio no modo ouvir (ex.: nomes das personagens). */
+  subtitle?: string | null;
   /** Segundos salvos da última escuta. */
   startAt?: number;
   /** Veio de um botão "Ouvir": tenta começar a tocar. */
@@ -66,15 +95,63 @@ export function StoryAudio({
   const [manual, setManual] = useState(false);
   const preferAmbient = useSyncExternalStore(subscribe, readPref, serverPref);
 
+  // --- Música da cena ---
+  const hasMusic = Boolean(musicSrc && mainScene);
+  const sceneFrom = mainScene?.startParagraph ?? null;
+  const sceneTo = mainScene?.endParagraph ?? null;
+  const sceneStart = mainScene?.startSeconds ?? null;
+  const sceneEnd = mainScene?.endSeconds ?? null;
+  const sceneEstimated = mainScene?.estimated ?? false;
+  const musicRef = useRef<SceneMusic | null>(null);
+  const timeRef = useRef(startAt); // posição atual da narração
+  const readingSceneRef = useRef(false); // a cena está na área de leitura (rolagem)
+
+  useEffect(
+    () => () => {
+      musicRef.current?.dispose();
+      musicRef.current = null;
+    },
+    [],
+  );
+
+  /** O som de fundo deve estar tocando agora (mesma regra do ambiente). */
+  const soundActive = useCallback(() => (narrationSrc ? narratingRef.current && readPref() : manualRef.current), [narrationSrc]);
+
+  /** Decide se a música entra ou sai. `quick`: veio de pausa/play/pulo/liga-desliga (rampa curta). */
+  const applyMusic = useCallback(
+    (quick: boolean) => {
+      const music = musicRef.current; // só existe depois do primeiro gesto que ligou o som
+      if (!music || sceneFrom === null) return;
+      const narrating = Boolean(narrationSrc) && narratingRef.current;
+      const timed = narrating && sceneStart !== null && sceneEnd !== null;
+      const inScene = timed ? timeRef.current >= sceneStart && timeRef.current < sceneEnd : readingSceneRef.current;
+      const long = timed && sceneEstimated;
+      if (soundActive() && inScene) {
+        music.set(narrating ? MUSIC_WITH_NARRATION : MUSIC_READING, quick ? MUSIC_QUICK_IN : long ? MUSIC_FADE_ESTIMATED : MUSIC_FADE_IN);
+      } else {
+        // Saiu da cena: a próxima entrada recomeça a faixa. Pausa no meio da cena: retoma de onde parou.
+        music.set(0, quick ? MUSIC_QUICK_OUT : long ? MUSIC_FADE_ESTIMATED : MUSIC_FADE_OUT, { rewind: !inScene });
+      }
+    },
+    [narrationSrc, sceneFrom, sceneStart, sceneEnd, sceneEstimated, soundActive],
+  );
+
   // Tudo em handlers de clique/eventos de mídia: o navegador só libera áudio depois de um gesto da pessoa.
   const applyAmbient = useCallback(() => {
+    const want = soundActive();
     const audio = ambientRef.current;
-    if (!audio) return;
-    const want = narrationSrc ? narratingRef.current && readPref() : manualRef.current;
-    audio.volume = narrationSrc ? VOLUME_WITH_NARRATION : VOLUME_ALONE;
-    if (want) audio.play().catch(() => {});
-    else audio.pause();
-  }, [narrationSrc]);
+    if (audio) {
+      audio.volume = narrationSrc ? VOLUME_WITH_NARRATION : VOLUME_ALONE;
+      if (want) audio.play().catch(() => {});
+      else audio.pause();
+    }
+    if (want && hasMusic && musicSrc) {
+      // Ainda dentro do gesto (clique no play ou no botão): libera o Web Audio e baixa a faixa.
+      musicRef.current ??= new SceneMusic(musicSrc);
+      musicRef.current.unlock();
+    }
+    applyMusic(true);
+  }, [narrationSrc, soundActive, hasMusic, musicSrc, applyMusic]);
 
   const onNarrationPlaying = useCallback(
     (playing: boolean) => {
@@ -83,6 +160,55 @@ export function StoryAudio({
     },
     [applyAmbient],
   );
+
+  const onNarrationTime = useCallback(
+    (seconds: number, jumped: boolean) => {
+      timeRef.current = seconds;
+      applyMusic(jumped);
+    },
+    [applyMusic],
+  );
+
+  // Só lendo: a música entra quando o primeiro parágrafo da cena chega à área de leitura e sai quando a
+  // leitora passa do último (ou volta para antes da cena). Linha de entrada a 60% da tela; de saída, a 30%.
+  useEffect(() => {
+    if (!hasMusic || sceneFrom === null || sceneTo === null || typeof IntersectionObserver === "undefined") return;
+    const body = document.querySelector("[data-reader-body]");
+    const first = body?.querySelector(`[data-paragraph="${sceneFrom}"]`);
+    const last = body?.querySelector(`[data-paragraph="${sceneTo}"]`);
+    if (!first || !last) return;
+    const check = () => {
+      const vh = window.innerHeight;
+      const inside = first.getBoundingClientRect().top < vh * 0.6 && last.getBoundingClientRect().bottom > vh * 0.3;
+      if (inside === readingSceneRef.current) return;
+      readingSceneRef.current = inside;
+      applyMusic(false);
+    };
+    // Os observadores só avisam quando um dos parágrafos cruza essas linhas; a posição exata vem do check.
+    const enter = new IntersectionObserver(check, { rootMargin: "0px 0px -40% 0px" });
+    const exit = new IntersectionObserver(check, { rootMargin: "-30% 0px 0px 0px" });
+    enter.observe(first);
+    exit.observe(last);
+    window.addEventListener("resize", check);
+    // Saltos para o meio da cena não cruzam nenhuma linha dos observadores: reavalia também ao rolar (1 por quadro).
+    let frame = 0;
+    const onScroll = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        check();
+      });
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    check();
+    return () => {
+      enter.disconnect();
+      exit.disconnect();
+      window.removeEventListener("resize", check);
+      window.removeEventListener("scroll", onScroll);
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, [hasMusic, sceneFrom, sceneTo, applyMusic]);
 
   const toggleAmbient = () => {
     if (narrationSrc) {
@@ -95,6 +221,22 @@ export function StoryAudio({
   };
 
   const ambientOn = narrationSrc ? preferAmbient : manual;
+  // O mesmo botão liga/desliga o ambiente e a música da cena.
+  const sound = ambientSrc
+    ? hasMusic
+      ? { name: "Som ambiente e música", on: "ligados", off: "desligados" }
+      : { name: "Som ambiente", on: "ligado", off: "desligado" }
+    : { name: "Música da cena", on: "ligada", off: "desligada" };
+  const soundLabel = ambientOn
+    ? `${sound.name} ${sound.on}`
+    : narrationSrc
+      ? `${sound.name} ${sound.off}`
+      : `Ligar ${sound.name.charAt(0).toLowerCase()}${sound.name.slice(1)}`;
+  const soundHint = ambientOn
+    ? ambientSrc
+      ? `Toca baixinho junto com a narração.${hasMusic ? " A música entra só na cena principal." : ""}`
+      : "Entra baixinho só na cena principal."
+    : "A narração toca sem fundo.";
 
   return (
     <div className="space-y-3">
@@ -107,27 +249,29 @@ export function StoryAudio({
           startAt={startAt}
           autoPlay={autoPlay}
           onPlayingChange={onNarrationPlaying}
+          onTimeChange={hasMusic ? onNarrationTime : undefined}
+          listenImages={listen?.images.length ? listen.images : null}
+          subtitle={subtitle}
+          sound={ambientSrc || hasMusic ? { label: soundLabel, on: ambientOn, toggle: toggleAmbient } : null}
         />
       )}
-      {ambientSrc && (
-        <>
-          <audio ref={ambientRef} src={ambientSrc} loop preload="none" data-ambient />
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={toggleAmbient}
-              aria-pressed={ambientOn}
-              className={cx(
-                "inline-flex min-h-9 items-center gap-2 rounded-full border px-3.5 py-1.5 text-sm transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose",
-                ambientOn ? "border-rose bg-rose/15 text-rose" : "border-line text-muted hover:border-rose/60 hover:text-cream",
-              )}
-            >
-              <Icon name="sparkle" className="size-4" />
-              {ambientOn ? "Som ambiente ligado" : narrationSrc ? "Som ambiente desligado" : "Ligar som ambiente"}
-            </button>
-            {narrationSrc && <span className="text-xs text-muted">{ambientOn ? "Toca baixinho junto com a narração." : "A narração toca sem fundo."}</span>}
-          </div>
-        </>
+      {ambientSrc && <audio ref={ambientRef} src={ambientSrc} loop preload="none" data-ambient />}
+      {(ambientSrc || hasMusic) && (
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={toggleAmbient}
+            aria-pressed={ambientOn}
+            className={cx(
+              "inline-flex min-h-9 items-center gap-2 rounded-full border px-3.5 py-1.5 text-sm transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose",
+              ambientOn ? "border-rose bg-rose/15 text-rose" : "border-line text-muted hover:border-rose/60 hover:text-cream",
+            )}
+          >
+            <Icon name={ambientSrc ? "sparkle" : "music"} className="size-4" />
+            {soundLabel}
+          </button>
+          {narrationSrc && <span className="text-xs text-muted">{soundHint}</span>}
+        </div>
       )}
     </div>
   );
@@ -141,6 +285,10 @@ function NarrationPlayer({
   startAt,
   autoPlay,
   onPlayingChange,
+  onTimeChange,
+  listenImages,
+  subtitle,
+  sound,
 }: {
   storyId: string;
   title: string;
@@ -149,6 +297,11 @@ function NarrationPlayer({
   startAt: number;
   autoPlay?: boolean;
   onPlayingChange: (playing: boolean) => void;
+  /** Posição da narração a cada atualização; `jumped` = pulo (seek), não a reprodução andando. */
+  onTimeChange?: (seconds: number, jumped: boolean) => void;
+  listenImages: ListenReading["images"] | null;
+  subtitle: string | null;
+  sound: { label: string; on: boolean; toggle: () => void } | null;
 }) {
   const ref = useRef<HTMLAudioElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -159,10 +312,22 @@ function NarrationPlayer({
   const [cardVisible, setCardVisible] = useState(true);
   const [started, setStarted] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Modo ouvir: abre sozinho no "Ouvir" da página da história (?ouvir=1) quando há imagens.
+  const [listenOpen, setListenOpen] = useState(Boolean(autoPlay && listenImages));
+  const listenTrigger = useRef<HTMLButtonElement>(null);
+  const closeListen = useCallback(() => {
+    setListenOpen(false);
+    // Aberto sem clique (?ouvir=1) não há botão de origem: o foco volta para o "Modo ouvir".
+    requestAnimationFrame(() => {
+      if (!document.activeElement || document.activeElement === document.body) listenTrigger.current?.focus();
+    });
+  }, []);
 
   const notify = useRef(onPlayingChange);
+  const notifyTime = useRef(onTimeChange);
   useEffect(() => {
     notify.current = onPlayingChange;
+    notifyTime.current = onTimeChange;
   });
 
   // --- Salvamento (só o que mudou de verdade; nunca em paralelo fora de ordem) ---
@@ -200,7 +365,9 @@ function NarrationPlayer({
     const onTime = () => {
       setTime(audio.currentTime);
       save(audio.currentTime);
+      notifyTime.current?.(audio.currentTime, false);
     };
+    const onSeeking = () => notifyTime.current?.(audio.currentTime, true);
     const onPlay = () => {
       setPlaying(true);
       setStarted(true);
@@ -221,6 +388,7 @@ function NarrationPlayer({
     audio.addEventListener("loadedmetadata", onMeta);
     audio.addEventListener("durationchange", onMeta);
     audio.addEventListener("timeupdate", onTime);
+    audio.addEventListener("seeking", onSeeking);
     audio.addEventListener("play", onPlay);
     audio.addEventListener("pause", onPause);
     audio.addEventListener("ended", onEnd);
@@ -236,6 +404,7 @@ function NarrationPlayer({
       audio.removeEventListener("loadedmetadata", onMeta);
       audio.removeEventListener("durationchange", onMeta);
       audio.removeEventListener("timeupdate", onTime);
+      audio.removeEventListener("seeking", onSeeking);
       audio.removeEventListener("play", onPlay);
       audio.removeEventListener("pause", onPause);
       audio.removeEventListener("ended", onEnd);
@@ -265,10 +434,10 @@ function NarrationPlayer({
   // "Ouvir" na página da história: tenta tocar (o navegador pode exigir um toque) e traz o player para a vista.
   useEffect(() => {
     if (!autoPlay) return;
-    cardRef.current?.scrollIntoView({ block: "center" });
+    if (!listenImages) cardRef.current?.scrollIntoView({ block: "center" });
     const t = setTimeout(play, 150);
     return () => clearTimeout(t);
-  }, [autoPlay, play]);
+  }, [autoPlay, play, listenImages]);
 
   const toggle = () => {
     const audio = ref.current;
@@ -315,6 +484,18 @@ function NarrationPlayer({
             </p>
             <p className="text-xs text-muted">Ouça enquanto lê, ou só ouça. Paramos onde você parar.</p>
           </div>
+          {listenImages && (
+            <button
+              type="button"
+              ref={listenTrigger}
+              onClick={() => setListenOpen(true)}
+              aria-label="Abrir o modo ouvir, com as imagens da história"
+              className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-full border border-rose/60 px-3.5 text-sm font-medium text-cream transition hover:border-rose hover:bg-rose/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose"
+            >
+              <Icon name="image" className="size-4 text-rose" />
+              <span className="max-sm:sr-only">Modo ouvir</span>
+            </button>
+          )}
         </div>
 
         <div className="mt-4 space-y-1">
@@ -367,6 +548,22 @@ function NarrationPlayer({
           </p>
         )}
       </div>
+
+      {listenImages && (
+        <ListenMode
+          open={listenOpen}
+          onClose={closeListen}
+          title={title}
+          subtitle={subtitle}
+          images={listenImages}
+          time={time}
+          duration={duration}
+          playing={playing}
+          onToggle={toggle}
+          onSeek={seek}
+          sound={sound}
+        />
+      )}
 
       {/* Barra fixa: só quando a narração já começou e o player saiu da tela. */}
       {started && !cardVisible && (

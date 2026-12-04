@@ -1,4 +1,5 @@
 import "server-only";
+import { mergeStoryTagIds } from "@/lib/ai/tags";
 import { randomUUID } from "node:crypto";
 import { createClient } from "@/lib/supabase/server";
 import type { Database, Json } from "@/lib/database.types";
@@ -6,6 +7,7 @@ import {
   chat,
   completeAudio,
   generateImages,
+  queueMusic,
   generateImagesDetailed,
   parseJsonLoose,
   queueAudio,
@@ -19,23 +21,41 @@ import {
 import { narratePending, narrationErrorMessage, RateGate, ttsConcurrency } from "@/lib/ai/tts-batch";
 import { buildCoverPrompt } from "@/lib/venice/cover-prompt";
 import { buildPortraitPrompt } from "@/lib/venice/portrait-prompt";
-import { buildIntimatePrompt, INTIMATE_NEGATIVE_PROMPT } from "@/lib/venice/intimate-prompt";
+import { buildIntimatePrompt, INTIMATE_NEGATIVE_PROMPT, sanitizeIntimateScene } from "@/lib/venice/intimate-prompt";
 import {
-  allowedSounds,
+  anchorOf,
   applyIntimateEffects,
   imageCount,
   intimateImageParagraphs,
   locateParagraph,
   maxEffects,
   normalizeIntimateAnalysis,
+  normalizeSound,
+  resolveMainScene,
   noScene,
   sceneMoments,
   type IntimateScene,
+  type IntimateSound,
 } from "@/lib/ai/intimate";
+import { assembleNarration, parseWav } from "@/lib/audio/pcm";
+import { encodeMp3 } from "@/lib/audio/mp3-encode";
+import { buildMusicPrompt, musicCostUsd, musicSeconds, musicSpec } from "@/lib/ai/music";
+import {
+  estimateParagraphSeconds,
+  listenImagesNeeded,
+  listenSlots,
+  narrationMinutes,
+  normalizeListenMoments,
+  paragraphSecondsFromTimings,
+  parseListenPlan,
+  type ListenMoment,
+  type ListenPlan,
+} from "@/lib/ai/listen";
 import { storeCharacterAvatar } from "@/lib/ai/avatar";
 import { concatMp3, mp3DurationSeconds } from "@/lib/mp3";
 import { storyIdsByCharacter } from "@/lib/character-stories";
 import {
+  assetPositions,
   countWords,
   insertAssetAfterParagraph,
   insertAssetMarker,
@@ -47,9 +67,18 @@ import {
   splitForTts,
   type NarrationSegment,
 } from "@/lib/story-text";
-import { buildNarrationPlan, PAUSE_SCALE, pauseStyleFor, planCharacters, type TtsRequest } from "@/lib/ai/narration";
+import {
+  buildNarrationPlan,
+  estimateSceneSeconds,
+  PAUSE_SCALE,
+  pauseStyleFor,
+  planCharacters,
+  sceneSecondsFromTimings,
+  type CharacterStyle,
+  type TtsRequest,
+} from "@/lib/ai/narration";
 import { ensureStoryVoices } from "@/lib/ai/voice-cast";
-import { ambientCostUsd, hasIntimateMedia, imageCostUsd, ttsRequestsCostUsd } from "@/lib/ai/estimate";
+import { ambientCostUsd, hasIntimateMedia, imageCostUsd, listenImagesCostUsd, ttsRequestsCostUsd } from "@/lib/ai/estimate";
 import { buildAmbientPrompt } from "@/lib/ai/ambient";
 import { sceneImageFraction, sceneImagePart } from "@/lib/ai/length";
 import { MAX_CAST_STORIES, nextFreeSlug, reconcileCast, slugify, type CastCharacter } from "@/lib/ai/cast";
@@ -58,6 +87,8 @@ import {
   biblePrompt,
   intimateScenePrompt,
   intimateSceneSchema,
+  listenMomentsPrompt,
+  listenMomentsSchema,
   partPrompt,
   partSchema,
   sceneImagePrompt,
@@ -116,6 +147,7 @@ export async function createGenerationJob(input: { theme: string; context: strin
           tts: veniceModels.tts(),
           sfx: veniceModels.sfx(),
           ...(hasIntimateMedia(settings.intensity) && settings.images ? { intimateImage: veniceModels.intimateImage() } : {}),
+          ...(hasIntimateMedia(settings.intensity) && settings.ambient ? { music: veniceModels.music() } : {}),
         },
       },
     })
@@ -125,18 +157,23 @@ export async function createGenerationJob(input: { theme: string; context: strin
 
   // Ordem: bíblia → avatares (com imagens) → capa → partes do texto → imagem de cena → cena íntima (todas as
   // intensidades: análise; com imagens, as imagens íntimas — 1 na leve/média, 2 na intensa) → narração (com
-  // os efeitos da cena íntima) → ambiente.
+  // os sons de prazer da cena íntima e a marcação da cena em segundos) → ambiente → música da cena (com
+  // ambiente, só se a análise achar a cena). Com imagens e narração, as imagens do modo ouvir entram antes da
+  // narração (que depois grava o tempo exato de cada parágrafo no listen_plan).
   const steps: { kind: Step["kind"]; part_number: number | null }[] = [{ kind: "bible", part_number: null }];
   if (settings.images) steps.push({ kind: "avatars", part_number: null });
   steps.push({ kind: "cover", part_number: null });
   for (let n = 1; n <= settings.parts; n++) steps.push({ kind: "part_text", part_number: n });
   if (settings.images) steps.push({ kind: "scene_image", part_number: null });
-  if (hasIntimateMedia(settings.intensity) && (settings.images || settings.narration)) {
+  if (hasIntimateMedia(settings.intensity) && (settings.images || settings.narration || settings.ambient)) {
     steps.push({ kind: "intimate_scene", part_number: null });
     if (settings.images) steps.push({ kind: "intimate_image", part_number: null });
   }
+  // Imagens do modo ouvir (~1 por minuto, 1:1): só com imagens E narração (sem áudio não há modo ouvir).
+  if (settings.images && settings.narration) steps.push({ kind: "listen_images", part_number: null });
   if (settings.narration) steps.push({ kind: "narration", part_number: null });
   if (settings.ambient) steps.push({ kind: "ambient", part_number: null });
+  if (settings.ambient && hasIntimateMedia(settings.intensity)) steps.push({ kind: "music", part_number: null });
   const { error: stepsError } = await supabase.from("generation_steps").insert(steps.map((s, i) => ({ ...s, job_id: job.id, position: i })));
   if (stepsError) throw stepsError;
 
@@ -200,6 +237,11 @@ export async function createNarrationJob(input: { storyId: string; userId: strin
  * que tenha um; senão o cenário da bíblia; senão a sinopse (buildAmbientPrompt).
  */
 export async function ambientPromptForStory(supabase: Supabase, storyId: string): Promise<string> {
+  return buildAmbientPrompt(await storySoundContext(supabase, storyId));
+}
+
+/** De onde sai a cor local do som (ambiente e música): `ambient_prompt` da parte 1, cenário da bíblia, sinopse. */
+async function storySoundContext(supabase: Supabase, storyId: string) {
   const [{ data: jobs }, { data: story }] = await Promise.all([
     supabase.from("generation_jobs").select("id, bible").eq("story_id", storyId).order("created_at", { ascending: false }),
     supabase.from("stories").select("synopsis").eq("id", storyId).maybeSingle(),
@@ -213,7 +255,79 @@ export async function ambientPromptForStory(supabase: Supabase, storyId: string)
     .map((p) => (p?.result as { ambient_prompt?: string } | null)?.ambient_prompt?.trim())
     .find(Boolean);
   const setting = (jobs ?? []).map((j) => (j.bible as { setting?: string } | null)?.setting?.trim()).find(Boolean);
-  return buildAmbientPrompt({ partPrompt, setting, synopsis: story?.synopsis });
+  return { partPrompt, setting, synopsis: story?.synopsis };
+}
+
+/** Intensidade da história: a da geração mais recente; senão a tag; senão média. */
+async function storyIntensity(supabase: Supabase, storyId: string): Promise<{ intensity: Intensity; textModel?: string }> {
+  const [{ data: last }, { data: tags }] = await Promise.all([
+    supabase.from("generation_jobs").select("settings").eq("story_id", storyId).order("created_at", { ascending: false }).limit(1).maybeSingle(),
+    supabase.from("story_tags").select("tags(slug, kind)").eq("story_id", storyId),
+  ]);
+  const previous = (last?.settings ?? {}) as Partial<GenerationSettings>;
+  const tag = (tags ?? []).map((t) => t.tags).find((t) => t?.kind === "intensity")?.slug;
+  const fromTag = ["leve", "media", "intensa"].includes(tag ?? "") ? (tag as Intensity) : undefined;
+  return { intensity: (previous.musicOnly || previous.ambientOnly || previous.listenImagesOnly ? fromTag : previous.intensity) ?? fromTag ?? previous.intensity ?? "media", textModel: previous.textModel };
+}
+
+/**
+ * Gera (de novo) só a música da cena íntima de uma história existente ("Gerar música da cena"), sem renarrar:
+ * uma geração com o passo `music` (e antes dele `intimate_scene`, se a história ainda não tem a análise da
+ * cena — a bíblia da geração original vai junto para a análise). A marcação em segundos da narração atual é
+ * ESTIMADA pela proporção do texto (marcada `estimated`); renarrar dá a marcação exata. A música anterior só
+ * é trocada quando a nova fica pronta. Já existe uma em andamento: devolve a mesma.
+ */
+export async function createMusicJob(input: { storyId: string; userId: string }, client?: Supabase) {
+  const supabase = client ?? (await createClient());
+  const { data: story } = await supabase.from("stories").select("title, target_minutes").eq("id", input.storyId).maybeSingle();
+  if (!story) throw new Error("História não encontrada.");
+  const { data: running } = await supabase.from("generation_jobs").select("id, settings").eq("story_id", input.storyId).eq("status", "running");
+  const pending = (running ?? []).find((j) => (j.settings as { musicOnly?: boolean } | null)?.musicOnly);
+  if (pending) return { jobId: pending.id, reused: true, analysis: false };
+
+  const analysis = await latestIntimateScene(supabase, input.storyId);
+  if (analysis && !analysis.found) throw new Error("A análise não achou cena íntima nesta história: não há onde pôr a música.");
+  const { intensity, textModel } = await storyIntensity(supabase, input.storyId);
+  let bible: Json | null = null;
+  if (!analysis) {
+    const { data: withBible } = await supabase
+      .from("generation_jobs")
+      .select("bible")
+      .eq("story_id", input.storyId)
+      .not("bible", "is", null)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (!withBible?.bible) throw new Error("A história não tem a análise da cena íntima nem o roteiro da geração para fazê-la.");
+    bible = withBible.bible;
+  }
+  const settings: GenerationSettings = {
+    targetMinutes: story.target_minutes ?? 0,
+    parts: 0,
+    wordsPerPart: 0,
+    intensity,
+    images: false,
+    narration: false,
+    ambient: true,
+    musicOnly: true,
+    textModel: textModel || veniceModels.text(),
+  };
+  const { data: job, error } = await supabase
+    .from("generation_jobs")
+    .insert({
+      story_id: input.storyId,
+      created_by: input.userId,
+      theme: `Música da cena: ${story.title}`,
+      bible,
+      settings: { ...settings, models: { music: veniceModels.music(), text: settings.textModel } } as unknown as NonNullable<Json>,
+    })
+    .select("id")
+    .single();
+  if (error) throw error;
+  const kinds: Step["kind"][] = analysis ? ["music"] : ["intimate_scene", "music"];
+  const { error: stepError } = await supabase.from("generation_steps").insert(kinds.map((kind, position) => ({ job_id: job.id, position, kind })));
+  if (stepError) throw stepError;
+  return { jobId: job.id, reused: false, analysis: !analysis };
 }
 
 /**
@@ -377,10 +491,14 @@ async function executeStep(supabase: Supabase, job: Job, step: Step): Promise<Ex
       return runIntimateScene(supabase, requireBible(bible), settings, storyId);
     case "intimate_image":
       return runIntimateImage(supabase, job, requireBible(bible), storyId);
+    case "listen_images":
+      return runListenImages(supabase, job, bible, settings, storyId, step);
     case "narration":
       return runNarrationStep(supabase, settings, storyId, step);
     case "ambient":
       return runAmbient(supabase, job, storyId, step);
+    case "music":
+      return runMusic(supabase, job, storyId, step);
     default:
       throw new Error("Passo do modelo antigo (capítulos). Crie uma nova geração.");
   }
@@ -502,9 +620,8 @@ async function runBible(supabase: Supabase, job: Job, settings: GenerationSettin
     .eq("id", storyId);
 
   // A intensidade vem do formulário (as tags leve/media/intensa têm o mesmo slug); a IA escolhe o resto.
-  const tagIds = (tags ?? [])
-    .filter((t) => (t.kind === "intensity" ? t.slug === settings.intensity : bible.tags?.includes(t.slug)))
-    .map((t) => t.id);
+  // As escolhidas pelo editor sempre ficam, mesmo que a IA não as devolva.
+  const tagIds = mergeStoryTagIds(tags ?? [], { intensity: settings.intensity, chosen: settings.tagSlugs, fromAi: bible.tags });
   await supabase.from("story_tags").delete().eq("story_id", storyId);
   if (tagIds.length) await supabase.from("story_tags").insert(tagIds.map((tag_id) => ({ story_id: storyId, tag_id })));
 
@@ -869,14 +986,8 @@ async function runIntimateImage(supabase: Supabase, job: Job, bible: Bible, stor
   };
 }
 
-/**
- * Efeitos da cena íntima para a narração: o passo intimate_scene mais recente da história (de qualquer
- * geração). Os parágrafos são achados de novo pelo começo do texto (o admin pode ter editado). Só com
- * modelo xAI (as tags [sigh]/[moan]… são dele) e só os sons da intensidade.
- */
-async function intimateEffectsFor(supabase: Supabase, storyId: string, paragraphs: string[], intensity: Intensity) {
-  const allowed = allowedSounds(intensity);
-  if (!allowed.length) return [];
+/** Resultado do passo intimate_scene mais recente da história (de qualquer geração), ou null. */
+async function latestIntimateScene(supabase: Supabase, storyId: string): Promise<IntimateScene | null> {
   const { data } = await supabase
     .from("generation_steps")
     .select("result, finished_at, generation_jobs!inner(story_id)")
@@ -886,11 +997,28 @@ async function intimateEffectsFor(supabase: Supabase, storyId: string, paragraph
     .order("finished_at", { ascending: false })
     .limit(1)
     .maybeSingle();
-  const scene = data?.result as unknown as IntimateScene | null;
+  return (data?.result as unknown as IntimateScene | null) ?? null;
+}
+
+/** Cena achada de novo no texto atual (o admin pode ter editado): [start, end] em parágrafos, ou null. */
+function locateScene(scene: IntimateScene | null, paragraphs: string[]): { start: number; end: number } | null {
+  if (!scene?.found || !paragraphs.length) return null;
+  const start = locateParagraph(paragraphs, scene.startAnchor, scene.start);
+  if (start < 0) return null;
+  const end = Math.max(start, locateParagraph(paragraphs, scene.endAnchor, scene.end));
+  return { start, end: end < 0 ? start : end };
+}
+
+/**
+ * Sons de prazer da cena íntima para a narração, da análise mais recente. Os parágrafos são achados de novo
+ * pelo começo do texto (o admin pode ter editado). Só com modelo xAI (as tags são dele) e só os sons da
+ * intensidade (análises antigas: inhale/exhale → breath; moan na leve/média → gemido suave).
+ */
+function intimateEffectsFor(scene: IntimateScene | null, paragraphs: string[], intensity: Intensity) {
   if (!scene?.found) return [];
   return (scene.effects ?? [])
-    .map((e) => ({ ...e, sound: e.sound === "moan" && !allowed.includes("moan") ? ("sigh" as const) : e.sound }))
-    .filter((e) => allowed.includes(e.sound))
+    .map((e) => ({ ...e, sound: normalizeSound(e.sound, intensity) }))
+    .filter((e): e is typeof e & { sound: IntimateSound } => e.sound !== null)
     .map((e) => ({ ...e, paragraph: locateParagraph(paragraphs, e.anchor, e.paragraph) }))
     .filter((e) => e.paragraph >= 0);
 }
@@ -969,11 +1097,23 @@ type NarrationProgress = {
   characters: number;
   voices: string[];
   ambiguousLeft: number;
-  /** Efeitos sonoros da cena íntima incluídos no plano (tags do xAI). */
+  /** Sons de prazer da cena íntima incluídos no plano (tags do xAI). */
   effects?: number;
   /** Pasta temporária dos pedaços (story-media/<story_id>/tmp-<step_id>). */
   tmp: string;
+  /**
+   * Formato dos pedaços: "wav" (xAI desde dez/2026: montagem em PCM com pausas controladas, ver
+   * lib/audio/pcm.ts) ou "mp3" (demais modelos e narrações começadas antes; colagem dos MP3).
+   */
+  format?: "wav" | "mp3";
+  /** Cena íntima principal no texto narrado (parágrafos), para marcar os segundos na montagem. */
+  scene?: { start: number; end: number; startAnchor: string; endAnchor: string } | null;
 };
+
+/** Entrega das falas das personagens no xAI (VENICE_TTS_CHARACTER_STYLE=plain desliga o <soft>). */
+function characterStyle(): CharacterStyle {
+  return process.env.VENICE_TTS_CHARACTER_STYLE === "plain" ? "plain" : "soft";
+}
 
 /** Plano da narração da história inteira: uma voz por personagem (modelos com vozes) ou voz única. */
 async function planStoryNarration(supabase: Supabase, storyId: string, opts: { intensity?: Intensity; textModel?: string }) {
@@ -983,10 +1123,16 @@ async function planStoryNarration(supabase: Supabase, storyId: string, opts: { i
   if (!text) throw new Error("A história ainda não tem texto para narrar.");
 
   const model = veniceModels.tts();
+  const paragraphs = storyParagraphs(body);
+  const analysis = await latestIntimateScene(supabase, storyId);
+  const located = locateScene(analysis, paragraphs);
+  const scene = located
+    ? { ...located, startAnchor: anchorOf(paragraphs[located.start]), endAnchor: anchorOf(paragraphs[located.end]) }
+    : null;
   if (!isMultiVoiceModel(model)) {
     // Modelo de uma voz só: sem marcadores, a voz vem do .env.
     const requests = splitForTts(text, TTS_MAX_CHARS).map((chunk) => ({ voice: veniceModels.ttsVoice(), text: chunk }));
-    return { model, requests, llmCost: 0, voices: [veniceModels.ttsVoice()], ambiguousLeft: 0, effects: 0 };
+    return { model, requests, llmCost: 0, voices: [veniceModels.ttsVoice()], ambiguousLeft: 0, effects: 0, format: "mp3" as const, scene: null };
   }
   const cast = await ensureStoryVoices(supabase, storyId, model);
   const people = cast.members.map((m) => ({ name: m.name, gender: m.gender }));
@@ -994,15 +1140,23 @@ async function planStoryNarration(supabase: Supabase, storyId: string, opts: { i
   const llmCost = await resolveAmbiguousSpeakers(segments, people.map((p) => p.name), opts.textModel);
   const voices = new Map(cast.members.map((m) => [m.name, m.voice]));
   const pauses = pauseStyleFor(model);
-  // Suspiros/respiração (e gemidos na intensa) da cena íntima, na voz de cada personagem (tags do xAI).
-  const effects = pauses === "xai" ? await intimateEffectsFor(supabase, storyId, storyParagraphs(body), opts.intensity ?? "leve") : [];
+  const xai = pauses === "xai";
+  const intensity = opts.intensity ?? "media";
+  // Sons de prazer da cena íntima, na voz de cada personagem (tags do xAI).
+  const effects = xai ? intimateEffectsFor(analysis, paragraphs, intensity) : [];
   const withEffects = applyIntimateEffects(segments, effects, voices);
   const requests = buildNarrationPlan(withEffects, {
     maxChars: TTS_MAX_CHARS,
     narratorVoice: cast.narrator,
     voices,
     pauses,
-    pauseScale: PAUSE_SCALE[opts.intensity ?? "media"],
+    pauseScale: PAUSE_SCALE[intensity],
+    // xAI: pausas postas na montagem (WAV aparado), falas das personagens suaves, plano quebrado no começo
+    // e depois do fim da cena (marcação exata em segundos para a música).
+    gaps: xai ? "audio" : "markers",
+    characterStyle: characterStyle(),
+    intensity,
+    breakBefore: scene ? new Set([scene.start, scene.end + 1]) : undefined,
   });
   return {
     model,
@@ -1010,21 +1164,24 @@ async function planStoryNarration(supabase: Supabase, storyId: string, opts: { i
     llmCost,
     voices: [...new Set(requests.map((r) => r.voice))],
     ambiguousLeft: segments.filter((s) => s.ambiguous && !s.speaker).length,
-    effects: withEffects.length - segments.length,
+    effects: withEffects.filter((s) => s.effect).length,
+    format: xai ? ("wav" as const) : ("mp3" as const),
+    scene,
   };
 }
 
-const partPath = (tmp: string, index: number) => `${tmp}/${String(index).padStart(5, "0")}.mp3`;
+const partPath = (tmp: string, index: number, format: "wav" | "mp3" = "mp3") => `${tmp}/${String(index).padStart(5, "0")}.${format}`;
 const LIST_PAGE = 1000;
 
 /** Índices dos trechos já salvos na pasta temporária (o que já foi pago não é pedido de novo). */
-async function savedPieces(media: ReturnType<Supabase["storage"]["from"]>, tmp: string, total: number): Promise<Set<number>> {
+async function savedPieces(media: ReturnType<Supabase["storage"]["from"]>, tmp: string, total: number, format: "wav" | "mp3"): Promise<Set<number>> {
   const saved = new Set<number>();
+  const name = new RegExp(`^(\\d{5})\\.${format}$`);
   for (let offset = 0; ; offset += LIST_PAGE) {
     const { data, error } = await media.list(tmp, { limit: LIST_PAGE, offset, sortBy: { column: "name", order: "asc" } });
     if (error) throw new Error("Não foi possível ler o progresso da narração. Tente de novo.");
     for (const file of data ?? []) {
-      const match = /^(\d{5})\.mp3$/.exec(file.name);
+      const match = name.exec(file.name);
       if (match && Number(match[1]) < total) saved.add(Number(match[1]));
     }
     if (!data || data.length < LIST_PAGE) return saved;
@@ -1032,10 +1189,35 @@ async function savedPieces(media: ReturnType<Supabase["storage"]["from"]>, tmp: 
 }
 
 /**
+ * Marcação da cena principal (story_contents.main_scene). `seconds` = na narração `narrationPath`;
+ * null = sem narração (a leitura ainda usa os parágrafos).
+ */
+type MainScene = {
+  startParagraph: number;
+  endParagraph: number;
+  startAnchor: string;
+  endAnchor: string;
+  startSeconds: number | null;
+  endSeconds: number | null;
+  narrationPath: string | null;
+  estimated: boolean;
+};
+
+async function saveMainScene(supabase: Supabase, storyId: string, scene: MainScene) {
+  const { error } = await supabase
+    .from("story_contents")
+    .update({ main_scene: scene as unknown as Json })
+    .eq("story_id", storyId);
+  if (error) console.error("Não foi possível gravar a marcação da cena", error.message);
+}
+
+/**
  * Narração única da história, em lotes: 1ª chamada monta o plano (falantes + vozes); as seguintes narram
  * os trechos que ainda não estão no Storage (cada um é salvo assim que fica pronto, então uma falha ou
  * nova tentativa não paga de novo o que já foi narrado); a última junta tudo num MP3 só,
- * troca stories.narration_path (o áudio antigo é apagado) e grava a duração.
+ * troca stories.narration_path (o áudio antigo é apagado), grava a duração e a marcação da cena em segundos.
+ * xAI (formato "wav"): cada pedaço é aparado nas pontas e as pausas entre pedaços são as do plano (`gapAfter`),
+ * com fade curto nas emendas; o MP3 final é codificado aqui (lib/audio/mp3-encode.ts).
  */
 async function runNarrationStep(supabase: Supabase, settings: GenerationSettings, storyId: string, step: Step): Promise<Executed> {
   let progress = step.result as unknown as NarrationProgress | null;
@@ -1050,13 +1232,16 @@ async function runNarrationStep(supabase: Supabase, settings: GenerationSettings
       ambiguousLeft: planned.ambiguousLeft,
       effects: planned.effects,
       tmp: `${storyId}/tmp-${step.id}`,
+      format: planned.format,
+      scene: planned.scene,
     };
     return { partial: true, result: progress, costUsd: planned.llmCost };
   }
 
   const media = supabase.storage.from(MEDIA_BUCKET);
   const tmp = progress.tmp;
-  const saved = await savedPieces(media, tmp, progress.plan.length);
+  const format = progress.format ?? "mp3";
+  const saved = await savedPieces(media, tmp, progress.plan.length, format);
   if (saved.size < progress.plan.length) {
     const model = progress.model;
     const startedAt = Date.now();
@@ -1071,9 +1256,12 @@ async function runNarrationStep(supabase: Supabase, settings: GenerationSettings
         gate: ttsGate(model),
       },
       {
-        speak: (r, timeoutMs) => speechWithRateLimit(r.text, { voice: r.voice, model, timeoutMs }),
+        speak: (r, timeoutMs) => speechWithRateLimit(r.text, { voice: r.voice, model, timeoutMs, format }),
         save: async (index, audio) => {
-          const { error } = await media.upload(partPath(tmp, index), audio, { contentType: "audio/mpeg", upsert: true });
+          const { error } = await media.upload(partPath(tmp, index, format), audio, {
+            contentType: format === "wav" ? "audio/wav" : "audio/mpeg",
+            upsert: true,
+          });
           if (error) throw new Error("Falha ao guardar um pedaço da narração.");
         },
       },
@@ -1095,13 +1283,37 @@ async function runNarrationStep(supabase: Supabase, settings: GenerationSettings
     return { partial: true, result, costUsd };
   }
 
-  const paths = progress.plan.map((_, i) => partPath(tmp, i));
+  const paths = progress.plan.map((_, i) => partPath(tmp, i, format));
   const pieces = await mapLimited(paths, 6, async (p) => {
     const { data, error } = await media.download(p);
     if (error || !data) throw new Error("Falha ao juntar a narração (pedaço ausente). Tente de novo.");
     return new Uint8Array(await data.arrayBuffer());
   });
-  const audio = concatMp3(pieces);
+  let audio: Buffer;
+  let timings: { start: number; end: number }[];
+  if (format === "wav") {
+    let assembled;
+    try {
+      assembled = assembleNarration(
+        pieces.map((p) => parseWav(p)),
+        progress.plan.map((r) => r.gapAfter ?? 0),
+      );
+    } catch (e) {
+      console.error("[narration] montagem", e);
+      throw new Error("Falha ao montar a narração (pedaço de áudio inválido). Tente de novo.");
+    }
+    audio = encodeMp3(assembled);
+    timings = assembled.timings;
+  } else {
+    audio = concatMp3(pieces);
+    let at = 0;
+    timings = pieces.map((p) => {
+      const d = mp3DurationSeconds(p);
+      const t = { start: at, end: at + d };
+      at += d;
+      return t;
+    });
+  }
   const path = `${storyId}/narracao-${randomUUID().slice(0, 8)}.mp3`;
   const { error } = await media.upload(path, audio, { contentType: "audio/mpeg" });
   if (error) throw new Error("Falha ao salvar a narração.");
@@ -1111,6 +1323,24 @@ async function runNarrationStep(supabase: Supabase, settings: GenerationSettings
   const { error: updateError } = await supabase.from("stories").update({ narration_path: path, narration_seconds: seconds }).eq("id", storyId);
   if (updateError) throw new Error("Falha ao registrar a narração.");
   await media.remove([...(old?.narration_path ? [old.narration_path] : []), ...paths]);
+
+  // Marcação da cena em segundos (exata: o plano é quebrado no começo e depois do fim da cena).
+  const scene = progress.scene;
+  const sceneSeconds = scene ? sceneSecondsFromTimings(progress.plan, timings, scene) : null;
+  if (scene) {
+    await saveMainScene(supabase, storyId, {
+      startParagraph: scene.start,
+      endParagraph: scene.end,
+      startAnchor: scene.startAnchor,
+      endAnchor: scene.endAnchor,
+      startSeconds: sceneSeconds?.startSeconds ?? null,
+      endSeconds: sceneSeconds?.endSeconds ?? null,
+      narrationPath: path,
+      estimated: false,
+    });
+  }
+
+  await saveParagraphSeconds(supabase, storyId, { plan: progress.plan, timings, narrationSeconds: seconds });
 
   return {
     result: {
@@ -1122,9 +1352,366 @@ async function runNarrationStep(supabase: Supabase, settings: GenerationSettings
       ambiguousLeft: progress.ambiguousLeft,
       effects: progress.effects ?? 0,
       model: progress.model,
+      format,
+      scene: scene ? { ...scene, ...sceneSeconds } : null,
       /** Custo do TTS da narração inteira (já somado ao job lote a lote). */
       ttsCostUsd: ttsRequestsCostUsd(progress.plan, progress.model),
     },
+  };
+}
+
+// --- Modo ouvir: tempo por parágrafo e imagens extras ---------------------------------------------------
+
+/**
+ * Grava em story_contents.listen_plan o segundo de início de cada parágrafo, medido na montagem da narração
+ * (`estimated: false`); as imagens do modo ouvir que já existem ficam. Sem como medir (plano sem parágrafos):
+ * estimativa proporcional ao texto sobre a duração gravada (`estimated: true`).
+ */
+async function saveParagraphSeconds(
+  supabase: Supabase,
+  storyId: string,
+  o: { plan: readonly TtsRequest[]; timings: readonly { start: number; end: number }[]; narrationSeconds: number },
+) {
+  const { data: content } = await supabase.from("story_contents").select("body, listen_plan").eq("story_id", storyId).maybeSingle();
+  if (!content) return;
+  const paragraphs = storyParagraphs(content.body);
+  const exact = paragraphSecondsFromTimings(o.plan, o.timings, paragraphs.length, paragraphs);
+  const paragraphSeconds = exact ?? estimateParagraphSeconds(paragraphs, o.narrationSeconds);
+  const previous = parseListenPlan(content.listen_plan);
+  const plan: ListenPlan = { images: previous?.images ?? [], paragraphSeconds, estimated: exact === null && paragraphSeconds !== null };
+  const { error } = await supabase.from("story_contents").update({ listen_plan: plan as unknown as Json }).eq("story_id", storyId);
+  if (error) console.error("Não foi possível gravar o tempo dos parágrafos", error.message);
+}
+
+/** O que se sabe sobre as imagens do modo ouvir de uma história (a ação, a estimativa e o passo usam o mesmo cálculo). */
+export type ListenImagesInfo = {
+  hasText: boolean;
+  paragraphs: string[];
+  body: string;
+  narrationSeconds: number | null;
+  minutes: number;
+  /** Meta de imagens da história: ~1 por minuto, mínimo 3. */
+  target: number;
+  /** Imagens que já existem no texto (`image` e `intimate_image`), no parágrafo de cada uma. */
+  existing: number[];
+  /** Imagens novas a gerar (meta − existentes). */
+  needed: number;
+  /** Parágrafos-alvo das imagens novas. */
+  slots: number[];
+  intensity: Intensity;
+  textModel?: string;
+  /** Cena íntima principal no texto atual (null: sem análise ou sem cena). */
+  scene: { start: number; end: number } | null;
+  sampleParagraphs: number;
+  /** Das imagens novas, quantas devem cair na cena íntima (viram `intimate` na média/intensa). */
+  expectedIntimate: number;
+  estimatedCostUsd: number;
+  hasListenPlan: boolean;
+};
+
+export async function listenImagesInfo(supabase: Supabase, storyId: string): Promise<ListenImagesInfo> {
+  const [{ data: story }, { data: content }, { data: assets }, { intensity, textModel }] = await Promise.all([
+    supabase.from("stories").select("narration_path, narration_seconds").eq("id", storyId).maybeSingle(),
+    supabase.from("story_contents").select("body, listen_plan, main_scene").eq("story_id", storyId).maybeSingle(),
+    supabase.from("story_assets").select("id, kind").eq("story_id", storyId),
+    storyIntensity(supabase, storyId),
+  ]);
+  const body = content?.body ?? "";
+  const paragraphs = storyParagraphs(body);
+  const narrationSeconds = story?.narration_path && story.narration_seconds ? story.narration_seconds : null;
+  const minutes = narrationMinutes({ narrationSeconds, words: countWords(body) });
+  const kinds = new Map((assets ?? []).filter((a) => a.kind === "image" || a.kind === "intimate_image").map((a) => [a.id.toLowerCase(), a.kind]));
+  const last = Math.max(0, paragraphs.length - 1);
+  const existing = assetPositions(body)
+    .filter((p) => kinds.has(p.id))
+    .map((p) => Math.max(0, Math.min(last, p.afterParagraph)))
+    .sort((a, b) => a - b);
+  const needed = paragraphs.length ? listenImagesNeeded(minutes, existing.length) : 0;
+  // Cena principal: a da análise mais recente; história antiga sem análise usa a marcação gravada pela música/narração.
+  const marked = resolveMainScene(content?.main_scene, paragraphs, null);
+  const scene = locateScene(await latestIntimateScene(supabase, storyId), paragraphs) ?? (marked ? { start: marked.startParagraph, end: marked.endParagraph } : null);
+  const sampleParagraphs = sampleParagraphCount(body);
+  const slots = listenSlots({ count: needed, existing, total: paragraphs.length, weights: paragraphs.map((p) => p.length + 1) });
+  const intimateAllowed = intensity !== "leve" && scene !== null;
+  // Sem cena conhecida, tudo vira `scene` (a estimativa não espera imagem íntima).
+  const expectedIntimate = intimateAllowed ? slots.filter((p) => p >= Math.max(scene!.start, sampleParagraphs) && p <= scene!.end).length : 0;
+  return {
+    hasText: paragraphs.length > 0,
+    paragraphs,
+    body,
+    narrationSeconds,
+    minutes,
+    target: needed + existing.length,
+    existing,
+    needed,
+    slots,
+    intensity,
+    textModel,
+    scene,
+    sampleParagraphs,
+    expectedIntimate,
+    estimatedCostUsd: listenImagesCostUsd(
+      { count: needed, intimateCount: expectedIntimate },
+      { image: veniceModels.image(), intimateImage: veniceModels.intimateImage() },
+    ),
+    hasListenPlan: parseListenPlan(content?.listen_plan) !== null,
+  };
+}
+
+/**
+ * Gera (de novo) só as imagens do modo ouvir de uma história existente ("Gerar mais imagens"), sem mexer no texto
+ * nem na narração: uma geração com o passo `listen_images`. História sem `listen_plan`: grava já o tempo por
+ * parágrafo estimado (proporcional ao texto sobre a duração da narração gravada). As `listen_image` anteriores só
+ * são trocadas quando as novas ficam prontas. Já existe uma em andamento: devolve a mesma.
+ */
+export async function createListenImagesJob(input: { storyId: string; userId: string }, client?: Supabase) {
+  const supabase = client ?? (await createClient());
+  const { data: story } = await supabase.from("stories").select("title, target_minutes").eq("id", input.storyId).maybeSingle();
+  if (!story) throw new Error("História não encontrada.");
+  const { data: running } = await supabase.from("generation_jobs").select("id, settings, cost_usd").eq("story_id", input.storyId).eq("status", "running");
+  const pending = (running ?? []).find((j) => (j.settings as { listenImagesOnly?: boolean } | null)?.listenImagesOnly);
+  const info = await listenImagesInfo(supabase, input.storyId);
+  if (pending) return { jobId: pending.id, reused: true, info };
+  if (!info.hasText) throw new Error("A história ainda não tem texto.");
+  if (info.needed <= 0) {
+    throw new Error(`Esta história já tem imagens suficientes para o modo ouvir (${info.existing.length} de ${info.target}).`);
+  }
+
+  const { data: withBible } = await supabase
+    .from("generation_jobs")
+    .select("bible")
+    .eq("story_id", input.storyId)
+    .not("bible", "is", null)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  const settings: GenerationSettings = {
+    targetMinutes: story.target_minutes ?? 0,
+    parts: 0,
+    wordsPerPart: 0,
+    intensity: info.intensity,
+    images: true,
+    narration: false,
+    ambient: false,
+    listenImagesOnly: true,
+    textModel: info.textModel || veniceModels.text(),
+  };
+  const { data: job, error } = await supabase
+    .from("generation_jobs")
+    .insert({
+      story_id: input.storyId,
+      created_by: input.userId,
+      theme: `Imagens do modo ouvir: ${story.title}`,
+      bible: withBible?.bible ?? null,
+      settings: {
+        ...settings,
+        models: { text: settings.textModel, image: veniceModels.image(), intimateImage: veniceModels.intimateImage() },
+      } as unknown as NonNullable<Json>,
+    })
+    .select("id")
+    .single();
+  if (error) throw error;
+  const { error: stepError } = await supabase.from("generation_steps").insert({ job_id: job.id, position: 0, kind: "listen_images" });
+  if (stepError) throw stepError;
+
+  // Sem tempo por parágrafo (história antiga): grava a estimativa agora, sem renarrar.
+  if (!info.hasListenPlan && info.narrationSeconds) {
+    const plan: ListenPlan = { paragraphSeconds: estimateParagraphSeconds(info.paragraphs, info.narrationSeconds), estimated: true, images: [] };
+    await supabase.from("story_contents").update({ listen_plan: plan as unknown as Json }).eq("story_id", input.storyId);
+  }
+  return { jobId: job.id, reused: false, info };
+}
+
+/** Elenco (nome, idade e aparência) para as imagens: bíblia da geração; senão, as personagens ligadas à história. */
+async function listenCast(supabase: Supabase, bible: Bible | null, storyId: string) {
+  if (bible?.characters?.length) {
+    return { characters: bible.characters.map((c) => ({ name: c.name, age: c.age, visual: c.visual })), setting: bible.setting ?? "" };
+  }
+  const { data: links } = await supabase.from("story_characters").select("character_id").eq("story_id", storyId);
+  const ids = (links ?? []).map((l) => l.character_id);
+  const { data: people } = ids.length ? await supabase.from("characters").select("name, age, visual, kind").in("id", ids) : { data: [] };
+  const characters = (people ?? []).filter((c) => c.kind === "individual").map((c) => ({ name: c.name, age: c.age ?? 30, visual: c.visual }));
+  const context = await storySoundContext(supabase, storyId);
+  return { characters, setting: context.setting || context.synopsis || "" };
+}
+
+/** Pedaços de um lote de imagens: concorrência e tempo (a ação do passo tem teto de 300 s). */
+const LISTEN_BATCH = 6;
+const LISTEN_CONCURRENCY = 3;
+const LISTEN_SOFT_BUDGET_MS = 150_000;
+
+type ListenProgress = {
+  moments: ListenMoment[];
+  minutes: number;
+  /** Índice do momento → arquivo já salvo no Storage (retoma sem pagar de novo). */
+  generated: Record<string, string>;
+  sceneModel: string;
+  intimateModel: string;
+};
+
+/**
+ * Imagens do modo ouvir (1:1), ~1 por minuto da narração (mínimo 3) contando as que já existem. Uma chamada de
+ * texto escolhe os momentos (espalhados, crescentes; `intimate` só dentro da cena principal e só na média/
+ * intensa — o servidor converte o resto em `scene`); depois cada imagem é gerada em lotes (cena: modelo de cena;
+ * íntima: mesmo modelo e MESMAS regras da imagem íntima). Os arquivos vão para o Storage conforme ficam prontos
+ * (uma nova tentativa não paga de novo), mas os `story_assets` e o `listen_plan` só são gravados DEPOIS de
+ * todas geradas; falhou no meio: as `listen_image` antigas ficam e o custo gasto entra no job. Regerar troca as
+ * anteriores.
+ */
+async function runListenImages(supabase: Supabase, job: Job, bible: Bible | null, settings: GenerationSettings, storyId: string, step: Step): Promise<Executed> {
+  let progress = step.result as unknown as ListenProgress | null;
+  const media = supabase.storage.from(MEDIA_BUCKET);
+
+  if (!progress?.moments) {
+    const info = await listenImagesInfo(supabase, storyId);
+    if (!info.hasText) throw new Error("A história ainda não tem texto.");
+    if (info.needed <= 0) return { result: { skipped: `Já há imagens suficientes (${info.existing.length} de ${info.target}).` } };
+    const { characters, setting } = await listenCast(supabase, bible, storyId);
+    const intensity = settings.intensity ?? info.intensity;
+    const clip = (t: string) => (t.length > INTIMATE_PARAGRAPH_CLIP ? t.slice(0, INTIMATE_PARAGRAPH_CLIP) + "…" : t);
+    const { content: answer, costUsd } = await chat(
+      listenMomentsPrompt({
+        paragraphs: info.paragraphs.map(clip),
+        characters,
+        setting,
+        intensity,
+        targets: info.slots,
+        scene: info.scene,
+        existing: info.existing,
+        sampleParagraphs: info.sampleParagraphs,
+      }),
+      { jsonSchema: listenMomentsSchema, maxTokens: 800 + 170 * info.needed, temperature: 0.5, model: settings.textModel, disableThinking: true },
+    );
+    let moments: ListenMoment[];
+    try {
+      moments = normalizeListenMoments(parseJsonLoose(answer), {
+        count: info.needed,
+        total: info.paragraphs.length,
+        existing: info.existing,
+        intensity,
+        scene: info.scene,
+        sampleParagraphs: info.sampleParagraphs,
+        weights: info.paragraphs.map((p) => p.length + 1),
+      });
+    } catch (e) {
+      throw new SpentError(e instanceof Error ? e.message : "Resposta da IA inválida.", costUsd);
+    }
+    progress = { moments, minutes: info.minutes, generated: {}, sceneModel: veniceModels.image(), intimateModel: veniceModels.intimateImage() };
+    return { partial: true, result: progress, costUsd };
+  }
+
+  const { characters, setting } = await listenCast(supabase, bible, storyId);
+  const sceneRow = await latestIntimateScene(supabase, storyId);
+  const people = characters.filter((c) => !sceneRow?.participants?.length || sceneRow.participants.includes(c.name));
+  const subjects = (people.length ? people : characters).map((c) => ({ name: c.name, age: c.age, visual: c.visual }));
+  const generated = { ...progress.generated };
+  const pending = progress.moments.map((_, i) => i).filter((i) => !generated[String(i)]);
+  let billedScene = 0;
+  let billedIntimate = 0;
+  let failure: Error | null = null;
+
+  if (pending.length) {
+    const queue = pending.slice(0, LISTEN_BATCH);
+    const deadline = Date.now() + LISTEN_SOFT_BUDGET_MS;
+    const worker = async () => {
+      for (let i = queue.shift(); i !== undefined; i = queue.shift()) {
+        if (failure || Date.now() > deadline) return;
+        const moment = progress!.moments[i];
+        const intimate = moment.kind === "intimate";
+        const model = intimate ? progress!.intimateModel : progress!.sceneModel;
+        const prompt = intimate
+          ? buildIntimatePrompt({ scene: moment.prompt, setting, subjects, format: "square" })
+          : sceneImagePrompt(
+              `${sanitizeIntimateScene(moment.prompt)}${moment.converted ? ", both fully clothed, tender and romantic, no nudity" : ""}`,
+              { characters, setting },
+              "square",
+            );
+        try {
+          // Imagem borrada (x-venice-is-blurred): uma nova tentativa sozinha; borrada de novo, falha.
+          const result = await generateImagesDetailed(
+            prompt,
+            intimate
+              ? { variants: 1, aspect: "1:1", model, safeMode: false, rejectBlurred: true, negative: INTIMATE_NEGATIVE_PROMPT }
+              : { variants: 1, aspect: "1:1", model, rejectBlurred: true },
+          );
+          if (intimate) billedIntimate += result.billed;
+          else billedScene += result.billed;
+          const [image] = result.images;
+          if (!image) throw new Error(`A imagem ${i + 1} do modo ouvir não veio da Venice.`);
+          const path = `${storyId}/ouvir-${randomUUID()}.webp`;
+          const { error } = await media.upload(path, Buffer.from(image.base64, "base64"), { contentType: image.mime });
+          if (error) throw new Error(`Falha ao salvar a imagem ${i + 1} do modo ouvir.`);
+          generated[String(i)] = path;
+        } catch (e) {
+          if (e instanceof VeniceBlurredError) {
+            if (intimate) billedIntimate += e.billed;
+            else billedScene += e.billed;
+            failure = new Error(`A imagem ${i + 1} do modo ouvir veio borrada pela Venice duas vezes (modelo ${model}). Tente de novo ou troque o modelo.`);
+          } else failure = e instanceof Error ? e : new Error("Erro inesperado.");
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(LISTEN_CONCURRENCY, queue.length) }, worker));
+  }
+
+  const costUsd = imageCostUsd(progress.sceneModel, billedScene) + imageCostUsd(progress.intimateModel, billedIntimate);
+  const next: ListenProgress = { ...progress, generated };
+  if (failure) throw new SpentError((failure as Error).message, costUsd, next);
+  if (progress.moments.some((_, i) => !generated[String(i)])) return { partial: true, result: next, costUsd };
+
+  // Todas geradas: só agora registra os assets e o plano, e troca as imagens anteriores do modo ouvir.
+  const paths = progress.moments.map((_, i) => generated[String(i)]);
+  const cleanupNew = async () => {
+    await media.remove(paths);
+  };
+  const { data: olds } = await supabase.from("story_assets").select("id, path").eq("story_id", storyId).eq("kind", "listen_image");
+  const { data: rows, error: insertError } = await supabase
+    .from("story_assets")
+    .insert(paths.map((path) => ({ story_id: storyId, kind: "listen_image" as const, path, caption: null })))
+    .select("id, path");
+  if (insertError || !rows) {
+    await cleanupNew();
+    throw new SpentError("Falha ao registrar as imagens do modo ouvir.", costUsd, { ...next, generated: {} });
+  }
+  const idByPath = new Map(rows.map((r) => [r.path, r.id]));
+  const { data: content } = await supabase.from("story_contents").select("body, listen_plan").eq("story_id", storyId).maybeSingle();
+  const paragraphs = storyParagraphs(content?.body ?? "");
+  const previous = parseListenPlan(content?.listen_plan);
+  let paragraphSeconds = previous?.paragraphSeconds ?? null;
+  let estimated = previous?.estimated ?? false;
+  if (!paragraphSeconds || paragraphSeconds.length !== paragraphs.length) {
+    const { data: story } = await supabase.from("stories").select("narration_path, narration_seconds").eq("id", storyId).maybeSingle();
+    paragraphSeconds = story?.narration_path && story.narration_seconds ? estimateParagraphSeconds(paragraphs, story.narration_seconds) : null;
+    estimated = paragraphSeconds !== null;
+  }
+  const plan: ListenPlan = {
+    paragraphSeconds,
+    estimated,
+    images: progress.moments
+      .map((m, i) => ({ assetId: idByPath.get(paths[i])!, paragraph: m.paragraph, intimate: m.kind === "intimate" }))
+      .sort((a, b) => a.paragraph - b.paragraph),
+  };
+  const { error: planError } = await supabase.from("story_contents").update({ listen_plan: plan as unknown as Json }).eq("story_id", storyId);
+  if (planError) {
+    await supabase.from("story_assets").delete().in("id", rows.map((r) => r.id));
+    await cleanupNew();
+    throw new SpentError("Falha ao gravar o plano do modo ouvir.", costUsd, { ...next, generated: {} });
+  }
+  if (olds?.length) {
+    await supabase.from("story_assets").delete().in("id", olds.map((o) => o.id));
+    await media.remove(olds.map((o) => o.path));
+  }
+  return {
+    result: {
+      images: plan.images,
+      count: plan.images.length,
+      intimate: plan.images.filter((i) => i.intimate).length,
+      converted: progress.moments.filter((m) => m.converted).length,
+      minutes: progress.minutes,
+      sceneModel: progress.sceneModel,
+      intimateModel: progress.intimateModel,
+    },
+    costUsd,
   };
 }
 
@@ -1165,4 +1752,99 @@ async function runAmbient(supabase: Supabase, job: Job, storyId: string, step: S
   const queued = (step.result ?? {}) as { prompt?: string; seconds?: number };
   const seconds = queued.seconds ?? veniceModels.sfxSeconds();
   return { result: { path, prompt: queued.prompt ?? null, seconds }, costUsd: ambientCostUsd(seconds) };
+}
+
+/** Tipo do arquivo devolvido pela fila → extensão e content-type aceitos pelo bucket story-media. */
+function audioFile(mime: string, fallback: { ext: string; contentType: string }) {
+  const m = mime.toLowerCase();
+  if (/mp4|m4a|aac/.test(m)) return { ext: "m4a", contentType: "audio/mp4" };
+  if (/wav/.test(m)) return { ext: "wav", contentType: "audio/wav" };
+  if (/ogg/.test(m)) return { ext: "ogg", contentType: "audio/ogg" };
+  if (/mpeg|mp3/.test(m)) return { ext: "mp3", contentType: "audio/mpeg" };
+  if (/flac/.test(m)) throw new Error("O modelo de música devolveu FLAC, que o player não usa. Troque VENICE_MUSIC_MODEL.");
+  return fallback;
+}
+
+/**
+ * Marcação da cena para a música: a da narração atual se já existe e é da mesma cena (exata, gravada pela
+ * narração); senão, estimada pela proporção do texto sobre a narração gravada (sem renarrar); sem narração,
+ * só os parágrafos.
+ */
+async function mainSceneForMusic(supabase: Supabase, storyId: string, paragraphs: string[], scene: { start: number; end: number }, current: MainScene | null): Promise<MainScene> {
+  const { data: story } = await supabase.from("stories").select("narration_path, narration_seconds").eq("id", storyId).single();
+  const anchors = { startAnchor: anchorOf(paragraphs[scene.start]), endAnchor: anchorOf(paragraphs[scene.end]) };
+  if (
+    current &&
+    current.startSeconds !== null &&
+    current.narrationPath === story?.narration_path &&
+    current.startParagraph === scene.start &&
+    current.endParagraph === scene.end
+  ) {
+    return current;
+  }
+  const estimate = story?.narration_path && story.narration_seconds ? estimateSceneSeconds(paragraphs, scene, story.narration_seconds) : null;
+  return {
+    startParagraph: scene.start,
+    endParagraph: scene.end,
+    ...anchors,
+    startSeconds: estimate?.startSeconds ?? null,
+    endSeconds: estimate?.endSeconds ?? null,
+    narrationPath: estimate ? (story?.narration_path ?? null) : null,
+    estimated: Boolean(estimate),
+  };
+}
+
+/**
+ * Música de fundo da cena íntima (instrumental suave, lib/ai/music.ts) na fila de áudio da Venice. Só em
+ * história com cena íntima (sem cena: conclui sem gerar). Grava a marcação da cena (story_contents.main_scene)
+ * e um story_asset `music` (mesmo acesso das outras mídias: só acesso completo). Uma música por história: a
+ * anterior só sai quando a nova está registrada.
+ */
+async function runMusic(supabase: Supabase, job: Job, storyId: string, step: Step): Promise<Executed> {
+  const settings = job.settings as unknown as GenerationSettings;
+  if (!step.external_id) {
+    const { data: content } = await supabase.from("story_contents").select("body, main_scene").eq("story_id", storyId).maybeSingle();
+    const paragraphs = storyParagraphs(content?.body ?? "");
+    const scene = locateScene(await latestIntimateScene(supabase, storyId), paragraphs);
+    if (!scene) return { result: { skipped: "A história não tem cena íntima: nenhuma música gerada." } };
+    const cue = await mainSceneForMusic(supabase, storyId, paragraphs, scene, (content?.main_scene ?? null) as unknown as MainScene | null);
+    await saveMainScene(supabase, storyId, cue);
+
+    const model = veniceModels.music();
+    const spec = musicSpec(model);
+    const context = await storySoundContext(supabase, storyId);
+    const prompt = buildMusicPrompt({ intensity: settings.intensity, place: context.partPrompt || context.setting, limit: spec.promptLimit });
+    const sceneLength = cue.startSeconds !== null && cue.endSeconds !== null ? cue.endSeconds - cue.startSeconds : null;
+    const seconds = musicSeconds(model, veniceModels.musicSeconds(), sceneLength);
+    const queueId = await queueMusic(prompt, { model, seconds });
+    await supabase
+      .from("generation_steps")
+      .update({ status: "waiting", external_id: queueId, result: { prompt, seconds, model, scene: cue } as unknown as Json })
+      .eq("id", step.id);
+    return "waiting";
+  }
+
+  const queued = (step.result ?? {}) as { prompt?: string; seconds?: number; model?: string; scene?: MainScene };
+  const model = queued.model ?? veniceModels.music();
+  const audio = await retrieveAudio(step.external_id, model);
+  if (!audio) return "waiting";
+
+  const file = audioFile(audio.mime, musicSpec(model).file);
+  const path = `${storyId}/musica-${randomUUID().slice(0, 8)}.${file.ext}`;
+  const media = supabase.storage.from(MEDIA_BUCKET);
+  const { error } = await media.upload(path, audio.data, { contentType: file.contentType });
+  if (error) throw new Error("Falha ao salvar a música da cena.");
+  const { data: olds } = await supabase.from("story_assets").select("id, path").eq("story_id", storyId).eq("kind", "music");
+  const { error: insertError } = await supabase.from("story_assets").insert({ story_id: storyId, kind: "music", path, caption: "Música da cena" });
+  if (insertError) {
+    await media.remove([path]);
+    throw new Error("Falha ao registrar a música da cena.");
+  }
+  if (olds?.length) {
+    await supabase.from("story_assets").delete().in("id", olds.map((o) => o.id));
+    await media.remove(olds.map((o) => o.path));
+  }
+  await completeAudio(step.external_id, model);
+  const seconds = queued.seconds ?? veniceModels.musicSeconds();
+  return { result: { path, prompt: queued.prompt ?? null, seconds, model, scene: queued.scene ?? null }, costUsd: musicCostUsd(seconds, model) };
 }

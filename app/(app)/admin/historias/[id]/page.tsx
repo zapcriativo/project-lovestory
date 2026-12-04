@@ -10,8 +10,10 @@ import { SAO_PAULO_TZ } from "@/lib/constants";
 import { countWords, minutesForWords } from "@/lib/story-text";
 import { veniceEnabled, veniceModels } from "@/lib/venice/client";
 import { ambientCostUsd } from "@/lib/ai/estimate";
+import { musicCostUsd } from "@/lib/ai/music";
 import { voiceLabel } from "@/lib/ai/voices";
 import { estimateRenarration, getStoryVoices } from "@/lib/actions/voices";
+import { estimateListenImages } from "@/lib/actions/listen";
 import { StoryCover } from "@/components/story-cover";
 import { buttonStyles, FormMessage, Icon } from "@/components/ui";
 import { StoryForm } from "../story-form";
@@ -21,6 +23,8 @@ import { FreeMonthPanel, type FreeWindowView, type OtherWindowView } from "./fre
 import { AlwaysFreePanel } from "./always-free-panel";
 import { VoicesPanel } from "./voices-panel";
 import { AmbientPanel } from "./ambient-panel";
+import { MusicPanel } from "./music-panel";
+import { ListenImagesPanel } from "./listen-images-panel";
 import { DeleteStoryButton } from "./delete-story-button";
 
 export const metadata: Metadata = { title: "Editar história" };
@@ -45,13 +49,14 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
   const [{ id }, sp] = await Promise.all([params, searchParams]);
   if (!z.uuid().safeParse(id).success) notFound();
 
-  const [data, tags, characters, allWindows, voices, renarration] = await Promise.all([
+  const [data, tags, characters, allWindows, voices, renarration, listenEstimate] = await Promise.all([
     getAdminStory(id),
     getTags(),
     getAdminCharacters(),
     getFreeMonthWindows(),
     getStoryVoices(id),
     estimateRenarration(id),
+    estimateListenImages(id),
   ]);
   if (!data) notFound();
   const { story, tagIds, cast, body, sample, sampleRatio, freeWindows, mediaUrls } = data;
@@ -79,6 +84,8 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
   const ambientSeconds = veniceModels.sfxSeconds();
   // Mais recente, caso haja mais de um (assets vêm por created_at).
   const ambientAsset = data.assets.filter((a) => a.kind === "ambient").at(-1);
+  const musicAsset = data.assets.filter((a) => a.kind === "music").at(-1);
+  const musicSeconds = veniceModels.musicSeconds();
   const minutes = story.narration_seconds ? Math.round(story.narration_seconds / 60) : minutesForWords(story.word_count);
 
   return (
@@ -173,6 +180,16 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
         seconds={ambientSeconds}
         veniceEnabled={veniceEnabled()}
       />
+
+      <MusicPanel
+        storyId={story.id}
+        currentUrl={musicAsset ? (mediaUrls[musicAsset.path] ?? null) : null}
+        estimatedCostUsd={musicCostUsd(musicSeconds, veniceModels.music())}
+        seconds={musicSeconds}
+        veniceEnabled={veniceEnabled()}
+      />
+
+      <ListenImagesPanel storyId={story.id} estimate={listenEstimate} generated={data.assets.filter((a) => a.kind === "listen_image").length} veniceEnabled={veniceEnabled()} />
 
       <section aria-labelledby="details-title" className="space-y-5">
         <h2 id="details-title" className="font-serif text-2xl text-cream">

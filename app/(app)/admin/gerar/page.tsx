@@ -6,6 +6,7 @@ import { veniceEnabled, veniceModels } from "@/lib/venice/client";
 import { textModelOptions } from "@/lib/ai/models";
 import { formatReleaseDate } from "@/lib/format";
 import { Badge, FormMessage } from "@/components/ui";
+import { CHOOSABLE_TAG_KINDS } from "@/lib/ai/tags";
 import { GenerateForm } from "./generate-form";
 
 export const metadata: Metadata = { title: "Gerar com IA" };
@@ -15,6 +16,11 @@ const statusLabel = { running: "Gerando", paused: "Pausada", done: "Pronta para 
 export default async function GeneratePage() {
   const supabase = await createClient();
   const characters = await getAdminCharacters();
+  const { data: tagRows } = await supabase
+    .from("tags")
+    .select("slug, name, kind")
+    .in("kind", [...CHOOSABLE_TAG_KINDS])
+    .order("sort_order");
   const { data: jobs } = await supabase
     .from("generation_jobs")
     .select("id, theme, status, created_at, cost_usd, settings, stories(title)")
@@ -41,6 +47,7 @@ export default async function GeneratePage() {
           imageModel={veniceModels.image()}
           intimateImageModel={veniceModels.intimateImage()}
           ttsModel={veniceModels.tts()}
+          tags={(tagRows ?? []).map((t) => ({ slug: t.slug, name: t.name, kind: t.kind as "representation" | "style" }))}
           characters={characters
             .filter((c) => c.kind === "individual")
             .map((c) => ({ id: c.id, name: c.name, kind: c.kind, status: c.status, stories: c.published_stories ?? 0 }))}

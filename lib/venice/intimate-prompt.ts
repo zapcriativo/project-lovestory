@@ -91,10 +91,19 @@ function describe(s: IntimateSubject) {
   return `${s.name}: a clearly adult person, ${age} years old (${decade}), adult body${visual ? `, ${visual}` : ""}`;
 }
 
-export function buildIntimatePrompt(input: { scene: string; setting?: string; subjects: IntimateSubject[]; style?: string }): string {
+export function buildIntimatePrompt(input: {
+  scene: string;
+  setting?: string;
+  subjects: IntimateSubject[];
+  style?: string;
+  /** "square" = imagem 1:1 do modo ouvir (as MESMAS regras; só muda o enquadramento). Padrão: horizontal. */
+  format?: "wide" | "square";
+}): string {
   const setting = input.setting ? sanitizeIntimateField(input.setting) : "";
   return [
-    "Horizontal cinematic composition, wide frame, the whole couple in view.",
+    input.format === "square"
+      ? "Square composition, balanced centered frame, the whole couple in view."
+      : "Horizontal cinematic composition, wide frame, the whole couple in view.",
     input.style ?? INTIMATE_ART_STYLE,
     INTIMATE_RULES,
     input.subjects.length ? `Characters (keep their appearance consistent): ${input.subjects.map(describe).join("; ")}.` : "",

@@ -42,6 +42,24 @@ body {
   }
 }
 
+/* Modo ouvir: zoom lento (Ken Burns) na imagem em cena. */
+@keyframes listen-zoom {
+  from {
+    transform: scale(1);
+  }
+  to {
+    transform: scale(1.1);
+  }
+}
+.listen-zoom {
+  animation: listen-zoom 28s ease-out forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .listen-zoom {
+    animation: none;
+  }
+}
+
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }

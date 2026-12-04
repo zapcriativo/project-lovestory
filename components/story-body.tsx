@@ -9,6 +9,13 @@ export type ResolvedAsset = { kind: "image" | "audio" | "ambient"; url: string; 
 export function StoryBody({ blocks, assets }: { blocks: Block[]; assets: Record<string, ResolvedAsset> }) {
   // Ordem das imagens íntimas no texto (a intensa tem 2): o selo mostra "1 de 2", "2 de 2".
   const intimateIds = blocks.flatMap((b) => (b.type === "asset" && assets[b.id]?.kind === "image" && assets[b.id]?.intimate ? [b.id] : []));
+  // Numeração dos parágrafos igual à de storyParagraphs (lib/story-text.ts): parágrafos e intertítulos com texto.
+  // Vai em data-paragraph para o player achar onde a cena principal começa e termina (música da cena).
+  let paragraph = -1;
+  const paragraphIndex = blocks.map((b) => {
+    const text = b.type === "p" ? b.parts.map((p) => p.text).join("") : b.type === "h2" ? b.text : "";
+    return text.trim() ? ++paragraph : undefined;
+  });
   return (
     <>
       {blocks.map((block, i) => {
@@ -16,10 +23,14 @@ export function StoryBody({ blocks, assets }: { blocks: Block[]; assets: Record<
           case "hr":
             return <hr key={i} />;
           case "h2":
-            return <h2 key={i}>{block.text}</h2>;
+            return (
+              <h2 key={i} data-paragraph={paragraphIndex[i]}>
+                {block.text}
+              </h2>
+            );
           case "p":
             return (
-              <p key={i}>
+              <p key={i} data-paragraph={paragraphIndex[i]}>
                 {block.parts.map((part, j) =>
                   part.strong ? <strong key={j}>{part.text}</strong> : part.em ? <em key={j}>{part.text}</em> : <span key={j}>{part.text}</span>,
                 )}

@@ -4,7 +4,9 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { storyAccess, type StoryAccess } from "@/lib/access";
 import type { Database } from "@/lib/database.types";
-import { orderIntimateImages, sampleCut, type ReaderIntimateImage } from "@/lib/story-text";
+import { orderIntimateImages, sampleCut, storyParagraphs, type ReaderIntimateImage } from "@/lib/story-text";
+import { resolveMainScene, type ReaderMainScene } from "@/lib/ai/intimate";
+import { buildListenReading, type ListenReading } from "@/lib/ai/listen";
 
 export type { ReaderIntimateImage };
 import { storyIdsByCharacter } from "@/lib/character-stories";
@@ -354,21 +356,25 @@ export type StoryDetail = NonNullable<Awaited<ReturnType<typeof getStoryBySlug>>
  */
 export type ResolvedStoryAsset = { kind: "image" | "audio" | "ambient"; url: string; caption: string | null; intimate?: boolean };
 
-/** Tipo do asset no banco → tipo que o leitor renderiza (íntima = imagem). */
+/**
+ * Tipo do asset no banco → tipo que o leitor renderiza (íntima = imagem; música da cena = faixa de fundo como
+ * o ambiente — no leitor ela chega por `musicUrl`, não por `assets`).
+ */
 export function readerAssetKind(kind: StoryAssetRow["kind"]): ResolvedStoryAsset["kind"] {
-  return kind === "intimate_image" ? "image" : kind;
+  return kind === "intimate_image" || kind === "listen_image" ? "image" : kind === "music" ? "ambient" : kind;
 }
 
 /**
  * O que a pessoa pode ler/ouvir agora. O banco decide (RLS em story_contents + story_sample + Storage):
- *  - "full": texto completo, mídias (URLs assinadas por 1h), narração e som ambiente;
+ *  - "full": texto completo, mídias (URLs assinadas por 1h), narração, som ambiente, música da cena e onde a
+ *    cena íntima principal começa/termina (parágrafos e segundos da narração);
  *  - "sample": amostra (~25%, sem mídia nem áudio) e `ratio` = fração do texto completo que ela cobre;
  *  - null: não pode ler nada (não lançada, sem conta).
  * Se a interface achava "full" mas o banco negou (ex.: grátis do mês acabou agora), cai para a amostra.
  */
 export async function getStoryReading(storyId: string): Promise<StoryReading | null> {
   const supabase = await createClient();
-  const { data: content } = await supabase.from("story_contents").select("body").eq("story_id", storyId).maybeSingle();
+  const { data: content } = await supabase.from("story_contents").select("body, main_scene, listen_plan").eq("story_id", storyId).maybeSingle();
   if (content) {
     const [{ data: assets }, { data: story }] = await Promise.all([
       supabase.from("story_assets").select("*").eq("story_id", storyId),
@@ -382,9 +388,11 @@ export async function getStoryReading(storyId: string): Promise<StoryReading | n
     const resolved: Record<string, ResolvedStoryAsset> = {};
     for (const a of assets ?? []) {
       const url = urlFor(a.path);
-      if (url) resolved[a.id] = { kind: readerAssetKind(a.kind), url, caption: a.caption, ...(a.kind === "intimate_image" ? { intimate: true } : {}) };
+      // Música da cena não tem marcador no texto (vai em `musicUrl`); imagem do modo ouvir também não (vai em `listen`).
+      if (url && a.kind !== "music" && a.kind !== "listen_image") resolved[a.id] = { kind: readerAssetKind(a.kind), url, caption: a.caption, ...(a.kind === "intimate_image" ? { intimate: true } : {}) };
     }
     const ambient = (assets ?? []).find((a) => a.kind === "ambient");
+    const music = (assets ?? []).filter((a) => a.kind === "music").sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
     return {
       mode: "full",
       body: content.body,
@@ -393,6 +401,14 @@ export async function getStoryReading(storyId: string): Promise<StoryReading | n
       narrationUrl: story?.narration_path ? urlFor(story.narration_path) : null,
       narrationSeconds: story?.narration_seconds ?? null,
       ambientUrl: ambient ? urlFor(ambient.path) : null,
+      musicUrl: music ? urlFor(music.path) : null,
+      mainScene: resolveMainScene(content.main_scene, storyParagraphs(content.body), story?.narration_path),
+      listen: buildListenReading({
+        body: content.body,
+        assets: new Map((assets ?? []).flatMap((a) => (urlFor(a.path) ? [[a.id.toLowerCase(), { url: urlFor(a.path)!, kind: a.kind }] as const] : []))),
+        listenPlan: content.listen_plan,
+        narrationSeconds: story?.narration_path ? (story.narration_seconds ?? null) : null,
+      }),
     };
   }
   const { data: rows } = await supabase.rpc("story_sample", { p_story: storyId });
@@ -413,6 +429,23 @@ export type StoryReading =
       narrationUrl: string | null;
       narrationSeconds: number | null;
       ambientUrl: string | null;
+      /**
+       * Música instrumental da cena íntima principal (loop), ou null. Toca baixinho por cima do ambiente só
+       * durante a cena: fade-in em `mainScene.startSeconds` (ouvindo) ou ao chegar em `startParagraph`
+       * (lendo) e fade-out em `endSeconds`/depois de `endParagraph`.
+       */
+      musicUrl: string | null;
+      /** Onde a cena íntima principal começa e termina (parágrafos de storyParagraphs; segundos da narração atual). */
+      mainScene: ReaderMainScene | null;
+      /**
+       * Modo ouvir: imagens que passam sincronizadas com a narração, ou null quando a história não tem nenhuma.
+       * Junta as imagens do texto (`image`/`intimate_image`, no parágrafo do marcador) com as `listen_image`,
+       * por ordem de parágrafo. `paragraph` = parágrafo que a imagem ilustra (numeração de storyParagraphs);
+       * `atSeconds` = `paragraphSeconds[paragraph]` (null sem narração). `estimated` = tempos proporcionais ao
+       * tamanho do texto (narração gravada antes de medirmos); renarrar dá os tempos exatos. Imagens íntimas
+       * (`intimate`) vêm sem desfoque. Nunca existe na amostra.
+       */
+      listen: ListenReading | null;
     }
   | { mode: "sample"; body: string; ratio: number };
 

@@ -8,6 +8,49 @@ const PORT = Number(process.env.MOCK_VENICE_PORT || 4555);
 const WEBP = "UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAwA0JaQAA3AA/vuUAAA=";
 const MP3 = Buffer.from([0x49, 0x44, 0x33, 0x03, 0, 0, 0, 0, 0, 0, 0xff, 0xfb, 0x90, 0x64, ...new Array(400).fill(0)]);
 const polls = new Map();
+
+// WAV de "voz" falsa (como o xAI com response_format "wav": 16 bits, mono, 24 kHz): sobra de silêncio no
+// começo e no fim (como o modelo real), tom com duração proporcional ao texto e silêncio para cada
+// [pause] (0,9 s) / [long-pause] (1,2 s). Serve para provar a montagem (aparar, pausas, marcação da cena).
+function fakeSpeechWav(input) {
+  const SR = 24000;
+  const parts = [{ silence: 0.25 }];
+  for (const piece of input.split(/(\[long-pause\]|\[pause\])/)) {
+    if (piece === "[pause]") parts.push({ silence: 0.9 });
+    else if (piece === "[long-pause]") parts.push({ silence: 1.2 });
+    else {
+      const spoken = piece.replace(/<\/?[a-z-]+>|\[[a-z-]+\]/g, "").trim();
+      if (spoken) parts.push({ tone: Math.max(0.4, spoken.length / 15) });
+      else if (/\[(breath|sigh|moan|inhale|exhale)\]/.test(piece)) parts.push({ tone: 0.6 });
+    }
+  }
+  parts.push({ silence: 0.45 });
+  const total = Math.round(parts.reduce((n, p) => n + (p.tone ?? p.silence) * SR, 0));
+  const out = Buffer.alloc(44 + total * 2);
+  out.write("RIFF", 0);
+  out.writeUInt32LE(36 + total * 2, 4);
+  out.write("WAVEfmt ", 8);
+  out.writeUInt32LE(16, 16);
+  out.writeUInt16LE(1, 20);
+  out.writeUInt16LE(1, 22);
+  out.writeUInt32LE(SR, 24);
+  out.writeUInt32LE(SR * 2, 28);
+  out.writeUInt16LE(2, 32);
+  out.writeUInt16LE(16, 34);
+  out.write("data", 36);
+  out.writeUInt32LE(total * 2, 40);
+  let at = 44;
+  let phase = 0;
+  for (const p of parts) {
+    const n = Math.round((p.tone ?? p.silence) * SR);
+    for (let i = 0; i < n; i++, at += 2) {
+      const v = p.tone ? Math.round(7000 * Math.sin(phase)) : Math.round((Math.random() * 2 - 1) * 4); // ruído ~ -78 dB
+      phase += (2 * Math.PI * 180) / SR;
+      out.writeInt16LE(v, at);
+    }
+  }
+  return out;
+}
 // Imagem borrada (como a Venice com Safe Venice): cabeçalho x-venice-is-blurred: true.
 // MOCK_VENICE_BLUR="intimate:1,avatar:1" → a 1ª imagem íntima (safe_mode false) e o 1º avatar vêm borrados.
 // Use 99 para "sempre". Vazio = nunca.
@@ -101,14 +144,15 @@ createServer(async (req, res) => {
     const isBible = prompt.includes("Crie a bíblia");
     if (prompt.includes("Ache a PRINCIPAL cena de sexo")) {
       // Análise da cena íntima: cena começando em ~55% do texto (até 8 parágrafos depois), com efeitos das
-      // duas primeiras personagens e os momentos que viram imagem (1 ou 2).
+      // duas primeiras personagens e os momentos que viram imagem (1 ou 2). MOCK_VENICE_SCENE_LEN muda o tamanho da cena (padrão 8).
       const total = [...prompt.matchAll(/^\[(\d+)\] /gm)].length;
       const names = [...(prompt.match(/^Personagens: (.+)\.$/m)?.[1] ?? "").matchAll(/([^,(]+) \(\d+ anos\)/g)].map((m) => m[1].trim());
       const start = Math.floor(total * 0.55);
-      const end = Math.min(total - 1, start + 8);
-      const moan = prompt.includes('"moan" (gemido)');
-      // Sempre devolve gemido entre os sons (mesmo na leve/média) para provar que o servidor troca por suspiro.
-      const sounds = moan ? ["breath", "sigh", "moan", "moan", "exhale"] : ["breath", "sigh", "moan", "inhale", "exhale"];
+      const end = Math.min(total - 1, start + Number(process.env.MOCK_VENICE_SCENE_LEN || 8));
+      const moan = prompt.includes('"moan" (gemido');
+      // Sempre devolve gemido pleno entre os sons (mesmo na leve/média) para provar que o servidor troca por
+      // gemido suave; "exhale" (formato antigo) vira respiração.
+      const sounds = moan ? ["breath", "sigh", "moan", "moan_soft", "exhale"] : ["breath", "sigh", "moan", "moan_soft", "exhale"];
       const effects = Array.from({ length: 6 }, (_, i) => ({ paragraph: start + i, character: names[i % 2] ?? "narrador", sound: sounds[i % sounds.length] }));
       // Formato atual: "moments" (1 na leve/média; 2 na intensa, pedido com "EXATAMENTE 2 momentos").
       const two = prompt.includes("EXATAMENTE 2 momentos");
@@ -128,6 +172,28 @@ createServer(async (req, res) => {
         effects,
       };
       return json(res, { choices: [{ message: { content: JSON.stringify(content) }, finish_reason: "stop" }], cost: { usd: 0.003 } });
+    }
+    const listen = prompt.match(/devolva EXATAMENTE (\d+) momentos em "moments".*?parágrafo-alvo: ([\d, ]+)\./s);
+    if (listen) {
+      // Momentos das imagens do modo ouvir: um por parágrafo-alvo (com um desvio de ±1 para provar o ajuste do
+      // servidor); "intimate" dentro da cena principal quando o prompt a informa (média/intensa), senão "scene".
+      const targets = listen[2].split(",").map((n) => Number(n.trim())).filter(Number.isFinite);
+      const range = prompt.match(/A cena íntima principal vai dos parágrafos (\d+) a (\d+)/);
+      const [from, to] = range ? [Number(range[1]), Number(range[2])] : [1, 0];
+      const wide = process.env.MOCK_VENICE_LISTEN_ALL_INTIMATE === "1"; // força "intimate" em tudo (prova a conversão)
+      const moments = targets.map((t, i) => {
+        const paragraph = Math.max(0, t + (i % 3 === 1 ? 1 : 0));
+        const intimate = wide || (paragraph >= from && paragraph <= to);
+        return {
+          paragraph,
+          kind: intimate ? "intimate" : "scene",
+          prompt: intimate
+            ? `Two adult women entwined in bed, bare shoulders, candlelight, tender kiss, moment ${i + 1}`
+            : `Two adult women walking together by the sea at dusk, laughing, moment ${i + 1}`,
+        };
+      });
+      console.log(`  momentos do modo ouvir: alvos=${targets.join(",")} cena=${range ? `${from}-${to}` : "nenhuma"}`);
+      return json(res, { choices: [{ message: { content: JSON.stringify({ moments }) }, finish_reason: "stop" }], cost: { usd: 0.006 } });
     }
     if (prompt.includes("identificar quem diz cada fala")) {
       // Resolução de falantes ambíguos: devolve a primeira personagem para todas as falas pedidas.
@@ -157,7 +223,7 @@ createServer(async (req, res) => {
     const kind = body.safe_mode === false ? "intimate" : /profile portrait/i.test(body.prompt ?? "") ? "avatar" : "other";
     const blurred = (blurLeft[kind] ?? 0) > 0;
     if (blurred) blurLeft[kind]--;
-    console.log(`  image kind=${kind} model=${body.model} safe_mode=${body.safe_mode} blurred=${blurred}`);
+    console.log(`  image kind=${kind} model=${body.model} safe_mode=${body.safe_mode} aspect=${body.aspect_ratio ?? `${body.width}x${body.height}`} blurred=${blurred}`);
     res.writeHead(200, { "content-type": "application/json", "x-venice-is-blurred": String(blurred), "x-venice-is-content-violation": "false" });
     return res.end(JSON.stringify({ id: "img", images: Array.from({ length: body.variants ?? 1 }, () => WEBP) }));
   }
@@ -174,16 +240,29 @@ createServer(async (req, res) => {
       return res.end(JSON.stringify({ error: "Rate limit exceeded" }));
     }
     const tags = input.match(/\[(breath|inhale|exhale|sigh|moan)\]/g) ?? [];
-    console.log(`  speech voice=${body.voice} chars=${input.length} pausas=${pauses}${tags.length ? ` efeitos=${tags.join("")}` : ""}`);
+    const soft = input.includes("<soft>") ? " <soft>" : "";
+    console.log(`  speech voice=${body.voice} format=${body.response_format} chars=${input.length} pausas=${pauses}${soft}${tags.length ? ` efeitos=${tags.join("")} «${input.slice(0, 60)}»` : ""}`);
+    if (body.response_format === "wav") {
+      res.writeHead(200, { "content-type": "audio/wav", ...rate.headers });
+      return res.end(fakeSpeechWav(input));
+    }
     res.writeHead(200, { "content-type": "audio/mpeg", ...rate.headers });
     return res.end(MP3);
   }
-  if (path === "/audio/queue") return json(res, { model: body.model, queue_id: `q-${Date.now()}`, status: "QUEUED" });
+  if (path === "/audio/queue") {
+    // Como a Venice: campos que o modelo não aceita são recusados (additionalProperties: false por modelo).
+    const music = /music/.test(body.model ?? "");
+    if (body.force_instrumental !== undefined && body.model !== "elevenlabs-music") return json(res, { error: "force_instrumental not supported" }, 400);
+    if (body.loop !== undefined && body.model !== "elevenlabs-sound-effects-v2") return json(res, { error: "loop not supported" }, 400);
+    console.log(`  queue model=${body.model} seconds=${body.duration_seconds}${music ? ` música «${String(body.prompt).slice(0, 70)}…»` : ""}`);
+    return json(res, { model: body.model, queue_id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, status: "QUEUED" });
+  }
   if (path === "/audio/retrieve") {
     const count = (polls.get(body.queue_id) ?? 0) + 1;
     polls.set(body.queue_id, count);
     if (count < 2) return json(res, { status: "PROCESSING" });
-    res.writeHead(200, { "content-type": "audio/mpeg" });
+    // Sonilo devolve M4A (audio/mp4); os demais, MP3. Os bytes são de mentira (ninguém decodifica no servidor).
+    res.writeHead(200, { "content-type": /sonilo/.test(body.model ?? "") ? "audio/mp4" : "audio/mpeg" });
     return res.end(MP3);
   }
   if (path === "/audio/complete") return json(res, { ok: true });

@@ -27,6 +27,8 @@ const kindLabel = {
   chapter_image: "Imagem (modelo antigo)",
   narration: "Narração",
   ambient: "Som ambiente",
+  music: "Música da cena",
+  listen_images: "Imagens do modo ouvir",
 } as const;
 
 const statusIcon = {
@@ -82,9 +84,11 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
 
   const story = job.stories as unknown as { id: string; slug: string; title: string; tagline: string | null; cover_path: string | null; cover_alt: string | null; status: string } | null;
   // `models` é gravado junto com as configurações na criação do job (lib/ai/pipeline.ts).
-  const settings = job.settings as unknown as GenerationSettings & { models?: { tts?: string; text?: string; sfx?: string } };
-  // Gerações de uma etapa só sobre uma história pronta (renarrar / som ambiente): sem rascunho a revisar.
-  const singleStep = settings.narrationOnly ? "narration" : settings.ambientOnly ? "ambient" : null;
+  const settings = job.settings as unknown as GenerationSettings & { models?: { tts?: string; text?: string; sfx?: string; music?: string } };
+  // Gerações de uma etapa só sobre uma história pronta (renarrar / som ambiente / música da cena): sem rascunho a revisar.
+  const singleStep = settings.narrationOnly ? "narration" : settings.ambientOnly ? "ambient" : settings.musicOnly ? "music" : (settings as { listenImagesOnly?: boolean }).listenImagesOnly ? "listen" : null;
+  // Som ambiente e música voltam para a própria seção na página da história.
+  const backAnchor = singleStep === "ambient" ? "#ambiente" : singleStep === "music" ? "#musica" : singleStep === "listen" ? "#imagens" : "";
   const all = steps ?? [];
   const finished = all.filter((s) => s.status === "done" || s.status === "skipped").length;
   const failed = all.find((s) => s.status === "failed");
@@ -105,7 +109,7 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
         {story && <StoryCover story={story} sizes="220px" className="w-full max-w-[220px] ring-1 ring-line" />}
         <div className="space-y-4">
           <div>
-            <p className="text-xs font-semibold tracking-[0.2em] text-rose">{singleStep === "narration" ? "NOVA NARRAÇÃO" : singleStep === "ambient" ? "SOM AMBIENTE" : "RASCUNHO GERADO POR IA"}</p>
+            <p className="text-xs font-semibold tracking-[0.2em] text-rose">{singleStep === "narration" ? "NOVA NARRAÇÃO" : singleStep === "ambient" ? "SOM AMBIENTE" : singleStep === "music" ? "MÚSICA DA CENA" : singleStep === "listen" ? "IMAGENS DO MODO OUVIR" : "RASCUNHO GERADO POR IA"}</p>
             <h1 className="font-serif text-3xl text-cream">{story?.title ?? "Gerando…"}</h1>
             {story?.tagline && <p className="mt-1 text-muted">{story.tagline}</p>}
           </div>
@@ -115,6 +119,16 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
           {singleStep === "ambient" ? (
             <p className="text-xs text-muted">
               Só som ambiente · modelo: <code>{settings.models?.sfx ?? "padrão"}</code> · custo registrado:{" "}
+              <span className="whitespace-nowrap">US$ {Number(job.cost_usd).toFixed(3)}</span>
+            </p>
+          ) : singleStep === "listen" ? (
+            <p className="text-xs text-muted">
+              Só imagens do modo ouvir · modelo de imagem: <code>{(settings.models as { image?: string } | undefined)?.image ?? "padrão"}</code> · custo registrado:{" "}
+              <span className="whitespace-nowrap">US$ {Number(job.cost_usd).toFixed(3)}</span>
+            </p>
+          ) : singleStep === "music" ? (
+            <p className="text-xs text-muted">
+              Só música da cena · modelo: <code>{settings.models?.music ?? "padrão"}</code> · custo registrado:{" "}
               <span className="whitespace-nowrap">US$ {Number(job.cost_usd).toFixed(3)}</span>
             </p>
           ) : settings.narrationOnly ? (
@@ -193,7 +207,11 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
                   ? "Narração nova pronta e já no ar no lugar da antiga."
                   : singleStep === "ambient"
                     ? "Som ambiente pronto e já no ar na história."
-                    : "Pronta! Revise o texto, confira as vozes das personagens e agende o lançamento."}
+                    : singleStep === "music"
+                      ? "Música da cena pronta e já no ar: toca na cena principal para quem tem acesso completo."
+                      : singleStep === "listen"
+                        ? "Imagens do modo ouvir prontas: já passam junto com a narração para quem tem acesso completo."
+                        : "Pronta! Revise o texto, confira as vozes das personagens e agende o lançamento."}
               </p>
               <div className="flex flex-wrap gap-2">
                 {!singleStep && (
@@ -201,12 +219,12 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
                     Revisar texto
                   </Link>
                 )}
-                {singleStep !== "ambient" && (
+                {singleStep !== "ambient" && singleStep !== "music" && singleStep !== "listen" && (
                   <Link href={`/admin/historias/${story.id}#vozes`} className={buttonStyles.outline}>
                     Vozes
                   </Link>
                 )}
-                <Link href={`/admin/historias/${story.id}${singleStep === "ambient" ? "#ambiente" : ""}`} className={buttonStyles.primary}>
+                <Link href={`/admin/historias/${story.id}${backAnchor}`} className={buttonStyles.primary}>
                   {singleStep ? "Voltar para a história" : "Revisar e publicar"}
                 </Link>
               </div>

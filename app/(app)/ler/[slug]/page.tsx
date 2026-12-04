@@ -96,7 +96,7 @@ export default async function ReaderPage({ params, searchParams }: PageProps<"/l
         )}
       </header>
 
-      {reading.mode === "full" && (reading.narrationUrl || reading.ambientUrl) && (
+      {reading.mode === "full" && (reading.narrationUrl || reading.ambientUrl || (reading.musicUrl && reading.mainScene)) && (
         <div className="mb-10">
           <StoryAudio
             storyId={story.id!}
@@ -104,6 +104,10 @@ export default async function ReaderPage({ params, searchParams }: PageProps<"/l
             narrationSrc={reading.narrationUrl}
             narrationSeconds={reading.narrationSeconds}
             ambientSrc={reading.ambientUrl}
+            musicSrc={reading.musicUrl}
+            mainScene={reading.mainScene}
+            listen={reading.listen}
+            subtitle={protagonists.length ? `Com ${protagonists.map((c) => c.name).join(" e ")}` : null}
             startAt={progress?.audioSeconds ?? 0}
             autoPlay={sp.ouvir === "1"}
           />

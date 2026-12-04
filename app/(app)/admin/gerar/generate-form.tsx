@@ -3,6 +3,7 @@
 import { useActionState, useState } from "react";
 import { startGeneration } from "@/lib/actions/generation";
 import { estimateCostUsd, hasIntimateMedia, intimateImageCount } from "@/lib/ai/estimate";
+import { listenImagesNeeded } from "@/lib/ai/listen";
 import { maxMinutesFor, MIN_MINUTES, planParts, sceneImageFraction } from "@/lib/ai/length";
 import { wordsForMinutes } from "@/lib/story-text";
 import { buttonStyles, cx, FormMessage, Icon, inputStyles } from "@/components/ui";
@@ -22,6 +23,7 @@ export function GenerateForm({
   intimateImageModel,
   ttsModel,
   characters,
+  tags,
 }: {
   enabled: boolean;
   ambientSeconds: number;
@@ -32,9 +34,14 @@ export function GenerateForm({
   intimateImageModel: string;
   ttsModel: string;
   characters: { id: string; name: string; kind: "individual" | "couple"; status: "draft" | "published"; stories: number }[];
+  /** Tags de representação e estilo existentes (a intensidade tem campo próprio). */
+  tags: { slug: string; name: string; kind: "representation" | "style" }[];
 }) {
   const [state, action, pending] = useActionState(startGeneration, null);
   const [castIds, setCastIds] = useState<string[]>([]);
+  const [tagSlugs, setTagSlugs] = useState<string[]>([]);
+  // Representações que se contradizem (hétero com sáfico/lésbico/gay): não bloqueia, só avisa.
+  const tagConflict = tagSlugs.includes("hetero") && tagSlugs.some((s) => ["safico", "lesbico", "gay"].includes(s));
   const [opts, setOpts] = useState({ minutes: 10, images: true, narration: true, ambient: true });
   const [intensity, setIntensity] = useState<"leve" | "media" | "intensa">("media");
   const intimate = hasIntimateMedia(intensity);
@@ -53,6 +60,14 @@ export function GenerateForm({
   const minutesValid = Number.isInteger(typed) && typed >= MIN_MINUTES && typed <= MAX_MINUTES;
   const minutes = minutesValid ? typed : opts.minutes;
   const plan = planParts(minutes, intensity);
+  // Imagens extras do modo Ouvir (só com imagens + narração): ~1 por minuto, contando a de cena e as íntimas.
+  const listenCount = opts.images && opts.narration ? listenImagesNeeded(minutes, 1 + intimateCount) : 0;
+  const listenText =
+    listenCount > 0
+      ? `; mais ${listenCount} ${listenCount === 1 ? "imagem" : "imagens"} do modo Ouvir (~1 por minuto), espalhadas pela história`
+      : opts.images && !opts.narration
+        ? "; sem narração não há modo Ouvir, então não geramos as imagens extras"
+        : "";
   const cost = estimateCostUsd(
     { ...opts, minutes, ambientSeconds, intensity },
     { image: imageModel, tts: ttsModel, intimateImage: intimateImageModel },
@@ -141,6 +156,57 @@ export function GenerateForm({
             })}
           </div>
         </fieldset>
+      )}
+
+      {tags.length > 0 && (
+        <div className="space-y-4">
+          {(
+            [
+              ["representation", "Representação"],
+              ["style", "Estilo"],
+            ] as const
+          ).map(([kind, title]) => {
+            const group = tags.filter((t) => t.kind === kind);
+            if (!group.length) return null;
+            return (
+              <fieldset key={kind} className="space-y-2">
+                <legend className="mb-1 text-sm font-medium text-cream">{title}</legend>
+                <div className="flex flex-wrap gap-2">
+                  {group.map((t) => {
+                    const checked = tagSlugs.includes(t.slug);
+                    return (
+                      <label
+                        key={t.slug}
+                        className={cx(
+                          "flex min-h-9 cursor-pointer items-center gap-2 rounded-full border px-3 py-1 text-sm focus-within:outline focus-within:outline-2 focus-within:outline-rose",
+                          checked ? "border-rose bg-rose/15 text-cream" : "border-line text-cream",
+                        )}
+                      >
+                        <input
+                          type="checkbox"
+                          name="tag_slugs"
+                          value={t.slug}
+                          checked={checked}
+                          onChange={(e) => setTagSlugs(e.target.checked ? [...tagSlugs, t.slug] : tagSlugs.filter((x) => x !== t.slug))}
+                          className="sr-only"
+                        />
+                        {t.name}
+                      </label>
+                    );
+                  })}
+                </div>
+              </fieldset>
+            );
+          })}
+          <p className="text-xs text-muted">
+            Opcional. As tags marcadas orientam a história e ficam nela; a IA pode acrescentar outras, mas não remove estas.
+          </p>
+          {tagConflict && (
+            <p role="status" className="text-xs text-amber">
+              Hétero junto com sáfico, lésbico ou gay se contradiz. Confira se é isso mesmo (ex.: um grupo com vários casais).
+            </p>
+          )}
+        </div>
       )}
 
       <div className="grid gap-4 sm:grid-cols-2">
@@ -235,8 +301,8 @@ export function GenerateForm({
               "images",
               intimate ? `Imagens: cena, ${intimateLabel} do casal e avatares` : "Imagem de cena e avatares",
               intimate
-                ? `a cena entra ${sceneWhere} e ${intimateCount === 1 ? "a íntima entra no ponto da cena de sexo" : `as ${intimateCount} íntimas entram ao longo da cena de sexo`} (sempre fora da amostra grátis); cada personagem nova ganha um avatar`
-                : `a cena entra ${sceneWhere} (fora da amostra grátis); cada personagem nova ganha um avatar`,
+                ? `a cena entra ${sceneWhere} e ${intimateCount === 1 ? "a íntima entra no ponto da cena de sexo" : `as ${intimateCount} íntimas entram ao longo da cena de sexo`} (sempre fora da amostra grátis); cada personagem nova ganha um avatar${listenText}`
+                : `a cena entra ${sceneWhere} (fora da amostra grátis); cada personagem nova ganha um avatar${listenText}`,
             ],
             [
               "narration",

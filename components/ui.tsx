@@ -127,6 +127,14 @@ export function Icon({ name, className = "size-5" }: { name: IconName; className
       return <svg viewBox="0 0 24 24" {...common}><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4h4" /><text x="12" y="15.5" textAnchor="middle" fontSize="7.5" fill="currentColor" stroke="none" fontFamily="system-ui">15</text></svg>;
     case "forward-15":
       return <svg viewBox="0 0 24 24" {...common}><path d="M20 12a8 8 0 1 1-2.4-5.7M20 4v4h-4" /><text x="12" y="15.5" textAnchor="middle" fontSize="7.5" fill="currentColor" stroke="none" fontFamily="system-ui">15</text></svg>;
+    case "back-30":
+      return <svg viewBox="0 0 24 24" {...common}><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4h4" /><text x="12" y="15.5" textAnchor="middle" fontSize="7.5" fill="currentColor" stroke="none" fontFamily="system-ui">30</text></svg>;
+    case "forward-30":
+      return <svg viewBox="0 0 24 24" {...common}><path d="M20 12a8 8 0 1 1-2.4-5.7M20 4v4h-4" /><text x="12" y="15.5" textAnchor="middle" fontSize="7.5" fill="currentColor" stroke="none" fontFamily="system-ui">30</text></svg>;
+    case "x":
+      return <svg viewBox="0 0 24 24" {...common}><path d="M6 6l12 12M18 6 6 18" /></svg>;
+    case "image":
+      return <svg viewBox="0 0 24 24" {...common}><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="10" r="1.8" /><path d="m21 16-5-5-8 8" /></svg>;
     case "gift":
       return <svg viewBox="0 0 24 24" {...common}><rect x="3" y="8" width="18" height="4" rx="1" /><path d="M5 12v8h14v-8M12 8v12M12 8S10.5 3 8 4s0 4 4 4M12 8s1.5-5 4-4 0 4-4 4" /></svg>;
     case "calendar":
@@ -139,6 +147,8 @@ export function Icon({ name, className = "size-5" }: { name: IconName; className
       return <svg viewBox="0 0 24 24" {...common} fill="currentColor"><path d="M12 3.5l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z" /></svg>;
     case "eye":
       return <svg viewBox="0 0 24 24" {...common}><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></svg>;
+    case "music":
+      return <svg viewBox="0 0 24 24" {...common}><path d="M9 18V5l11-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="17" cy="16" r="3" /></svg>;
     case "eye-off":
       return <svg viewBox="0 0 24 24" {...common}><path d="M10.6 5.1A9.8 9.8 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-2.6 3.5M6.6 6.6C3.7 8.4 2 12 2 12s3.6 7 10 7a9.6 9.6 0 0 0 5.4-1.6" /><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2M3 3l18 18" /></svg>;
   }
@@ -147,4 +157,4 @@ export function Icon({ name, className = "size-5" }: { name: IconName; className
 export type IconName =
   | "search" | "bell" | "user" | "bookmark" | "bookmark-filled" | "arrow-right" | "arrow-left" | "arrow-down"
   | "lock" | "unlock" | "play" | "pause" | "book" | "refresh" | "check" | "headphones" | "home" | "sparkle" | "users" | "heart" | "heart-filled"
-  | "clock" | "back-15" | "forward-15" | "gift" | "calendar" | "mic" | "star" | "star-filled" | "eye" | "eye-off";
+  | "clock" | "back-15" | "forward-15" | "gift" | "calendar" | "mic" | "star" | "star-filled" | "eye" | "eye-off" | "music" | "back-30" | "forward-30" | "x" | "image";

@@ -1,0 +1,92 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
+import { requireAdmin } from "@/lib/data";
+import { createClient } from "@/lib/supabase/server";
+import { createListenImagesJob, listenImagesInfo } from "@/lib/ai/pipeline";
+import { veniceEnabled } from "@/lib/venice/client";
+
+// Imagens do modo ouvir de uma história existente ("Gerar mais imagens"). Escrito com a sessão do admin (RLS:
+// só admin cria gerações, grava story_assets/story_contents e sobe arquivos em story-media). Histórias
+// publicadas só mudam por esta ação.
+
+export type ListenImagesEstimate =
+  | {
+      ok: true;
+      /** Imagens novas que faltam para chegar a ~1 por minuto (mínimo 3). 0 = já tem o bastante. */
+      count: number;
+      /** Imagens que a história já tem no texto (cena e íntimas). */
+      existing: number;
+      /** Meta total de imagens do modo ouvir (round(minutos da narração), mínimo 3). */
+      target: number;
+      /** Minutos da narração gravada (ou estimados pelo tamanho do texto, se ainda não há narração). */
+      minutes: number;
+      /** Das novas, quantas devem ser íntimas (dentro da cena principal; média e intensa). */
+      intimate: number;
+      /** US$: chamada de texto dos momentos + imagens (cena e íntimas). Só referência. */
+      estimatedCostUsd: number;
+      /** Já existe uma geração de imagens do modo ouvir em andamento (gerar de novo devolve o mesmo jobId). */
+      runningJobId: string | null;
+    }
+  | { ok: false; error: string };
+
+/**
+ * Antes de gerar: quantas imagens faltam e quanto custa, para a confirmação do admin. Não cria nada.
+ * Erros: história inválida/inexistente; sem texto.
+ */
+export async function estimateListenImages(storyId: string): Promise<ListenImagesEstimate> {
+  await requireAdmin();
+  const parsed = z.uuid().safeParse(storyId);
+  if (!parsed.success) return { ok: false, error: "História inválida." };
+  const supabase = await createClient();
+  const { data: story } = await supabase.from("stories").select("id").eq("id", parsed.data).maybeSingle();
+  if (!story) return { ok: false, error: "História não encontrada." };
+  const info = await listenImagesInfo(supabase, parsed.data);
+  if (!info.hasText) return { ok: false, error: "A história ainda não tem texto." };
+  const { data: running } = await supabase.from("generation_jobs").select("id, settings").eq("story_id", parsed.data).eq("status", "running");
+  const pending = (running ?? []).find((j) => (j.settings as { listenImagesOnly?: boolean } | null)?.listenImagesOnly);
+  return {
+    ok: true,
+    count: info.needed,
+    existing: info.existing.length,
+    target: info.target,
+    minutes: Math.round(info.minutes * 10) / 10,
+    intimate: info.expectedIntimate,
+    estimatedCostUsd: info.estimatedCostUsd,
+    runningJobId: pending?.id ?? null,
+  };
+}
+
+export type ListenImagesActionResult =
+  | {
+      ok: true;
+      jobId: string;
+      /** US$ estimados (o mesmo de estimateListenImages). */
+      estimatedCostUsd: number;
+      /** Imagens novas que serão geradas. */
+      count: number;
+    }
+  | { ok: false; error: string };
+
+/**
+ * "Gerar mais imagens": cria uma geração só com o passo `listen_images` e devolve o `jobId`: a tela leva o admin
+ * para /admin/gerar/<jobId> (a mesma página que roda os passos; as imagens saem em lotes, ~1–3 min no total).
+ * Não mexe no texto nem na narração; história sem tempo por parágrafo ganha a estimativa (sem renarrar). As
+ * `listen_image` anteriores só são trocadas quando as novas ficam prontas. Já existe uma em andamento: devolve
+ * o mesmo `jobId` (não cobra de novo).
+ * Erros: sem VENICE_API_KEY; história inválida/inexistente; sem texto; "já tem imagens suficientes".
+ */
+export async function generateListenImages(storyId: string): Promise<ListenImagesActionResult> {
+  const viewer = await requireAdmin();
+  if (!veniceEnabled()) return { ok: false, error: "Configure VENICE_API_KEY no .env.local para gerar as imagens do modo ouvir." };
+  const parsed = z.uuid().safeParse(storyId);
+  if (!parsed.success) return { ok: false, error: "História inválida." };
+  try {
+    const { jobId, info } = await createListenImagesJob({ storyId: parsed.data, userId: viewer.id });
+    revalidatePath(`/admin/historias/${parsed.data}`);
+    return { ok: true, jobId, estimatedCostUsd: info.estimatedCostUsd, count: info.needed };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "Não foi possível iniciar as imagens do modo ouvir." };
+  }
+}

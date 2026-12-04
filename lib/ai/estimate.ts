@@ -3,6 +3,8 @@
 import { wordsForMinutes } from "@/lib/story-text";
 import { planParts } from "@/lib/ai/length";
 import { DEFAULT_INTIMATE_IMAGE_MODEL } from "@/lib/ai/models";
+import { DEFAULT_MUSIC_MODEL, DEFAULT_MUSIC_SECONDS, musicCostUsd } from "@/lib/ai/music";
+import { listenImagesNeeded } from "@/lib/ai/listen";
 import type { Intensity } from "@/lib/ai/prompts";
 
 const PRICES = {
@@ -11,12 +13,15 @@ const PRICES = {
   sfxPerSecond: 0.0023, // elevenlabs-sound-effects-v2
   // Análise da cena íntima (todas as intensidades): ~10–20k tokens de entrada (texto numerado) + ~1k de saída.
   intimateAnalysis: 0.008,
+  // Momentos das imagens do modo ouvir: texto numerado (~10–20k tokens de entrada) + ~1–2k de saída.
+  listenMoments: 0.01,
 };
 
 /**
- * Efeitos na narração dos trechos íntimos: tags do xAI ([sigh], [moan]…) nas falas das personagens. São
- * poucos caracteres (≈ 8 por efeito, até 16 efeitos) → custo desprezível (< US$ 0,003); não entra na conta.
- * Leve: poucos e suaves (respiração/suspiro); média sem gemido; intensa com gemido.
+ * Sons de prazer na narração dos trechos íntimos: tags do xAI ([breath], [sigh], [moan]) nas falas das
+ * personagens ou micro-vocalizações ("Hum… [moan]"). Poucos caracteres (≈ 15 por efeito, até 16 efeitos) e o
+ * embrulho <soft> das falas (13 caracteres por pedido de personagem, ~1–2 mil por história) → menos de
+ * US$ 0,03 por história; não entra na conta. Leve e média: suaves (gemido suave); intensa: com gemido.
  */
 export const INTIMATE_EFFECTS_MAX = { leve: 5, media: 8, intensa: 16 } as const;
 
@@ -80,7 +85,47 @@ export function imageCostUsd(model: string | undefined, count = 1) {
 /** Personagens novas que a estimativa assume quando não se sabe quantas a IA vai criar (avatares). */
 export const DEFAULT_NEW_CHARACTERS = 2;
 
-export type EstimateModels = { image?: string; tts?: string; /** Imagem íntima (padrão: seedream-v4). */ intimateImage?: string };
+export type EstimateModels = {
+  image?: string;
+  tts?: string;
+  /** Imagem íntima (padrão: seedream-v4). */
+  intimateImage?: string;
+  /** Música da cena (padrão: sonilo-v1-1-music). */
+  music?: string;
+};
+
+/**
+ * Música de fundo da cena íntima: vem com a opção de som ambiente, em toda intensidade com cena íntima.
+ * Padrão: DEFAULT_MUSIC_SECONDS (90 s) no modelo de música (sonilo ≈ US$ 0,26).
+ */
+export function sceneMusicCostUsd(o: { intensity?: string; ambient: boolean; musicSeconds?: number }, models: EstimateModels = {}) {
+  if (!o.ambient || !hasIntimateMedia(o.intensity)) return 0;
+  return musicCostUsd(o.musicSeconds ?? DEFAULT_MUSIC_SECONDS, models.music ?? DEFAULT_MUSIC_MODEL);
+}
+
+/**
+ * Quantas das imagens novas do modo ouvir devem cair na cena íntima principal (e viram `intimate`) quando ainda
+ * não se sabe onde ela fica: leve nenhuma; média ~30% do texto; intensa ~65% (INTENSA_ARC). Só para estimar custo.
+ */
+export function expectedIntimateListenImages(intensity: string | undefined, count: number) {
+  const share = intensity === "intensa" ? 0.65 : intensity === "media" ? 0.3 : 0;
+  return Math.min(Math.max(0, count), Math.round(Math.max(0, count) * share));
+}
+
+/**
+ * Custo das imagens novas do modo ouvir (1:1): a chamada de texto dos momentos + `count` imagens, das quais
+ * `intimateCount` no modelo da imagem íntima e o resto no modelo de cena (≈ US$ 0,03 cada no flux-2-pro).
+ * `count` 0 = 0.
+ */
+export function listenImagesCostUsd(o: { count: number; intimateCount?: number }, models: EstimateModels = {}) {
+  if (!(o.count > 0)) return 0;
+  const intimate = Math.min(o.count, Math.max(0, o.intimateCount ?? 0));
+  return (
+    PRICES.listenMoments +
+    imageCostUsd(models.image, o.count - intimate) +
+    imageCostUsd(models.intimateImage ?? DEFAULT_INTIMATE_IMAGE_MODEL, intimate)
+  );
+}
 
 /**
  * Todas as intensidades (leve, média, intensa) ganham imagem íntima do casal e efeitos na narração dos
@@ -91,11 +136,11 @@ export function hasIntimateMedia(intensity: string | undefined) {
 }
 
 /**
- * Custo extra da cena íntima: análise da cena (se houver imagens ou narração) + imagens íntimas (se houver
+ * Custo extra da cena íntima: análise da cena (se houver imagens, narração ou ambiente) + imagens íntimas (se houver
  * imagens): 1 na leve/média, 2 na intensa.
  */
-export function intimateCostUsd(o: { intensity?: string; images: boolean; narration: boolean }, models: EstimateModels = {}) {
-  if (!hasIntimateMedia(o.intensity) || !(o.images || o.narration)) return 0;
+export function intimateCostUsd(o: { intensity?: string; images: boolean; narration: boolean; ambient?: boolean }, models: EstimateModels = {}) {
+  if (!hasIntimateMedia(o.intensity) || !(o.images || o.narration || o.ambient)) return 0;
   return (
     PRICES.intimateAnalysis +
     (o.images ? imageCostUsd(models.intimateImage ?? DEFAULT_INTIMATE_IMAGE_MODEL, intimateImageCount(o.intensity)) : 0)
@@ -105,7 +150,7 @@ export function intimateCostUsd(o: { intensity?: string; images: boolean; narrat
 /**
  * Custo de gerar uma história de `minutes` minutos: bíblia + capa + partes do texto + (com imagens: avatares
  * das personagens novas + imagem de cena) + narração + ambiente + análise da cena íntima e imagens íntimas
- * do casal (1 na leve/média, 2 na intensa). `newCharacters`: quantas personagens novas
+ * do casal (1 na leve/média, 2 na intensa) + música da cena (com ambiente). `newCharacters`: quantas personagens novas
  * a IA deve criar (cada uma ganha 1 avatar); padrão DEFAULT_NEW_CHARACTERS.
  */
 export function estimateCostUsd(
@@ -115,6 +160,8 @@ export function estimateCostUsd(
     narration: boolean;
     ambient: boolean;
     ambientSeconds?: number;
+    /** Segundos da música da cena (padrão 90). */
+    musicSeconds?: number;
     newCharacters?: number;
     /** leve | media | intensa (somam a análise da cena e as imagens íntimas: 1 na leve/média, 2 na intensa). */
     intensity?: string;
@@ -132,6 +179,19 @@ export function estimateCostUsd(
     (o.images ? image + imageCostUsd(models.image, o.newCharacters ?? DEFAULT_NEW_CHARACTERS) : 0) +
     (o.narration ? ttsCostUsd(words * CHARS_PER_WORD, models.tts ?? "") : 0) +
     (o.ambient ? ambientCostUsd(o.ambientSeconds ?? 20) : 0) +
-    intimateCostUsd(o, models)
+    intimateCostUsd(o, models) +
+    sceneMusicCostUsd(o, models) +
+    newStoryListenImagesCostUsd({ minutes, intensity: o.intensity, images: o.images, narration: o.narration }, models)
   );
+}
+
+/**
+ * Imagens do modo ouvir de uma história NOVA (com imagens e narração): ~1 por minuto (mínimo 3) menos a de
+ * cena e as íntimas que a geração já faz.
+ */
+export function newStoryListenImagesCostUsd(o: { minutes: number; intensity?: string; images: boolean; narration: boolean }, models: EstimateModels = {}) {
+  if (!o.images || !o.narration) return 0;
+  const existing = 1 + intimateImageCount(o.intensity);
+  const count = listenImagesNeeded(o.minutes, existing);
+  return listenImagesCostUsd({ count, intimateCount: expectedIntimateListenImages(o.intensity, count) }, models);
 }

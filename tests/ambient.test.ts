@@ -27,7 +27,8 @@ describe("custo do som ambiente", () => {
   it("20 s ≈ US$ 0,046 e entra na estimativa da geração", () => {
     expect(ambientCostUsd(20)).toBeCloseTo(0.046, 4);
     expect(ambientCostUsd(-1)).toBe(0);
-    const base = { minutes: 5, images: false, narration: false, intensity: "leve" };
+    // Sem cena íntima (intensidade desconhecida): só o ambiente.
+    const base = { minutes: 5, images: false, narration: false, intensity: "outra" };
     expect(estimateCostUsd({ ...base, ambient: true }) - estimateCostUsd({ ...base, ambient: false })).toBeCloseTo(0.046, 4);
   });
 });
