@@ -4,6 +4,7 @@ import { APIError, createAuthMiddleware } from "better-auth/api";
 import { nextCookies } from "better-auth/next-js";
 import { authPool } from "@/lib/auth-db";
 import { trustedIpHeaders } from "@/lib/client-ip";
+import { signupsOpen, SIGNUPS_CLOSED_MESSAGE } from "@/lib/signups";
 import { buildSignUpMeta, SignUpRefusal } from "@/lib/auth-errors";
 
 /**
@@ -76,6 +77,8 @@ export const auth = betterAuth({
       },
       create: {
         before: async (user) => {
+          // Bloqueio no servidor: vale também para chamadas diretas a /api/auth/sign-up/email. Login e sessão não passam por aqui.
+          if (!signupsOpen()) throw new APIError("FORBIDDEN", { message: SIGNUPS_CLOSED_MESSAGE, code: "SIGNUPS_CLOSED" });
           try {
             const meta = buildSignUpMeta({ name: user.name, meta: (user as Record<string, unknown>).raw_user_meta_data });
             // Substitui o que veio do cliente: nada além das três chaves validadas chega ao banco.

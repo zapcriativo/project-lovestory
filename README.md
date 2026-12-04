@@ -18,6 +18,7 @@ pnpm dev             # http://localhost:3100
 ```
 
 - Banco: `psql` via `bash db/pg.sh psql` (container `entrelinhas_pg`); arquivos no S3 local, bucket `entrelinhas-media`.
+- Novos cadastros ficam **fechados** por padrão (`SIGNUPS_OPEN` vazio): a UI mostra "em breve" e o servidor recusa o cadastro; login inalterado. Para abrir localmente, `SIGNUPS_OPEN=true` ao subir o `pnpm dev`; em produção, defina `true` na Vercel e faça redeploy. `seed:users` insere direto no banco e não depende da flag.
 - Sem e-mail transacional: o login é e-mail + senha (Better Auth), sem confirmação por e-mail.
 
 ## Regras de negócio

@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { buttonStyles, Icon } from "@/components/ui";
+import { signupsOpen, SIGNUPS_CLOSED_SHORT } from "@/lib/signups";
 
 const points = [
   { title: "Histórias inteiras, para ler ou ouvir", text: "Contos completos, de poucos minutos a uma noite inteira, com narração e uma voz para cada personagem." },
@@ -8,6 +9,7 @@ const points = [
 ];
 
 export default function LandingPage() {
+  const open = signupsOpen();
   return (
     <div className="grid flex-1 items-center gap-12 py-8 lg:grid-cols-[1.1fr_1fr]">
       <section className="space-y-7">
@@ -19,13 +21,24 @@ export default function LandingPage() {
           Romance, desejo e encontros improváveis, em português, para ler de uma vez ou ouvir com a luz apagada.
         </p>
         <div className="flex flex-wrap gap-3">
-          <Link href="/cadastro" className={buttonStyles.primary}>
-            Criar conta grátis <Icon name="arrow-right" />
-          </Link>
+          {open ? (
+            <Link href="/cadastro" className={buttonStyles.primary}>
+              Criar conta grátis <Icon name="arrow-right" />
+            </Link>
+          ) : (
+            <button type="button" disabled aria-disabled="true" aria-describedby="cadastros-aviso" className={buttonStyles.primary}>
+              Cadastros em breve
+            </button>
+          )}
           <Link href="/entrar" className={buttonStyles.outline}>
             Já tenho conta
           </Link>
         </div>
+        {!open && (
+          <p id="cadastros-aviso" role="status" className="text-sm text-muted">
+            {SIGNUPS_CLOSED_SHORT}
+          </p>
+        )}
       </section>
 
       <section className="grid gap-4">

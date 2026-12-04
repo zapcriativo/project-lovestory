@@ -9,6 +9,7 @@ import { clientIpFromHeaders } from "@/lib/client-ip";
 import { signInErrorMessage, signUpErrorMessage } from "@/lib/auth-errors";
 import { AGE_GATE_COOKIE } from "@/lib/constants";
 import { isAdult } from "@/lib/age";
+import { signupsOpen, SIGNUPS_CLOSED_MESSAGE } from "@/lib/signups";
 
 /** `values`: campos NÃO sensíveis devolvidos para repreencher o formulário após erro (nunca a senha). */
 export type FormState = { error?: string; success?: string; values?: Record<string, string> } | null;
@@ -45,6 +46,7 @@ export async function signUp(_prev: FormState, formData: FormData): Promise<Form
     birth_date: text(formData, "birth_date"),
     terms: text(formData, "terms") === "on" ? "on" : "",
   };
+  if (!signupsOpen()) return { error: SIGNUPS_CLOSED_MESSAGE, values };
   const parsed = signUpSchema.safeParse(Object.fromEntries(formData));
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Confira os dados.", values };
   const { display_name, email, password, birth_date } = parsed.data;

@@ -151,6 +151,7 @@ Projeto na Vercel → **Settings** → **Environment Variables**. Marque como **
 | `S3_FORCE_PATH_STYLE` | `false` (Railway usa endereço virtual-hosted; `true` só se a aba Credentials disser path-style) | não |
 | `TRUST_PROXY` | `true` (a Vercel sobrescreve os cabeçalhos de IP; sem isso o limite de tentativas não enxerga o IP) | não |
 | `TRUSTED_IP_HEADER` | `x-real-ip` | não |
+| `SIGNUPS_OPEN` | Novos cadastros. Não defina (ou deixe vazio) = **fechado**: a landing e `/cadastro` mostram "cadastros em breve" e a API de cadastro recusa; quem já tem conta continua entrando. Para reabrir: defina `true` e faça redeploy | não |
 | `BILLING_PROVIDER` | `fake` **só em Preview**. Em **Production** o código **recusa** o provedor fake (`VERCEL_ENV=production`): a página de assinatura fica indisponível até existir um gateway real. Não force o fake em produção | não |
 | `PREMIUM_PRICE_CENTS` | Preço do Premium em centavos (ex.: `1990`) | não |
 | `VENICE_API_KEY` | Só se for gerar conteúdo **pela Vercel** (veja a seção 10; no MVP o recomendado é não colocar) | **sim** |

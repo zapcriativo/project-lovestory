@@ -1,5 +1,6 @@
 // Regras puras do cadastro/login (sem dependências de servidor): validação 18+/termos e mapeamento de erros.
 import { isAdult } from "@/lib/age";
+import { SIGNUPS_CLOSED_MESSAGE } from "@/lib/signups";
 
 export type SignUpMeta = { display_name: string; birth_date: string; terms_accepted: boolean };
 
@@ -44,6 +45,7 @@ export function signUpErrorMessage(e: unknown): string {
   if (e instanceof SignUpRefusal) return e.message;
   const err = (e ?? {}) as AuthErrorLike;
   const code = codeOf(e);
+  if (code === "SIGNUPS_CLOSED") return SIGNUPS_CLOSED_MESSAGE;
   if (code.startsWith("USER_ALREADY_EXISTS")) return "Já existe uma conta com este e-mail.";
   if (code === "PASSWORD_TOO_SHORT" || code === "PASSWORD_TOO_LONG") return "Escolha uma senha mais forte.";
   if (err.status === 429 || err.status === "TOO_MANY_REQUESTS") return "Muitas tentativas. Tente de novo em alguns minutos.";

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { signupsOpen } from "@/lib/signups";
 import { SignInForm } from "./sign-in-form";
 
 export const metadata: Metadata = { title: "Entrar" };
@@ -19,10 +20,16 @@ export default async function SignInPage({ searchParams }: PageProps<"/entrar">)
       )}
       <SignInForm next={typeof next === "string" ? next : ""} />
       <p className="text-sm text-muted">
-        Ainda não tem conta?{" "}
-        <Link href="/cadastro" className="font-medium text-rose hover:underline">
-          Criar conta grátis
-        </Link>
+        {signupsOpen() ? (
+          <>
+            Ainda não tem conta?{" "}
+            <Link href="/cadastro" className="font-medium text-rose hover:underline">
+              Criar conta grátis
+            </Link>
+          </>
+        ) : (
+          "Novos cadastros em breve."
+        )}
       </p>
     </div>
   );

@@ -8,6 +8,7 @@ if (!["127.0.0.1", "localhost"].includes(host)) throw new Error("Teste de integr
 process.env.DATABASE_URL = url;
 process.env.BETTER_AUTH_SECRET = "segredo-de-teste-local-com-mais-de-32-caracteres";
 process.env.BETTER_AUTH_URL = "http://localhost:3100";
+process.env.SIGNUPS_OPEN = "true"; // os testes de cadastro abaixo precisam dele aberto; o bloco "cadastros fechados" fecha por conta própria
 
 const svcUrl = process.env.SEED_SERVICE_DATABASE_URL || "postgres://app_service:dev-service-local@127.0.0.1:56432/entrelinhas";
 const run = Date.now();
@@ -99,6 +100,57 @@ describe("cadastro", () => {
         JSON.stringify({ birth_date: "2015-01-01", terms_accepted: true }),
       ]),
     ).rejects.toMatchObject({ code: "P0001" });
+  });
+});
+
+describe("cadastros fechados (SIGNUPS_OPEN != true)", () => {
+  const withSignups = async (value: string | undefined, fn: () => Promise<void>) => {
+    const old = process.env.SIGNUPS_OPEN;
+    if (value === undefined) delete process.env.SIGNUPS_OPEN;
+    else process.env.SIGNUPS_OPEN = value;
+    try {
+      await fn();
+    } finally {
+      process.env.SIGNUPS_OPEN = old;
+    }
+  };
+
+  it("a API do Better Auth recusa o cadastro (FORBIDDEN/SIGNUPS_CLOSED) e nada é gravado", async () => {
+    for (const v of [undefined, "", "false", "1"]) {
+      await withSignups(v, async () => {
+        await expect(signUp("fechado")).rejects.toMatchObject({ status: "FORBIDDEN", body: { code: "SIGNUPS_CLOSED" } });
+      });
+    }
+    expect(await userRows("fechado")).toHaveLength(0);
+  });
+
+  it("o endpoint HTTP /api/auth/sign-up/email também recusa", async () => {
+    await withSignups(undefined, async () => {
+      const res = await auth.handler(
+        new Request("http://localhost:3100/api/auth/sign-up/email", {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: "http://localhost:3100" },
+          body: JSON.stringify({ email: email("http"), password: PASSWORD, name: "Teste", raw_user_meta_data: { birth_date: "1990-01-01", terms_accepted: true } }),
+        }),
+      );
+      expect(res.status).toBe(403);
+      expect((await res.json()).code).toBe("SIGNUPS_CLOSED");
+    });
+    expect(await userRows("http")).toHaveLength(0);
+  });
+
+  it("quem já tem conta continua entrando com o cadastro fechado", async () => {
+    await withSignups(undefined, async () => {
+      const res = await auth.api.signInEmail({ body: { email: email("ok"), password: PASSWORD }, asResponse: true });
+      expect(res.status).toBe(200);
+    });
+  });
+
+  it("com SIGNUPS_OPEN=true o cadastro volta a funcionar", async () => {
+    await withSignups("true", async () => {
+      const res = await signUp("reaberto");
+      expect(res.user.email).toBe(email("reaberto"));
+    });
   });
 });
 
