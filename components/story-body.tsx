@@ -1,12 +1,44 @@
 /* eslint-disable @next/next/no-img-element -- URLs assinadas e temporárias; não passam pelo otimizador. */
+import { Fragment } from "react";
+import Link from "next/link";
 import type { Block } from "@/lib/story-text";
+import type { InlineImage } from "@/lib/data";
 import { AudioPlayer } from "@/components/audio-player";
 import { IntimateImage } from "@/components/intimate-image";
+import { Icon } from "@/components/ui";
 
 /** `intimate`: imagem íntima do casal — aparece desfocada até a leitora tocar para ver. */
 export type ResolvedAsset = { kind: "image" | "audio" | "ambient"; url: string; caption: string | null; intimate?: boolean };
 
-export function StoryBody({ blocks, assets }: { blocks: Block[]; assets: Record<string, ResolvedAsset> }) {
+/** Imagem do modo ouvir no meio do texto, quadrada 1:1, logo depois do parágrafo que ela ilustra. */
+function InlineImageFigure({ image }: { image: InlineImage }) {
+  if (image.locked || !image.url) {
+    // Íntima sem acesso completo: só o cadeado, nunca o arquivo.
+    return (
+      <figure className="my-8 -mx-4 font-sans md:mx-0">
+        <div className="flex aspect-square w-full flex-col items-center justify-center gap-3 bg-wine px-6 text-center md:rounded-2xl">
+          <Icon name="lock" className="size-8 text-amber" />
+          <p className="text-sm text-cream/90">Vire Premium para desbloquear a imagem</p>
+          <Link href="/assinatura" className="text-sm font-semibold text-rose underline underline-offset-4 hover:text-cream">
+            Ver a assinatura
+          </Link>
+        </div>
+      </figure>
+    );
+  }
+  if (image.kind === "intimate") return <IntimateImage src={image.url} caption={null} />;
+  return (
+    <figure className="my-8 -mx-4 md:mx-0">
+      <img src={image.url} alt="Ilustração da história" loading="lazy" className="aspect-square w-full bg-wine object-cover md:rounded-2xl" />
+    </figure>
+  );
+}
+
+/**
+ * `inline`: imagens do modo ouvir sem marcador no texto (na amostra, todas as que vierem). As com marcador
+ * {{asset}} já saem pelo `assets`, então a página não as repete aqui.
+ */
+export function StoryBody({ blocks, assets, inline = [] }: { blocks: Block[]; assets: Record<string, ResolvedAsset>; inline?: InlineImage[] }) {
   // Ordem das imagens íntimas no texto (a intensa tem 2): o selo mostra "1 de 2", "2 de 2".
   const intimateIds = blocks.flatMap((b) => (b.type === "asset" && assets[b.id]?.kind === "image" && assets[b.id]?.intimate ? [b.id] : []));
   // Numeração dos parágrafos igual à de storyParagraphs (lib/story-text.ts): parágrafos e intertítulos com texto.
@@ -19,6 +51,23 @@ export function StoryBody({ blocks, assets }: { blocks: Block[]; assets: Record<
   return (
     <>
       {blocks.map((block, i) => {
+        const node = renderBlock(block, i);
+        const n = paragraphIndex[i];
+        const extra = n === undefined ? [] : inline.filter((img) => img.paragraph === n);
+        if (!extra.length) return node;
+        return (
+          <Fragment key={i}>
+            {node}
+            {extra.map((img) => (
+              <InlineImageFigure key={img.assetId} image={img} />
+            ))}
+          </Fragment>
+        );
+      })}
+    </>
+  );
+
+  function renderBlock(block: Block, i: number) {
         switch (block.type) {
           case "hr":
             return <hr key={i} />;
@@ -60,7 +109,5 @@ export function StoryBody({ blocks, assets }: { blocks: Block[]; assets: Record<
             );
           }
         }
-      })}
-    </>
-  );
+  }
 }

@@ -5,6 +5,7 @@ import { planParts } from "@/lib/ai/length";
 import { DEFAULT_INTIMATE_EDIT_MODEL, DEFAULT_SCENE_IMAGE_MODEL } from "@/lib/ai/models";
 import { DEFAULT_MUSIC_MODEL, DEFAULT_MUSIC_SECONDS, musicCostUsd } from "@/lib/ai/music";
 import { listenImagesNeeded } from "@/lib/ai/listen";
+import { DEFAULT_ACTS_COUNT, MAX_ACTS } from "@/lib/ai/acts";
 import type { Intensity } from "@/lib/ai/prompts";
 
 const PRICES = {
@@ -25,12 +26,17 @@ const PRICES = {
  */
 export const INTIMATE_EFFECTS_MAX = { leve: 5, media: 8, intensa: 16 } as const;
 
-/** Imagens íntimas por intensidade (decisão de produto, dez/2026): leve e média 1; intensa 2, dentro da cena. */
-export const INTIMATE_IMAGE_COUNT = { leve: 1, media: 1, intensa: 2 } as const;
-
-/** Quantas imagens íntimas a geração cria para a intensidade (desconhecida: 0). */
-export function intimateImageCount(intensity: string | undefined): number {
-  return INTIMATE_IMAGE_COUNT[intensity as keyof typeof INTIMATE_IMAGE_COUNT] ?? 0;
+/**
+ * Quantas imagens íntimas uma geração NOVA cria (decisão de produto, dez/2026): leve 1 (sugestiva); média e intensa 1
+ * POR ATO escolhido no formulário (`acts` = quantos atos; sem escolha, os DEFAULT_ACTS_COUNT sorteados; no máximo
+ * MAX_ACTS). Intensidade desconhecida: 0. Histórias antigas (sem atos) seguem o que já têm: ver imageCount em
+ * lib/ai/intimate.ts.
+ */
+export function intimateImageCount(intensity: string | undefined, acts?: number): number {
+  if (intensity === "leve") return 1;
+  if (intensity !== "media" && intensity !== "intensa") return 0;
+  const n = Number.isFinite(acts) && (acts as number) > 0 ? Math.round(acts as number) : DEFAULT_ACTS_COUNT;
+  return Math.max(1, Math.min(MAX_ACTS, n));
 }
 
 /** US$ por imagem (resolução padrão). */
@@ -151,21 +157,22 @@ export function hasIntimateMedia(intensity: string | undefined) {
 
 /**
  * Custo extra da cena íntima: análise da cena (se houver imagens, narração ou ambiente) + imagens íntimas (se houver
- * imagens): 1 na leve/média, 2 na intensa.
+ * imagens): 1 na leve; na média e na intensa, 1 por ato (`acts`; padrão DEFAULT_ACTS_COUNT).
  */
-export function intimateCostUsd(o: { intensity?: string; images: boolean; narration: boolean; ambient?: boolean }, models: EstimateModels = {}) {
+export function intimateCostUsd(o: { intensity?: string; images: boolean; narration: boolean; ambient?: boolean; acts?: number }, models: EstimateModels = {}) {
   if (!hasIntimateMedia(o.intensity) || !(o.images || o.narration || o.ambient)) return 0;
   return (
     PRICES.intimateAnalysis +
-    (o.images ? intimateUnitCost(models, intimateImageCount(o.intensity)) : 0)
+    (o.images ? intimateUnitCost(models, intimateImageCount(o.intensity, o.acts)) : 0)
   );
 }
 
 /**
  * Custo de gerar uma história de `minutes` minutos: bíblia + capa + partes do texto + (com imagens: avatares
  * das personagens novas + imagem de cena) + narração + ambiente + análise da cena íntima e imagens íntimas
- * do casal (1 na leve/média, 2 na intensa) + música da cena (com ambiente). `newCharacters`: quantas personagens novas
- * a IA deve criar (cada uma ganha 1 avatar); padrão DEFAULT_NEW_CHARACTERS.
+ * do casal (1 na leve; 1 por ato na média/intensa) + música da cena (com ambiente) + imagens extras do modo ouvir.
+ * `newCharacters`: quantas personagens novas a IA deve criar (cada uma ganha 1 avatar); padrão DEFAULT_NEW_CHARACTERS.
+ * `acts`: quantos atos/posições foram escolhidos (padrão DEFAULT_ACTS_COUNT, o sorteio).
  */
 export function estimateCostUsd(
   o: {
@@ -177,8 +184,10 @@ export function estimateCostUsd(
     /** Segundos da música da cena (padrão 90). */
     musicSeconds?: number;
     newCharacters?: number;
-    /** leve | media | intensa (somam a análise da cena e as imagens íntimas: 1 na leve/média, 2 na intensa). */
+    /** leve | media | intensa (somam a análise da cena e as imagens íntimas: 1 na leve, 1 por ato na média/intensa). */
     intensity?: string;
+    /** Quantos atos/posições da cena íntima (média/intensa: 1 imagem íntima por ato). Padrão: DEFAULT_ACTS_COUNT. */
+    acts?: number;
   },
   models: EstimateModels = {},
 ) {
@@ -195,17 +204,24 @@ export function estimateCostUsd(
     (o.ambient ? ambientCostUsd(o.ambientSeconds ?? 20) : 0) +
     intimateCostUsd(o, models) +
     sceneMusicCostUsd(o, models) +
-    newStoryListenImagesCostUsd({ minutes, intensity: o.intensity, images: o.images, narration: o.narration }, models)
+    newStoryListenImagesCostUsd({ minutes, intensity: o.intensity, images: o.images, narration: o.narration, acts: o.acts }, models)
   );
 }
 
 /**
- * Imagens do modo ouvir de uma história NOVA (com imagens e narração): ~1 por minuto (mínimo 3) menos a de
- * cena e as íntimas que a geração já faz.
+ * Quantas imagens extras do modo ouvir uma história NOVA ganha (com imagens e narração): ~1 por minuto (mínimo 3)
+ * menos a de cena e as íntimas (1 na leve; 1 por ato na média/intensa). Se as imagens de ato já passam da conta, 0.
  */
-export function newStoryListenImagesCostUsd(o: { minutes: number; intensity?: string; images: boolean; narration: boolean }, models: EstimateModels = {}) {
+export function newStoryListenImagesCount(o: { minutes: number; intensity?: string; images: boolean; narration: boolean; acts?: number }) {
   if (!o.images || !o.narration) return 0;
-  const existing = 1 + intimateImageCount(o.intensity);
-  const count = listenImagesNeeded(o.minutes, existing);
-  return listenImagesCostUsd({ count, intimateCount: expectedIntimateListenImages(o.intensity, count) }, models);
+  return listenImagesNeeded(o.minutes, 1 + intimateImageCount(o.intensity, o.acts));
+}
+
+/**
+ * Custo das imagens extras do modo ouvir de uma história NOVA (newStoryListenImagesCount). Todas são de cena (flux):
+ * na média/intensa cada ato já tem a sua imagem íntima, então as extras não repetem a cena de sexo; na leve não há
+ * imagem íntima no modo ouvir.
+ */
+export function newStoryListenImagesCostUsd(o: { minutes: number; intensity?: string; images: boolean; narration: boolean; acts?: number }, models: EstimateModels = {}) {
+  return listenImagesCostUsd({ count: newStoryListenImagesCount(o), intimateCount: 0 }, models);
 }

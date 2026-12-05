@@ -1,7 +1,8 @@
 // Cena íntima das histórias (leve, média e intensa): análise (onde está, quem participa, momentos que viram
 // imagem, pontos de efeito sonoro), posição das imagens íntimas e efeitos na narração. Regras puras, testáveis.
-// Leve e média: 1 imagem e efeitos suaves (respiração, suspiro e gemido SUAVE de prazer); intensa: 2 imagens
-// dentro da cena e gemidos.
+// Imagens íntimas (dez/2026): leve 1 (sugestiva); média e intensa 1 POR ATO escolhido pelo admin (lib/ai/acts.ts),
+// cada uma no parágrafo em que o seu ato acontece. Histórias antigas, sem atos: média 1, intensa 2.
+// Efeitos: leve e média suaves (respiração, suspiro e gemido SUAVE de prazer); intensa com gemidos.
 //
 // Efeitos na narração (xAI TTS, tts-xai-v1): tags não verbais [breath], [inhale], [exhale], [sigh]
 // (documentadas), [moan] (não documentada, sai como gemido curto) e as de embrulho <soft>, <whisper>, <slow>.
@@ -18,7 +19,7 @@ import type { Intensity } from "@/lib/ai/prompts";
 import type { NarrationSegment } from "@/lib/story-text";
 import { INTIMATE_EFFECTS_MAX, intimateImageCount } from "@/lib/ai/estimate";
 import { choosePoses } from "@/lib/ai/poses";
-import { actForImage, preferredPosesForImages } from "@/lib/ai/acts";
+import { actForImage, MAX_ACTS, posesForAct, preferredPosesForImages } from "@/lib/ai/acts";
 
 // Catálogo de posições das imagens íntimas (poses.ts): re-exportado aqui, onde o resto da cena íntima mora.
 export { choosePoses, INTIMATE_POSES, isPoseId, pickPose, poseCatalogText, poseDescription, posesFor, type IntimatePose } from "@/lib/ai/poses";
@@ -116,8 +117,25 @@ export function maxEffects(intensity: Intensity): number {
   return INTIMATE_EFFECTS_MAX[intensity] ?? 0;
 }
 
-/** Imagens íntimas pedidas na análise: leve/média 1, intensa 2. */
-export const imageCount = (intensity: Intensity) => intimateImageCount(intensity);
+/** Imagens íntimas das histórias sem atos (geradas antes da escolha de atos): média 1, intensa 2. */
+const LEGACY_IMAGE_COUNT: Partial<Record<Intensity, number>> = { media: 1, intensa: 2 };
+
+/**
+ * Média/intensa com atos escolhidos: uma imagem íntima POR ATO (decisão de produto, dez/2026), cada uma retratando o
+ * seu ato. Leve nunca (1 imagem sugestiva só).
+ */
+export const imagesPerAct = (intensity: Intensity | string | undefined, acts: readonly string[] | undefined) =>
+  (intensity === "media" || intensity === "intensa") && (acts?.length ?? 0) > 0;
+
+/**
+ * Imagens íntimas pedidas na análise da cena: leve 1; média/intensa 1 por ato (até MAX_ACTS); sem atos (histórias
+ * antigas): média 1, intensa 2. Intensidade desconhecida: 0.
+ */
+export function imageCount(intensity: Intensity, acts: readonly string[] = []): number {
+  if (!intimateImageCount(intensity)) return 0;
+  if (imagesPerAct(intensity, acts)) return Math.min(MAX_ACTS, acts.length);
+  return LEGACY_IMAGE_COUNT[intensity] ?? 1;
+}
 
 const ANCHOR_LENGTH = 60;
 export const anchorOf = (paragraph: string) => foldText(paragraph).replace(/\s+/g, " ").trim().slice(0, ANCHOR_LENGTH);
@@ -134,7 +152,7 @@ type RawAnalysis = {
   participants?: unknown[];
   /** Formato antigo (1 imagem): descrição solta. */
   image_prompt?: string;
-  /** Formato atual: momentos que viram imagem (1 na leve/média, 2 na intensa). */
+  /** Formato atual: momentos que viram imagem (leve 1; 1 por ato na média/intensa; sem atos, 1 ou 2). */
   moments?: { paragraph?: number; image_prompt?: string; pose?: string; act?: string }[];
   effects?: { paragraph?: number; character?: string; sound?: string }[];
 };
@@ -181,7 +199,9 @@ export function normalizeIntimateAnalysis(raw: RawAnalysis, paragraphs: string[]
     effects.push({ paragraph: p, anchor: anchorOf(paragraphs[p]), character, sound });
   }
 
-  const moments = normalizeMoments(raw, paragraphs, start, end, imageCount(intensity), participants.length || cast.length, acts);
+  const moments = imagesPerAct(intensity, acts)
+    ? normalizeActMoments(raw, paragraphs, start, end, acts.slice(0, MAX_ACTS), participants.length || cast.length)
+    : normalizeMoments(raw, paragraphs, start, end, imageCount(intensity, acts), participants.length || cast.length, acts);
   return {
     found: true,
     intensity,
@@ -235,6 +255,55 @@ function normalizeMoments(raw: RawAnalysis, paragraphs: string[], start: number,
 }
 
 /**
+ * Um momento POR ATO (média/intensa com atos), na ordem dos atos: o momento k mostra o ato k. O momento da IA de cada
+ * ato é o que traz o id dele (`act`); sem isso, o da mesma posição na lista; sem nenhum, a descrição de outro. O
+ * parágrafo é o que a IA indicou para aquele ato, se estiver dentro da cena; senão a fração k da cena (sceneSlot).
+ * Em ordem e sem repetir parágrafo (quando a cena comporta). A pose de cada imagem vem das poses do ato (lib/ai/acts.ts)
+ * e é diferente das outras.
+ */
+function normalizeActMoments(raw: RawAnalysis, paragraphs: string[], start: number, end: number, acts: readonly string[], people?: number): IntimateMoment[] {
+  const count = acts.length;
+  if (!count) return [];
+  const given = (Array.isArray(raw.moments) ? raw.moments : [])
+    .map((m) => ({
+      paragraph: Number(m?.paragraph),
+      prompt: String(m?.image_prompt ?? "").trim(),
+      pose: typeof m?.pose === "string" ? m.pose : "",
+      act: typeof m?.act === "string" ? m.act.trim() : "",
+    }))
+    .filter((m) => m.prompt);
+  const fallbackPrompt = given[0]?.prompt ?? String(raw.image_prompt ?? "").trim();
+  const used = new Set<number>();
+  // 1º: o momento que diz o id do ato; 2º: o da mesma posição que não disse um ato da lista; 3º: qualquer um que sobrou.
+  const picked = acts.map((act) => {
+    const i = given.findIndex((g, j) => !used.has(j) && g.act === act);
+    if (i !== -1) used.add(i);
+    return i;
+  });
+  picked.forEach((i, k) => {
+    if (i !== -1) return;
+    const same = given[k] && !used.has(k) && !acts.includes(given[k].act) ? k : given.findIndex((g, j) => !used.has(j) && !acts.includes(g.act));
+    if (same !== -1) {
+      used.add(same);
+      picked[k] = same;
+    }
+  });
+  const chosen = picked.map((i) => (i === -1 ? undefined : given[i]));
+  const poses = choosePoses({ count, requested: chosen.map((m) => m?.pose), people, preferred: acts.map((id) => [...posesForAct(id)]) });
+  const out: { paragraph: number; prompt: string; pose: string; act: string }[] = [];
+  acts.forEach((act, k) => {
+    const m = chosen[k];
+    const slot = sceneSlot(start, end, k, count);
+    const inScene = m && Number.isFinite(m.paragraph) && m.paragraph >= start && m.paragraph <= end;
+    let paragraph = inScene ? Math.round(m.paragraph) : slot;
+    const prev = out[out.length - 1];
+    if (prev && paragraph <= prev.paragraph) paragraph = Math.min(end, Math.max(slot, prev.paragraph + 1));
+    out.push({ paragraph, prompt: m?.prompt || given[given.length - 1]?.prompt || fallbackPrompt, pose: poses[k], act });
+  });
+  return out.map((m) => ({ ...m, anchor: anchorOf(paragraphs[m.paragraph] ?? "") }));
+}
+
+/**
  * Momentos de um resultado salvo de `intimate_scene`. Resultados antigos (sem `moments`) viram um momento
  * só, no começo da cena, com a descrição de `imagePrompt`.
  */
@@ -282,11 +351,13 @@ export function intimateImageParagraph(o: { start: number; end: number; total: n
 
 /**
  * Onde entram as imagens íntimas (depois de quais parágrafos), em ordem crescente e sem repetir.
- *  - 1 imagem (leve/média e histórias antigas): intimateImageParagraph (começo da cena), como sempre.
- *  - 2 imagens (intensa): nos parágrafos dos momentos (`wanted`, já relocalizados no texto atual; -1 = não
- *    achou → terço da cena), sempre DEPOIS da amostra grátis, dentro da cena quando der, longe da imagem
- *    suave (ao menos um parágrafo entre elas) e com ao menos um parágrafo entre as duas íntimas. Cena curta
- *    demais para separar: a 2ª vai para o parágrafo seguinte; sem parágrafo seguinte, fica uma imagem só.
+ *  - 1 imagem (leve e histórias antigas): intimateImageParagraph (começo da cena), como sempre.
+ *  - 2 ou mais (1 por ato na média/intensa; 2 na intensa antiga): nos parágrafos dos momentos (`wanted`, já
+ *    relocalizados no texto atual; -1 = não achou → a fração k da cena), sempre DEPOIS da amostra grátis, dentro da
+ *    cena quando der, longe da imagem suave (ao menos um parágrafo entre elas) e com ao menos um parágrafo entre duas
+ *    íntimas. Se a cena não comporta todas assim, aceita íntimas em parágrafos seguidos; ainda sem lugar, as últimas vão
+ *    para os parágrafos logo depois da cena; sem parágrafo nenhum, ficam de fora (as do fim da lista: o índice de cada
+ *    posição continua batendo com o do momento).
  */
 export function intimateImageParagraphs(o: {
   wanted: number[];
@@ -303,24 +374,35 @@ export function intimateImageParagraphs(o: {
   const lo = Math.max(0, Math.min(last, Math.max(o.start, o.sampleParagraphs)));
   const hi = Math.max(lo, Math.min(last, o.end));
   const nearScene = (p: number) => o.sceneImageAfter >= 0 && Math.abs(p - o.sceneImageAfter) <= 1;
-  const out: number[] = [];
-  o.wanted.forEach((w, k) => {
-    let p = w >= lo && w <= hi ? w : Math.max(lo, sceneSlot(o.start, o.end, k, count));
-    const prev = out[out.length - 1];
-    const min = prev === undefined ? lo : prev + 2;
-    if (p < min) p = min;
-    if (nearScene(p)) {
-      const after = o.sceneImageAfter + 2;
-      const before = o.sceneImageAfter - 2;
-      if (after <= Math.max(hi, min)) p = Math.max(p, after);
-      else if (before >= min) p = before;
+  // `gap`: distância mínima entre duas íntimas (2 = um parágrafo no meio; 1 = seguidas). `strict`: não sai da cena.
+  const place = (gap: number, strict: boolean): number[] => {
+    const out: number[] = [];
+    for (const [k, w] of o.wanted.entries()) {
+      let p = w >= lo && w <= hi ? w : Math.max(lo, sceneSlot(o.start, o.end, k, count));
+      const prev = out[out.length - 1];
+      const min = prev === undefined ? lo : prev + gap;
+      if (p < min) p = min;
+      if (nearScene(p)) {
+        const after = o.sceneImageAfter + 2;
+        const before = o.sceneImageAfter - 2;
+        if (after <= Math.max(hi, min)) p = Math.max(p, after);
+        else if (before >= min) p = before;
+      }
+      if (p > hi) {
+        if (strict) break;
+        p = prev === undefined ? hi : Math.max(prev + 1, Math.min(hi, p));
+      }
+      p = Math.min(last, p);
+      if (prev !== undefined && p <= prev) break; // sem lugar: as que faltam ficam de fora
+      out.push(p);
     }
-    if (p > hi) p = prev === undefined ? hi : Math.max(prev + 1, Math.min(hi, p));
-    p = Math.min(last, p);
-    if (prev !== undefined && p <= prev) return; // sem lugar: fica uma imagem a menos
-    out.push(p);
-  });
-  return out;
+    return out;
+  };
+  const roomy = place(2, true);
+  if (roomy.length === count) return roomy;
+  const tight = place(1, true);
+  if (tight.length === count) return tight;
+  return place(2, false);
 }
 
 /**

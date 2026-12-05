@@ -123,7 +123,10 @@ export default async function ReaderPage({ params, searchParams }: PageProps<"/l
 
       <div className="relative">
         <div data-reader-body className="prose-reader font-serif text-[1.125rem] text-cream/95 md:text-[1.2rem]">
-          <StoryBody blocks={parseStoryText(reading.body)} assets={reading.mode === "full" ? reading.assets : {}} />
+          <StoryBody blocks={parseStoryText(reading.body)} assets={reading.mode === "full" ? reading.assets : {}}
+            // Na amostra não há marcadores no texto: entram todas. No completo, só as do modo ouvir (as do texto já saem pelo `assets`).
+            inline={reading.mode === "full" ? reading.inlineImages.filter((img) => img.source === "listen") : reading.inlineImages}
+          />
         </div>
         {isSample && (
           <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-[min(14rem,45%)] bg-gradient-to-t from-night via-night/85 to-transparent" />

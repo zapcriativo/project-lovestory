@@ -20,7 +20,8 @@
     "prod:setup-db": "node scripts/prod/setup-db.mjs",
     "prod:seed-admin": "node scripts/prod/seed-admin.mjs",
     "prod:copy-content": "node scripts/prod/copy-content.mjs",
-    "prod:copy-files": "node scripts/prod/copy-files.mjs"
+    "prod:copy-files": "node scripts/prod/copy-files.mjs",
+    "prod:set-bucket-cors": "node scripts/prod/set-bucket-cors.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1184.0",

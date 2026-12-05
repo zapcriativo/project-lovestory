@@ -13,7 +13,7 @@ import { planParts } from "@/lib/ai/length";
 import { startGenerationSchema as startSchema } from "@/lib/ai/generation-form";
 import { CHOOSABLE_TAG_KINDS } from "@/lib/ai/tags";
 import { normalizeActs } from "@/lib/ai/acts";
-import { createGenerationJob, ListenCommitError, runNextStep, savePartialListenImages, type ListenProgress, type StepOutcome } from "@/lib/ai/pipeline";
+import { createGenerationJob, discardIntimateProgress, ListenCommitError, runNextStep, savePartialListenImages, type ListenProgress, type StepOutcome } from "@/lib/ai/pipeline";
 import type { FormState } from "@/lib/actions/auth";
 
 /**
@@ -100,6 +100,7 @@ export async function retryGeneration(formData: FormData) {
  * Pula um passo que falhou (ex.: narração) e segue com o resto. Bíblia e partes do texto não podem ser puladas.
  * No passo das imagens do modo ouvir (`listen_images`), as imagens que já ficaram prontas são SALVAS antes de pular
  * (não viram arquivos órfãos); se o banco falhar ao salvar, o passo continua falho com a mensagem do erro (nada se perde).
+ * No passo das imagens íntimas (`intimate_image`), os arquivos que ele já tinha gerado são apagados.
  */
 export async function skipFailedStep(formData: FormData) {
   const viewer = await requireAdmin();
@@ -116,6 +117,7 @@ export async function skipFailedStep(formData: FormData) {
   if (failed && (failed.kind === "bible" || failed.kind === "part_text")) return;
 
   let summary: Record<string, unknown> | undefined;
+  if (failed?.kind === "intimate_image") await discardIntimateProgress(failed.result);
   if (failed?.kind === "listen_images" && failed.story_id) {
     try {
       const saved = await savePartialListenImages(db, failed.story_id, failed.result as unknown as ListenProgress | null);

@@ -5,6 +5,7 @@ import { z } from "zod";
 import { getGenerationJob } from "@/lib/data";
 import { cancelGeneration, retryGeneration, saveAndContinueListenImages, skipFailedStep } from "@/lib/actions/generation";
 import type { GenerationSettings } from "@/lib/ai/prompts";
+import { listenTotalsText } from "@/lib/ai/listen";
 import { StoryCover } from "@/components/story-cover";
 import { Badge, buttonStyles, cx, FormMessage, Icon } from "@/components/ui";
 import { GenerationRunner } from "./runner";
@@ -46,17 +47,20 @@ function isSkippedResult(result: unknown) {
 
 /** Detalhe curto do resultado de um passo concluído: motivo de pular (ex.: sem cena íntima) e efeitos na narração. */
 function stepNote(kind: string, result: unknown, intensity: GenerationSettings["intensity"] | undefined): string | null {
-  const r = result as { skipped?: unknown; effects?: unknown; images?: unknown; count?: unknown; failed?: unknown; partial?: unknown } | null;
+  const r = result as { skipped?: unknown; effects?: unknown; images?: unknown; count?: unknown; failed?: unknown; partial?: unknown; inText?: unknown; listen?: unknown } | null;
   if (!r) return null;
   if (typeof r.skipped === "string" && r.skipped) return r.skipped;
   if (kind === "listen_images" && typeof r.count === "number") {
     const missing = typeof r.failed === "number" ? r.failed : 0;
+    // Total no modo ouvir (o mesmo número do painel da história): cena e íntimas do texto + extras. Resultado antigo não tem.
+    const totals = typeof r.inText === "number" && typeof r.listen === "number" ? ` Agora: ${listenTotalsText({ inText: r.inText, listen: r.listen })}.` : "";
+    const fresh = `${r.count} ${r.count === 1 ? "imagem nova" : "imagens novas"}`;
     // Salvou só as prontas (salvar e continuar ou pular depois de uma falha): diz o que faltou e como completar.
     if (r.partial === true && missing > 0) {
       const total = r.count + missing;
-      return `${r.count === 1 ? "Salva" : "Salvas"} ${r.count} de ${total} ${total === 1 ? "imagem" : "imagens"}; ${missing === 1 ? "faltou 1" : `faltaram ${missing}`} (dá para gerar mais depois em "Gerar mais imagens" na história).`;
+      return `${r.count === 1 ? "Salva" : "Salvas"} ${r.count} de ${total} ${total === 1 ? "imagem nova" : "imagens novas"}; ${missing === 1 ? "faltou 1" : `faltaram ${missing}`} (dá para gerar mais depois em "Gerar mais imagens" na história).${totals}`;
     }
-    return r.count === 1 ? "1 imagem salva" : `${r.count} imagens salvas`;
+    return `${fresh} ${r.count === 1 ? "salva" : "salvas"}.${totals}`;
   }
   if (kind === "intimate_image" && Array.isArray(r.images) && r.images.length > 0) {
     return r.images.length === 1 ? "1 imagem gerada" : `${r.images.length} imagens geradas`;

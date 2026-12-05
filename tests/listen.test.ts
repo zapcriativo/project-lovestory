@@ -12,7 +12,7 @@ import {
   parseListenPlan,
   spreadPositions,
 } from "@/lib/ai/listen";
-import { estimateCostUsd, expectedIntimateListenImages, listenImagesCostUsd, newStoryListenImagesCostUsd } from "@/lib/ai/estimate";
+import { estimateCostUsd, expectedIntimateListenImages, listenImagesCostUsd, newStoryListenImagesCostUsd, newStoryListenImagesCount } from "@/lib/ai/estimate";
 import { sanitizeIntimateScene, buildIntimatePrompt, INTIMATE_NEGATIVE_PROMPT } from "@/lib/venice/intimate-prompt";
 import { listenMomentsPrompt, sceneImagePrompt, SAFETY_RULES } from "@/lib/ai/prompts";
 
@@ -373,8 +373,14 @@ describe("custo das imagens do modo ouvir", () => {
     expect(newStoryListenImagesCostUsd({ minutes: 10, intensity: "intensa", images: false, narration: true })).toBe(0);
     expect(newStoryListenImagesCostUsd({ minutes: 10, intensity: "intensa", images: true, narration: false })).toBe(0);
     const intensa = newStoryListenImagesCostUsd({ minutes: 10, intensity: "intensa", images: true, narration: true });
-    expect(intensa).toBeGreaterThan(0.2); // 7 novas
-    expect(intensa).toBeLessThan(0.5);
+    // 10 min = 10 imagens; a de cena + 4 íntimas (1 por ato, padrão) já existem: 5 novas
+    expect(newStoryListenImagesCount({ minutes: 10, intensity: "intensa", images: true, narration: true })).toBe(5);
+    expect(newStoryListenImagesCount({ minutes: 10, intensity: "intensa", images: true, narration: true, acts: 6 })).toBe(3);
+    expect(newStoryListenImagesCount({ minutes: 10, intensity: "leve", images: true, narration: true })).toBe(8);
+    // atos cobrem o alvo de ~1/min: nenhuma extra
+    expect(newStoryListenImagesCount({ minutes: 5, intensity: "intensa", images: true, narration: true, acts: 6 })).toBe(0);
+    expect(intensa).toBeGreaterThan(0.1);
+    expect(intensa).toBeLessThan(0.3);
     const base = { minutes: 10, images: true, ambient: false, intensity: "intensa" };
     const withNarration = estimateCostUsd({ ...base, narration: true });
     const withoutNarration = estimateCostUsd({ ...base, narration: false });

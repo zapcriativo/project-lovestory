@@ -3,7 +3,7 @@
 import { formatExistingCast, type CastCharacter } from "@/lib/ai/cast";
 import { INTENSA_ARC, intensaArcWords, intensaPartWords, sceneImagePart } from "@/lib/ai/length";
 import { INTIMATE_POSES, poseCatalogText } from "@/lib/ai/poses";
-import { actsForPart, actsIdList, actsPromptList, getAct, posesForAct } from "@/lib/ai/acts";
+import { actsForPart, actsIdList, actsPromptList, getAct, MAX_ACTS, posesForAct } from "@/lib/ai/acts";
 import { sanitizeIntimateField, sanitizeIntimateScene } from "@/lib/venice/intimate-prompt";
 
 export type Intensity = "leve" | "media" | "intensa";
@@ -386,9 +386,10 @@ const foldKey = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, ""
 /**
  * Análise da cena íntima (todas as intensidades), feita depois do texto pronto: onde começa e termina a cena
  * de sexo (índices dos parágrafos numerados), quem participa, os momentos da cena que viram imagem íntima
- * (`imageCount`: 1 na leve/média, 2 na intensa — cada um com a descrição visual e o parágrafo depois do qual
- * a imagem entra) e os pontos de som de prazer na narração (respiração, suspiro e gemido suave; gemido pleno
- * só na intensa).
+ * (`imageCount`: 1 na leve; na média/intensa com atos, 1 POR ATO, na ordem dos atos, no parágrafo em que cada ato
+ * acontece; sem atos, 1 na média e 2 na intensa — cada um com a descrição visual e o parágrafo depois do qual a
+ * imagem entra) e os pontos de som de prazer na narração (respiração, suspiro e gemido suave; gemido pleno só na
+ * intensa).
  * Não reescreve o texto.
  */
 export function intimateScenePrompt(input: {
@@ -397,7 +398,7 @@ export function intimateScenePrompt(input: {
   setting: string;
   intensity: Intensity;
   maxEffects: number;
-  /** Quantas imagens íntimas (momentos) pedir: 1 (leve/média) ou 2 (intensa). */
+  /** Quantas imagens íntimas (momentos) pedir: 1 (leve), 1 por ato (média/intensa com atos) ou 1/2 (sem atos). */
   imageCount?: number;
   /** Atos escolhidos para a cena (lib/ai/acts.ts): cada imagem informa qual deles mostra. */
   acts?: string[];
@@ -408,9 +409,11 @@ export function intimateScenePrompt(input: {
     input.intensity === "intensa"
       ? `"breath" (respiração ofegante de excitação), "sigh" (suspiro de prazer), "moan_soft" (gemido baixinho de prazer) e "moan" (gemido de prazer, para os momentos mais intensos)`
       : `"breath" (respiração ofegante de excitação), "sigh" (suspiro de prazer) e "moan_soft" (gemido baixinho e contido de prazer) — nada de gemido alto nesta intensidade`;
-  const images = Math.max(1, Math.min(2, Math.round(input.imageCount ?? 1)));
   // Cada imagem tem UMA posição do catálogo (lib/ai/poses.ts), escolhida pelo contexto do casal e diferente das outras.
   const acts = (input.acts ?? []).filter((id) => getAct(id));
+  // Média/intensa com atos: uma imagem por ato (até MAX_ACTS). Sem atos: 1 ou 2 (histórias antigas).
+  const perAct = input.intensity !== "leve" && acts.length > 0 && (input.imageCount ?? 0) >= Math.min(MAX_ACTS, acts.length);
+  const images = perAct ? Math.min(MAX_ACTS, acts.length) : Math.max(1, Math.min(2, Math.round(input.imageCount ?? 1)));
   const actRule = acts.length
     ? `"act": o id do ato (da lista de atos abaixo) que o texto mostra naquele momento; o texto manda: escolha o ato que realmente acontece ali. Atos da história, em ordem:
 ${actsIdList(acts)}
@@ -419,11 +422,13 @@ Poses recomendadas por ato (use uma delas em "pose" quando servir ao momento): $
   const poseRule = `"pose": o id de UMA posição da lista abaixo, a que melhor combina com o que acontece naquele momento do texto, com as personagens (idade, corpo, aparência) e com o lugar (cama, sofá, banho, janela…). ${images === 2 ? "As 2 imagens usam posições DIFERENTES. " : ""}Use só ids desta lista. A posição escolhida é adicionada à imagem automaticamente: o "image_prompt" descreve gestos, expressão, lugar e luz coerentes com ela, sem descrever outra posição.
 Posições:
 ${poseCatalogText()}`;
+  const poseRuleMany = poseRule.replace("Use só ids desta lista.", "Cada imagem usa uma posição DIFERENTE das outras. Use só ids desta lista.");
   // O texto da história é explícito; a imagem não: nada do vocabulário nem do ato entra no "image_prompt".
   const noExplicit = `O texto da história é explícito, mas a ILUSTRAÇÃO não: o "image_prompt" NÃO descreve o ato sexual nem repete o vocabulário do texto — só gestos de carinho, expressão, olhar, lugar, luz e quem está em quadro. O lugar e a luz seguem os parágrafos daquele momento (não o cenário geral).`;
   const nudity = `${noExplicit} Pode ter nudez total (corpos nus por inteiro, inclusive o sexo visível de forma natural, como num desenho erótico artístico) e poses eróticas do casal (carícias, beijos pelo corpo, corpos entrelaçados, preliminares), mas SEM close-up dos genitais, sem penetração em primeiro plano e sem fluidos. Todos claramente adultos, afetuosos e consentindo. Use a aparência das personagens: ${input.characters.map((c) => `${c.name}: ${c.visual}`).join("; ")}. Lugar: ${input.setting}.`;
-  const momentsTask =
-    images === 2
+  const momentsTask = perAct
+    ? `4. "moments": EXATAMENTE ${images} momentos, UM POR ATO, na ordem dos atos (o 1º momento mostra o 1º ato da lista, o 2º o 2º, e assim por diante): cada imagem é uma ilustração artística e sensual DAQUELE ato. Cada um com "paragraph" (número do parágrafo DENTRO da cena em que aquele ato acontece no texto; a imagem entra logo depois dele; os parágrafos crescem junto com os atos), "act" (o id do ato daquele momento, exatamente como na lista), "image_prompt" (em INGLÊS, a descrição visual daquele momento: gestos, expressões, lugar, luz — sem descrever o ato), ${actRule} e ${poseRuleMany} A pose de cada imagem é uma das recomendadas para o ato dela. ${nudity}`
+    : images === 2
       ? `4. "moments": EXATAMENTE 2 momentos DIFERENTES da cena para ilustrações artísticas e sensuais, em ordem: o 1º no primeiro terço da cena e o 2º no segundo terço, com progressão diferente e poses diferentes (ex.: preliminares e depois os corpos entrelaçados em outra posição). Cada um com "paragraph" (número do parágrafo DENTRO da cena depois do qual a imagem entra; o 2º pelo menos 2 parágrafos depois do 1º) e "image_prompt" (em INGLÊS, a descrição visual daquele momento: gestos, expressões, lugar, luz), ${actRule} e ${poseRule} ${nudity}`
       : `4. "moments": lista com 1 momento da cena para uma ilustração artística e sensual, com "paragraph" (número do parágrafo em que esse momento acontece, dentro da cena), "image_prompt" (em INGLÊS, a descrição visual: gestos, expressões, lugar, luz), ${actRule} e ${poseRule} ${nudity}`;
   return [
@@ -558,11 +563,19 @@ export function listenMomentsPrompt(input: {
   usedPoses?: string[];
   /** Atos da cena (lib/ai/acts.ts), quando a história foi gerada com eles: as poses das íntimas combinam com os atos. */
   acts?: string[];
+  /**
+   * Cena íntima que já tem uma imagem POR ATO (média/intensa geradas com atos): as imagens novas ficam fora dela e são
+   * todas de cena (não repetem os atos). Com isto, passe `scene: null`.
+   */
+  sceneCovered?: { start: number; end: number } | null;
 }) {
+  const covered = input.sceneCovered
+    ? ` A cena íntima (parágrafos ${input.sceneCovered.start} a ${input.sceneCovered.end}) já tem uma ilustração para cada ato: não escolha momentos dentro dela.`
+    : "";
   const intimateAllowed = input.intensity !== "leve" && Boolean(input.scene);
   const sceneRule = intimateAllowed
     ? `A cena íntima principal vai dos parágrafos ${Math.max(input.scene!.start, input.sampleParagraphs)} a ${input.scene!.end}. Para os parágrafos-alvo DENTRO desse intervalo use "kind": "intimate" (ilustração artística e sensual do casal: pode ter nudez total e poses eróticas — carícias, beijos pelo corpo, corpos entrelaçados, preliminares —, mas SEM close-up dos genitais, sem penetração em primeiro plano e sem fluidos; todos claramente adultos, afetuosos e consentindo; descreva o casal inteiro em quadro). Nos demais use "kind": "scene".`
-    : `Use sempre "kind": "scene".`;
+    : `Use sempre "kind": "scene".${covered}`;
   const used = (input.usedPoses ?? []).filter(Boolean);
   const acts = (input.acts ?? []).filter((id) => getAct(id));
   const actsHint = acts.length

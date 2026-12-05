@@ -43,9 +43,58 @@ export function listenImageTarget(minutes: number): number {
   return Math.max(LISTEN_MIN_IMAGES, Math.round(Math.max(0, minutes)));
 }
 
-/** Imagens novas a gerar: meta menos as que já existem (`image` de cena e `intimate_image`); nunca negativo. */
+/**
+ * Imagens novas a gerar: meta menos as que a história JÁ TEM no modo ouvir (as do texto — `image` de cena e
+ * `intimate_image` — e as `listen_image` do listen_plan; ver listenInventory); nunca negativo.
+ */
 export function listenImagesNeeded(minutes: number, existing: number): number {
   return Math.max(0, listenImageTarget(minutes) - Math.max(0, existing));
+}
+
+/**
+ * Imagens que a história já tem no modo ouvir, no parágrafo de cada uma (numeração de storyParagraphs):
+ *  - `inText`: as do texto (marcador {{asset:id}} de um asset `image` ou `intimate_image`), no parágrafo antes do marcador;
+ *  - `listen`: as `listen_image` do listen_plan cujo asset ainda existe.
+ * `positions` = todas, em ordem. É o mesmo número que o leitor mostra no modo ouvir (buildListenReading) e o que a
+ * meta (~1 por minuto) desconta. Antes de dez/2026 a contagem ignorava as `listen_image` (o painel dizia "tem 3"
+ * depois de a geração salvar 4 extras).
+ */
+export function listenInventory(o: { body: string; assets: readonly { id: string; kind: string }[]; listenPlan: unknown }): {
+  inText: number[];
+  listen: number[];
+  positions: number[];
+  /** Das do texto, quantas são íntimas (`intimate_image`). */
+  intimateInText: number;
+} {
+  const paragraphs = storyParagraphs(o.body);
+  const last = Math.max(0, paragraphs.length - 1);
+  const clamp = (p: number) => Math.max(0, Math.min(last, p));
+  const kinds = new Map(o.assets.map((a) => [a.id.toLowerCase(), a.kind]));
+  const marked = assetPositions(o.body).filter((p) => kinds.get(p.id) === "image" || kinds.get(p.id) === "intimate_image");
+  const inText = marked.map((p) => clamp(p.afterParagraph)).sort((a, b) => a - b);
+  const listen = (parseListenPlan(o.listenPlan)?.images ?? [])
+    .filter((i) => kinds.get(i.assetId.toLowerCase()) === "listen_image")
+    .map((i) => clamp(i.paragraph))
+    .sort((a, b) => a - b);
+  return {
+    inText,
+    listen,
+    positions: [...inText, ...listen].sort((a, b) => a - b),
+    intimateInText: marked.filter((p) => kinds.get(p.id) === "intimate_image").length,
+  };
+}
+
+/**
+ * Texto curto (pt-BR) do total de imagens no modo ouvir, igual no painel da história e na página da geração:
+ * "7 imagens no modo ouvir (3 da cena e íntimas + 4 extras)".
+ */
+export function listenTotalsText(o: { inText: number; listen: number }): string {
+  const inText = Math.max(0, o.inText);
+  const listen = Math.max(0, o.listen);
+  const total = inText + listen;
+  const head = `${total} ${total === 1 ? "imagem" : "imagens"} no modo ouvir`;
+  if (!inText || !listen) return `${head} (${inText ? `${inText} da cena e íntimas` : `${listen} ${listen === 1 ? "extra" : "extras"}`})`;
+  return `${head} (${inText} da cena e íntimas + ${listen} ${listen === 1 ? "extra" : "extras"})`;
 }
 
 // --- Tempo por parágrafo -----------------------------------------------------------------------
@@ -168,17 +217,21 @@ export function listenMinGap(total: number, images: number): number {
  * faixas de mesmo peso (tempo de narração ∝ caracteres), centra uma imagem em cada faixa e tira as faixas mais
  * perto das imagens que já existem. `weights` = tamanho de cada parágrafo (sem pesos: parágrafos iguais).
  */
-export function listenSlots(o: { count: number; existing: readonly number[]; total: number; weights?: readonly number[] }): number[] {
+export function listenSlots(o: { count: number; existing: readonly number[]; total: number; weights?: readonly number[]; avoid?: MainSceneRange | null }): number[] {
   const { count, total } = o;
   if (count <= 0 || total <= 0) return [];
-  const all = o.weights && o.weights.length === total ? o.weights.map((w) => Math.max(1, w)) : Array.from({ length: total }, () => 1);
+  const weightOf = (i: number) => (o.weights && o.weights.length === total ? Math.max(1, o.weights[i]) : 1);
+  // `avoid`: trecho que não recebe imagem nova (cena íntima já ilustrada ato por ato). Sem nada fora dele: vale tudo.
+  const outside = Array.from({ length: total }, (_, i) => i).filter((i) => !inRange(i, o.avoid));
+  const allowed = outside.length ? outside : Array.from({ length: total }, (_, i) => i);
+  const all = allowed.map(weightOf);
   const sum = all.reduce((a, b) => a + b, 0);
   const cumulative: number[] = [];
   all.reduce((acc, w, i) => (cumulative[i] = acc + w), 0);
   const paragraphAt = (fraction: number) => {
     const target = fraction * sum;
     const i = cumulative.findIndex((c) => c >= target);
-    return Math.max(0, Math.min(total - 1, i === -1 ? total - 1 : i));
+    return allowed[Math.max(0, Math.min(allowed.length - 1, i === -1 ? allowed.length - 1 : i))];
   };
   const images = count + o.existing.length;
   let slots = Array.from({ length: images }, (_, k) => paragraphAt((k + 0.5) / images));
@@ -193,6 +246,9 @@ export function listenSlots(o: { count: number; existing: readonly number[]; tot
   return slots.slice(0, count);
 }
 
+/** `p` está dentro do trecho (inclusive)? */
+const inRange = (p: number, range: MainSceneRange | null | undefined) => Boolean(range) && p >= range!.start && p <= range!.end;
+
 /** Cabe `p` respeitando `gap` de todos os parágrafos em `taken`? */
 const fits = (p: number, taken: readonly number[], gap: number) => taken.every((q) => Math.abs(p - q) >= gap);
 
@@ -200,10 +256,12 @@ const fits = (p: number, taken: readonly number[], gap: number) => taken.every((
  * Posições finais, crescentes, longe de `fixed` (imagens que já existem) e entre si pelo menos `gap`
  * parágrafos. Cada desejada anda para a frente (depois para trás) até caber; sem lugar com o espaçamento
  * pedido, relaxa até 1; sem lugar nenhum, a imagem sai (devolve menos). A ordem das desejadas é mantida.
+ * `avoid`: trecho onde nenhuma imagem nova pode cair (cena íntima já ilustrada ato por ato).
  */
-export function spreadPositions(desired: readonly number[], fixed: readonly number[], total: number, gap: number): number[] {
+export function spreadPositions(desired: readonly number[], fixed: readonly number[], total: number, gap: number, avoid?: MainSceneRange | null): number[] {
   const last = total - 1;
   const sorted = [...desired].sort((a, b) => a - b);
+  const usable = (p: number, taken: readonly number[], g: number) => !inRange(p, avoid) && fits(p, taken, g);
   for (let g = Math.max(1, gap); g >= 1; g--) {
     const out: number[] = [];
     let ok = true;
@@ -211,8 +269,8 @@ export function spreadPositions(desired: readonly number[], fixed: readonly numb
       const prev = out[out.length - 1] ?? -Infinity;
       const taken = [...fixed, ...out];
       let at: number | null = null;
-      for (let p = Math.max(want, prev + 1); p <= last && at === null; p++) if (fits(p, taken, g)) at = p;
-      for (let p = Math.min(want, last); p > prev && at === null; p--) if (fits(p, taken, g)) at = p;
+      for (let p = Math.max(want, prev + 1); p <= last && at === null; p++) if (usable(p, taken, g)) at = p;
+      for (let p = Math.min(want, last); p > prev && at === null; p--) if (usable(p, taken, g)) at = p;
       if (at === null) {
         ok = false;
         continue;
@@ -256,6 +314,11 @@ export function normalizeListenMoments(
     people?: number;
     /** Poses dos atos escolhidos para a cena (posesForActs, lib/ai/acts.ts): as íntimas as preferem. */
     preferredPoses?: readonly string[];
+    /**
+     * Cena íntima já ilustrada ato por ato: nenhuma imagem nova cai dentro dela (e, com `scene: null`, nenhuma é
+     * íntima — não repete os atos).
+     */
+    avoid?: MainSceneRange | null;
   },
 ): ListenMoment[] {
   const list: unknown[] = Array.isArray(raw) ? raw : Array.isArray((raw as { moments?: unknown } | null)?.moments) ? (raw as { moments: unknown[] }).moments : [];
@@ -276,7 +339,7 @@ export function normalizeListenMoments(
   if (!given.length) throw new Error("A IA não devolveu nenhum momento válido para as imagens do modo ouvir.");
 
   const count = Math.max(0, o.count);
-  const slots = listenSlots({ count, existing: o.existing, total: o.total, weights: o.weights });
+  const slots = listenSlots({ count, existing: o.existing, total: o.total, weights: o.weights, avoid: o.avoid });
   const window = Math.max(2, Math.floor(o.total / Math.max(1, (count + o.existing.length) * 2)));
 
   // Escolhe, para cada faixa, o momento da IA mais perto dela (sem repetir).
@@ -291,8 +354,8 @@ export function normalizeListenMoments(
     return { slot, moment: given[best] };
   });
 
-  const desired = chosen.map(({ slot, moment }) => (moment && Math.abs(moment.paragraph - slot) <= window ? moment.paragraph : slot));
-  const positions = spreadPositions(desired, o.existing, o.total, listenMinGap(o.total, count + o.existing.length));
+  const desired = chosen.map(({ slot, moment }) => (moment && Math.abs(moment.paragraph - slot) <= window && !inRange(moment.paragraph, o.avoid) ? moment.paragraph : slot));
+  const positions = spreadPositions(desired, o.existing, o.total, listenMinGap(o.total, count + o.existing.length), o.avoid);
 
   const usedPoses = [...(o.usedPoses ?? [])];
   const moments: ListenMoment[] = positions.map((paragraph) => {

@@ -23,8 +23,10 @@ export function Logo({ className }: { className?: string }) {
   return (
     <span className={cx("inline-flex items-center gap-2 font-serif text-2xl text-cream", className)}>
       <svg viewBox="0 0 32 32" className="size-7 text-rose" aria-hidden fill="none" stroke="currentColor" strokeWidth="2">
-        <path d="M16 27s-10-6.2-10-13.3A5.7 5.7 0 0 1 16 10a5.7 5.7 0 0 1 10 3.7C26 20.8 16 27 16 27Z" />
-        <path d="M6 9c3-1 6 0 8 2M26 9c-3-1-6 0-8 2" strokeLinecap="round" />
+        <path transform="translate(2.4 4.2) scale(1.13)" d="M12 20s-8-5-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 9c0 6-8 11-8 11Z" />
+        <path d="M6.5 12C4.8 9.5 5 6.4 6.6 4.2c.3 2.6 1.9 4.5 4.5 5.4M25.5 12c1.7-2.5 1.5-5.6-.1-7.8-.3 2.6-1.9 4.5-4.5 5.4" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M18.8 26c3.4 1.6 6.9.3 7.7-3" strokeLinecap="round" />
+        <path d="M26.4 19.3l2.5 4.1-4.9.3Z" fill="currentColor" strokeLinejoin="round" strokeWidth="1" />
       </svg>
       Entrelinhas
     </span>
@@ -141,11 +143,11 @@ export function Icon({ name, className = "size-5" }: { name: IconName; className
       return <svg viewBox="0 0 24 24" {...common}><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M3 10h18M8 3v4M16 3v4" /></svg>;
     case "mic":
       return <svg viewBox="0 0 24 24" {...common}><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>;
-    // Coração com uma chama solta logo acima (o respiro entre os dois mantém a forma legível em 12-16 px).
+    // Coração diabinho (chifres e rabinho com ponta de seta): marca o nível de intensidade da história.
     case "heart-flame":
-      return <svg viewBox="0 0 24 24" {...common} fill="currentColor" strokeWidth={1}><path transform="translate(1.2 4.75) scale(.9)" d="M12 20s-8-5-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 9c0 6-8 11-8 11Z" /><path d="M12 8.6c-1.6 0-2.4-1-2.4-2.3 0-1.3.8-2.2 1.3-3.1.2.7.5.9.9.9.1-1.2.4-2.2 1-3.3.4 1.8 1.9 2.8 1.9 5.2 0 1.7-1 2.6-2.7 2.6Z" /></svg>;
+      return <svg viewBox="0 0 24 24" {...common} fill="currentColor" strokeWidth={1} strokeLinejoin="round"><path transform="translate(1.8 3.2) scale(.85)" d="M12 20s-8-5-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 9c0 6-8 11-8 11Z" /><path d="M4.9 9C3.6 7 3.8 4.6 5 3c.2 2 1.4 3.4 3.4 4ZM19.1 9C20.4 7 20.2 4.6 19 3c-.2 2-1.4 3.4-3.4 4Z" /><path fill="none" strokeWidth={1.5} d="M14 19.6c2.6 1.2 5.2.2 5.8-2.2" /><path strokeWidth={.6} d="M19.8 14.6l1.9 3.1-3.7.2Z" /></svg>;
     case "heart-flame-outline":
-      return <svg viewBox="0 0 24 24" {...common} strokeWidth={1.6}><path transform="translate(1.2 4.75) scale(.9)" strokeWidth={1.8} d="M12 20s-8-5-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 9c0 6-8 11-8 11Z" /><path d="M12 8.6c-1.6 0-2.4-1-2.4-2.3 0-1.3.8-2.2 1.3-3.1.2.7.5.9.9.9.1-1.2.4-2.2 1-3.3.4 1.8 1.9 2.8 1.9 5.2 0 1.7-1 2.6-2.7 2.6Z" /></svg>;
+      return <svg viewBox="0 0 24 24" {...common} strokeWidth={1.4} strokeLinejoin="round"><path transform="translate(1.8 3.2) scale(.85)" strokeWidth={1.8} d="M12 20s-8-5-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 9c0 6-8 11-8 11Z" /><path d="M4.9 9C3.6 7 3.8 4.6 5 3c.2 2 1.4 3.4 3.4 4M19.1 9C20.4 7 20.2 4.6 19 3c-.2 2-1.4 3.4-3.4 4" /><path d="M14 19.6c2.6 1.2 5.2.2 5.8-2.2" /><path strokeWidth={1} d="M19.8 14.6l1.9 3.1-3.7.2Z" /></svg>;
     case "eye":
       return <svg viewBox="0 0 24 24" {...common}><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></svg>;
     case "music":

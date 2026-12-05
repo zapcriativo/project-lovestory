@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { generateListenImages, type ListenImagesEstimate } from "@/lib/actions/listen";
+import { listenTotalsText } from "@/lib/ai/listen";
 import { buttonStyles, FormMessage, Icon } from "@/components/ui";
 
 function usd(value: number) {
@@ -11,20 +12,19 @@ function usd(value: number) {
 }
 
 /**
- * "Gerar mais imagens" do modo ouvir: mostra quantas imagens a história tem e quantas faltam (~1 por minuto),
- * pede a confirmação do custo e leva para a página do job (/admin/gerar/<id>). As imagens atuais só são
- * trocadas quando todas as novas ficam prontas; se o admin salvar só as que deram certo, as atuais continuam.
+ * "Gerar mais imagens" do modo ouvir: mostra quantas imagens a história tem no modo ouvir (as do texto — cena e
+ * íntimas — mais as extras; o mesmo total que a página da geração mostra) e quantas faltam (~1 por minuto), pede a
+ * confirmação do custo e leva para a página do job (/admin/gerar/<id>). As novas são acrescentadas às atuais.
  */
 export function ListenImagesPanel({
   storyId,
   estimate,
-  generated,
   veniceEnabled,
 }: {
   storyId: string;
   estimate: ListenImagesEstimate;
-  /** Imagens do modo ouvir (`listen_image`) já geradas. */
-  generated: number;
+  /** Não usado (o total vem de `estimate`); mantido para não mudar quem chama. */
+  generated?: number;
   veniceEnabled: boolean;
 }) {
   const router = useRouter();
@@ -51,8 +51,8 @@ export function ListenImagesPanel({
           <Icon name="image" className="size-6 text-rose" /> Imagens do modo ouvir
         </h2>
         <p className="text-sm text-muted">
-          Imagens que passam sincronizadas com a narração (~1 por minuto) no modo ouvir. Só para quem tem acesso completo; a amostra grátis nunca
-          recebe.
+          Imagens que passam sincronizadas com a narração (~1 por minuto) no modo ouvir, contando a de cena e as íntimas. O modo ouvir é só
+          para quem tem acesso completo; na leitura, as que não são íntimas também aparecem na amostra grátis quando caem dentro dela.
         </p>
       </div>
 
@@ -61,7 +61,7 @@ export function ListenImagesPanel({
       ) : (
         <>
           <p className="text-sm text-muted">
-            Imagens do modo ouvir já geradas: <strong className="text-cream">{generated}</strong>
+            Hoje: <strong className="text-cream">{listenTotalsText(estimate)}</strong>
           </p>
           <dl className="grid grid-cols-3 gap-3 text-sm">
             <div>
@@ -102,8 +102,7 @@ export function ListenImagesPanel({
                 Gerar {estimate.count} {estimate.count === 1 ? "imagem nova" : "imagens novas"}
                 {estimate.intimate > 0 ? ` (${estimate.intimate} íntima${estimate.intimate === 1 ? "" : "s"}, dentro da cena principal)` : ""}? Custo
                 estimado: <strong className="whitespace-nowrap">~US$ {usd(estimate.estimatedCostUsd)}</strong> na Venice.
-                {generated > 0 &&
-                  ` ${generated === 1 ? "A imagem atual é trocada" : `As ${generated} imagens atuais são trocadas`} quando todas as novas ficam prontas; se você salvar só as que deram certo, ${generated === 1 ? "ela continua" : "as atuais continuam"}.`}
+                {estimate.existing > 0 && ` ${estimate.existing === 1 ? "A imagem atual continua" : `As ${estimate.existing} imagens atuais continuam`}; as novas são acrescentadas.`}
               </p>
               <div className="flex flex-wrap gap-2">
                 <button type="button" onClick={onConfirm} disabled={pending} aria-busy={pending} className={buttonStyles.primary}>

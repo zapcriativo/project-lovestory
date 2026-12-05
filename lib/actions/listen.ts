@@ -19,8 +19,15 @@ export type ListenImagesEstimate =
       ok: true;
       /** Imagens novas que faltam para chegar a ~1 por minuto (mínimo 3). 0 = já tem o bastante. */
       count: number;
-      /** Imagens que a história já tem no texto (cena e íntimas). */
+      /**
+       * TODAS as imagens que a história já tem no modo ouvir = `inText` + `listen` (o mesmo total que a página da
+       * geração mostra ao terminar). Até dez/2026 era só `inText` (bug: "tem 3" depois de salvar 4 extras).
+       */
       existing: number;
+      /** Imagens no texto (a de cena e as íntimas). */
+      inText: number;
+      /** Imagens extras do modo ouvir (`listen_image` no listen_plan). */
+      listen: number;
       /** Meta total de imagens do modo ouvir (round(minutos da narração), mínimo 3). */
       target: number;
       /** Minutos da narração gravada (ou estimados pelo tamanho do texto, se ainda não há narração). */
@@ -58,6 +65,8 @@ export async function estimateListenImages(storyId: string): Promise<ListenImage
     ok: true,
     count: info.needed,
     existing: info.existing.length,
+    inText: info.inText,
+    listen: info.listen,
     target: info.target,
     minutes: Math.round(info.minutes * 10) / 10,
     intimate: info.expectedIntimate,
@@ -80,9 +89,9 @@ export type ListenImagesActionResult =
 /**
  * "Gerar mais imagens": cria uma geração só com o passo `listen_images` e devolve o `jobId`: a tela leva o admin
  * para /admin/gerar/<jobId> (a mesma página que roda os passos; as imagens saem em lotes, ~1–3 min no total).
- * Não mexe no texto nem na narração; história sem tempo por parágrafo ganha a estimativa (sem renarrar). As
- * `listen_image` anteriores só são trocadas quando as novas ficam prontas. Já existe uma em andamento: devolve
- * o mesmo `jobId` (não cobra de novo).
+ * Não mexe no texto nem na narração; história sem tempo por parágrafo ganha a estimativa (sem renarrar). Gera só o
+ * que falta para a meta (contando as atuais) e ACRESCENTA as novas: as `listen_image` atuais ficam. Já existe uma em
+ * andamento: devolve o mesmo `jobId` (não cobra de novo).
  * Erros: sem VENICE_API_KEY; história inválida/inexistente; sem texto; "já tem imagens suficientes".
  */
 export async function generateListenImages(storyId: string): Promise<ListenImagesActionResult> {

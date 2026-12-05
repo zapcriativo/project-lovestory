@@ -166,12 +166,21 @@ createServer(async (req, res) => {
       // gemido suave; "exhale" (formato antigo) vira respiração.
       const sounds = moan ? ["breath", "sigh", "moan", "moan_soft", "exhale"] : ["breath", "sigh", "moan", "moan_soft", "exhale"];
       const effects = Array.from({ length: 6 }, (_, i) => ({ paragraph: start + i, character: names[i % 2] ?? "narrador", sound: sounds[i % sounds.length] }));
-      // Formato atual: "moments" (1 na leve/média; 2 na intensa, pedido com "EXATAMENTE 2 momentos").
+      // "moments": 1 na leve; 1 por ato na média/intensa com atos; 2 na intensa sem atos ("EXATAMENTE 2 momentos").
       const two = prompt.includes("EXATAMENTE 2 momentos");
       const third = Math.max(1, Math.floor((end - start) / 3));
       // Atos da história (lista "- id: rótulo" do prompt): cada momento diz qual ato mostra (o 1º e o 2º/3º da lista).
       const actIds = [...(prompt.split("Atos da história, em ordem:")[1]?.split("Poses recomendadas")[0] ?? "").matchAll(/^- ([a-z_0-9]+): /gm)].map((m) => m[1]);
-      const moments = two
+      // Uma imagem por ato (média/intensa com atos, desde dez/2026): "EXATAMENTE N momentos, UM POR ATO".
+      const perAct = Number(prompt.match(/EXATAMENTE (\d+) momentos, UM POR ATO/)?.[1] ?? 0);
+      const step = perAct ? Math.max(1, Math.floor((end - start) / (perAct + 1))) : 0;
+      const moments = perAct
+        ? Array.from({ length: perAct }, (_, k) => ({
+            paragraph: Math.min(end, start + step * (k + 1)),
+            image_prompt: `Two adult women embraced on white sheets, candlelight, tender moment ${k + 1}`,
+            act: actIds[k] ?? "",
+          }))
+        : two
         ? [
             { paragraph: start + third, image_prompt: "Two adult women kissing slowly on a bed, bare shoulders, hands in each other's hair, candlelight", act: actIds[1] ?? "" },
             { paragraph: start + 2 * third, image_prompt: "Two nude adult women entwined on white sheets, one lying over the other, foreheads touching, candlelight", act: actIds[2] ?? "" },
@@ -244,8 +253,12 @@ createServer(async (req, res) => {
     // Cenas usam safe_mode false, como as íntimas: distingue pelo prompt (sceneImagePrompt).
     const isScenePrompt = /editorial illustration for a romance story/i.test(body.prompt ?? "");
     const kind = isScenePrompt ? "scene" : body.safe_mode === false ? "intimate" : /profile portrait/i.test(body.prompt ?? "") ? "avatar" : "other";
-    const blurred = (blurLeft[kind] ?? 0) > 0;
+    let blurred = (blurLeft[kind] ?? 0) > 0;
     if (blurred) blurLeft[kind]--;
+    if (kind === "scene" && blurLeft.sceneok !== undefined) {
+      blurred = blurLeft.sceneok <= 0;
+      if (!blurred) blurLeft.sceneok--;
+    }
     console.log(`  image kind=${kind} model=${body.model} safe_mode=${body.safe_mode} aspect=${body.aspect_ratio ?? `${body.width}x${body.height}`} blurred=${blurred}`);
     res.writeHead(200, { "content-type": "application/json", "x-venice-is-blurred": String(blurred), "x-venice-is-content-violation": "false" });
     return res.end(JSON.stringify({ id: "img", images: Array.from({ length: body.variants ?? 1 }, () => WEBP) }));

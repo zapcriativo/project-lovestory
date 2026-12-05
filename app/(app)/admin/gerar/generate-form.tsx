@@ -72,7 +72,9 @@ export function GenerateForm({
         ? `${DEFAULT_ACTS_COUNT} atos sorteados ao gerar (o 1º sempre sexo oral)`
         : acts.map((id, i) => `${i + 1}. ${ACT_LABELS.get(id) ?? id}`).join(" · ");
   const intimate = hasIntimateMedia(intensity);
-  const intimateCount = intimateImageCount(intensity);
+  // Média/intensa: 1 imagem íntima por ato (sem escolha, os DEFAULT_ACTS_COUNT sorteados); leve: 1.
+  const actsCount = acts?.length || DEFAULT_ACTS_COUNT;
+  const intimateCount = intimateImageCount(intensity, actsCount);
   // Onde entra a imagem de cena: ~40% do texto; na intensa, na abertura (~12%), antes da cena íntima.
   const scenePct = Math.round(sceneImageFraction(intensity) * 100);
   const sceneWhere = intensity === "intensa" ? `na abertura (~${scenePct}% do texto)` : `depois de ~${scenePct}% do texto`;
@@ -96,7 +98,7 @@ export function GenerateForm({
         ? "; sem narração não há modo Ouvir, então não geramos as imagens extras"
         : "";
   const cost = estimateCostUsd(
-    { ...opts, minutes, ambientSeconds, intensity },
+    { ...opts, minutes, ambientSeconds, intensity, acts: actsCount },
     { image: imageModel, tts: ttsModel, intimateImage: intimateImageModel, intimateEdit: intimateEditModel, sceneImage: sceneImageModel },
   );
   const setMinutes = (m: number) => {

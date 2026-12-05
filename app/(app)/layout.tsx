@@ -1,5 +1,6 @@
 import { requireViewer } from "@/lib/data";
 import { SiteHeader, BottomNav } from "@/components/site-nav";
+import { InstallPrompt } from "@/components/install-prompt";
 
 export default async function AppLayout({ children }: LayoutProps<"/">) {
   const viewer = await requireViewer();
@@ -8,6 +9,7 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
       <SiteHeader viewer={viewer} />
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 pb-28 md:px-6 md:pb-16">{children}</main>
       <BottomNav />
+      <InstallPrompt />
     </div>
   );
 }

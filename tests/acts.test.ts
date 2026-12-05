@@ -210,9 +210,17 @@ describe("mapeamento ato → pose das imagens", () => {
     };
     const scene = normalizeIntimateAnalysis(raw, paragraphs, ["Helena", "Rafael"], "intensa", ["oral_ela", "de_quatro", "em_pe", "missionario"]);
     expect(scene.acts).toEqual(["oral_ela", "de_quatro", "em_pe", "missionario"]);
-    expect(scene.moments!.map((m) => m.act)).toEqual(["oral_ela", "de_quatro"]);
-    expect(posesForAct("oral_ela")).toContain(scene.moments![0].pose);
-    expect(posesForAct("de_quatro")).toContain(scene.moments![1].pose);
+    // média e intensa: uma imagem por ato, na ordem dos atos (a IA mandou só 2 momentos; os outros caem no meio da cena)
+    expect(scene.moments!.map((m) => m.act)).toEqual(["oral_ela", "de_quatro", "em_pe", "missionario"]);
+    scene.moments!.forEach((m) => expect(posesForAct(m.act!)).toContain(m.pose));
+    expect(scene.moments![0].paragraph).toBe(12);
+    expect(scene.moments![1].paragraph).toBe(22);
+    for (const m of scene.moments!) {
+      expect(m.paragraph).toBeGreaterThanOrEqual(10);
+      expect(m.paragraph).toBeLessThanOrEqual(28);
+    }
+    const ps = scene.moments!.map((m) => m.paragraph);
+    expect(new Set(ps).size).toBe(ps.length);
     // sem atos: comportamento atual (pose da IA), sem campo `acts`
     const old = normalizeIntimateAnalysis(raw, paragraphs, ["Helena", "Rafael"], "intensa");
     expect(old.acts).toBeUndefined();

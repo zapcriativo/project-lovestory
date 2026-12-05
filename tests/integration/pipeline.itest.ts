@@ -285,12 +285,23 @@ describe("pipeline de ponta a ponta com a Venice falsa", () => {
     const assets = await svc((tx) => tx.select().from(schema.story_assets).where(eq(schema.story_assets.story_id, storyId)));
     const count = (k: string) => assets.filter((a) => a.kind === k).length;
     expect(count("image")).toBe(1);
-    expect(count("intimate_image")).toBe(2); // intensa: 2 imagens íntimas dentro da cena
+    expect(count("intimate_image")).toBe(3); // intensa: 1 imagem íntima por ato escolhido (3 atos)
     expect(count("ambient")).toBe(1);
     expect(count("music")).toBe(1);
-    // Modo ouvir: ~1 imagem/minuto, mínimo 3 CONTANDO a de cena e as íntimas (5 min, intensa: 3 no texto + 1 nova).
-    expect(count("listen_image")).toBeGreaterThanOrEqual(1);
+    // Modo ouvir: ~1 imagem/minuto, mínimo 3 CONTANDO a de cena e as íntimas. Aqui as 4 do texto (cena + 3 atos) já
+    // cobrem a meta da narração curta do mock: nenhuma extra (as imagens dos atos não ganham repetição).
+    const narrationTarget = Math.max(3, Math.round(story.narration_seconds! / 60));
+    expect(count("listen_image")).toBe(Math.max(0, narrationTarget - 4));
     expect(count("image") + count("intimate_image") + count("listen_image")).toBeGreaterThanOrEqual(3);
+    const [listenStep] = await svc((tx) => tx.select().from(schema.generation_steps).where(and(eq(schema.generation_steps.job_id, jobId), eq(schema.generation_steps.kind, "listen_images"))));
+    if (count("listen_image") === 0) expect((listenStep.result as { skipped?: string }).skipped).toMatch(/^Já há imagens suficientes: 4 imagens no modo ouvir \(4 da cena e íntimas\), meta \d+\.$/);
+    // As extras não caem dentro da cena íntima (já ilustrada ato por ato) e nenhuma é íntima.
+    const scene0 = content.main_scene as { startParagraph?: number; endParagraph?: number } | null;
+    const planImgs = (content.listen_plan as { images: { paragraph: number; intimate: boolean }[] }).images;
+    expect(planImgs.every((i) => !i.intimate)).toBe(true);
+    if (scene0?.startParagraph !== undefined && scene0.endParagraph !== undefined) {
+      for (const i of planImgs) expect(i.paragraph >= scene0.startParagraph && i.paragraph <= scene0.endParagraph).toBe(false);
+    }
     // Cada marcador do texto aponta para um asset que existe; as do modo ouvir NÃO ficam no texto.
     for (const m of markers) expect(assets.some((a) => a.id === m)).toBe(true);
     expect(markers.length).toBe(count("image") + count("intimate_image"));
@@ -320,11 +331,16 @@ describe("pipeline de ponta a ponta com a Venice falsa", () => {
     expect(veniceCalls).toContain("/image/multi-edit");
     const [step] = await svc((tx) => tx.select().from(schema.generation_steps).where(and(eq(schema.generation_steps.job_id, jobId), eq(schema.generation_steps.kind, "intimate_image"))));
     const result = step.result as { images: { asset_id: string; model: string; fallback: boolean; pose: string }[]; model: string; models: string[]; fallbacks: number };
-    expect(result.images).toHaveLength(2);
-    expect(result.models).toEqual(["qwen-edit-uncensored", "qwen-edit-uncensored"]);
+    expect(result.images).toHaveLength(3); // uma por ato
+    expect(result.models).toEqual(["qwen-edit-uncensored", "qwen-edit-uncensored", "qwen-edit-uncensored"]);
     expect(result.model).toBe("qwen-edit-uncensored");
     expect(result.fallbacks).toBe(0);
-    expect(new Set(result.images.map((i) => i.pose)).size).toBe(2); // posições diferentes
+    expect(new Set(result.images.map((i) => i.pose)).size).toBe(3); // posições diferentes
+    expect(result.images.map((i) => (i as { act?: string }).act)).toEqual(["oral_69", "de_quatro", "em_pe"]);
+    // cada imagem entra no parágrafo do seu ato, em ordem, sem repetir parágrafo
+    const after = result.images.map((i) => (i as unknown as { after_paragraph: number }).after_paragraph);
+    expect([...after].sort((x, y) => x - y)).toEqual(after);
+    expect(new Set(after).size).toBe(3);
     // o Qwen devolve PNG: o arquivo e o tipo gravados acompanham
     const assets = await svc((tx) => tx.select().from(schema.story_assets).where(eq(schema.story_assets.id, result.images[0].asset_id)));
     expect(assets[0].path).toMatch(/intima-.+\.png$/);
@@ -337,7 +353,7 @@ describe("pipeline de ponta a ponta com a Venice falsa", () => {
     const sceneResult = scene.result as { acts?: string[] };
     expect(sceneResult.acts).toEqual(["oral_69", "de_quatro", "em_pe"]);
     const { posesForAct } = await import("@/lib/ai/acts");
-    expect(moments.map((m) => m.act)).toEqual(["de_quatro", "em_pe"]);
+    expect(moments.map((m) => m.act)).toEqual(["oral_69", "de_quatro", "em_pe"]);
     moments.forEach((m) => expect(posesForAct(m.act)).toContain(m.pose));
   });
 
@@ -370,7 +386,7 @@ describe("pipeline de ponta a ponta com a Venice falsa", () => {
     expect(await db.withViewer(adminId, (tx) => tx.select().from(schema.story_contents).where(eq(schema.story_contents.story_id, storyId)))).toHaveLength(1);
   });
 
-  it("'Gerar mais imagens' (história publicada): estima, cria o job só de listen_images e o pipeline troca as imagens do modo ouvir", async () => {
+  it("'Gerar mais imagens' (história publicada): estima, cria o job só de listen_images e o pipeline ACRESCENTA imagens do modo ouvir", async () => {
     // Publica e dá uma narração longa: a meta de imagens sobe e faltam imagens.
     await svc((tx) => tx.update(schema.stories).set({ status: "published", publish_at: new Date(Date.now() - 3600_000).toISOString(), narration_seconds: 900 }).where(eq(schema.stories.id, storyId)));
     const oldListen = await svc((tx) => tx.select().from(schema.story_assets).where(and(eq(schema.story_assets.story_id, storyId), eq(schema.story_assets.kind, "listen_image"))));
@@ -382,11 +398,16 @@ describe("pipeline de ponta a ponta com a Venice falsa", () => {
     const { out } = await drive(id);
     expect(out).toEqual({ state: "done" });
     const now = await svc((tx) => tx.select().from(schema.story_assets).where(and(eq(schema.story_assets.story_id, storyId), eq(schema.story_assets.kind, "listen_image"))));
-    expect(now.length).toBeGreaterThan(oldListen.length);
-    expect(now.some((a) => oldListen.some((o) => o.id === a.id))).toBe(false); // trocadas
+    expect(now.length).toBe(oldListen.length + (est.ok ? est.count : 0)); // acrescentadas
+    for (const o of oldListen) expect(now.some((a) => a.id === o.id)).toBe(true); // as antigas ficam
     const has = async (path: string) => Boolean((await storage.storage("story-media").head(path)).data);
-    for (const o of oldListen) expect(await has(o.path)).toBe(false); // antigas removidas
     for (const a of now) expect(await has(a.path)).toBe(true);
+    // Depois de gerar, a estimativa conta TODAS (do texto + extras) e não pede mais nada (bug do "tem 3" com 4 salvas).
+    const after = await listen.estimateListenImages(storyId);
+    expect(after.ok && after.existing).toBe(est.ok ? est.existing + est.count : -1);
+    expect(after.ok && after.count).toBe(0);
+    const [stepDone] = await svc((tx) => tx.select().from(schema.generation_steps).where(and(eq(schema.generation_steps.job_id, id), eq(schema.generation_steps.kind, "listen_images"))));
+    expect(stepDone.result).toMatchObject({ count: est.ok ? est.count : -1, total: after.ok ? after.existing : -1 });
     const [job] = await svc((tx) => tx.select().from(schema.generation_jobs).where(eq(schema.generation_jobs.id, id)));
     expect(Number(job.cost_usd)).toBeGreaterThan(0);
     // Texto e narração da história publicada não mudaram.
@@ -396,7 +417,7 @@ describe("pipeline de ponta a ponta com a Venice falsa", () => {
   }, 120_000);
 
   it("Qwen borrado duas vezes: cai no Seedream, registra o modelo e o custo soma as duas tentativas", async () => {
-    const settings = { targetMinutes: 5, parts: 1, wordsPerPart: 750, intensity: "media" as const, images: true, narration: false, ambient: false, textModel: "mock" };
+    const settings = { targetMinutes: 5, parts: 1, wordsPerPart: 750, intensity: "media" as const, images: true, narration: false, ambient: false, textModel: "mock", acts: ["missionario"] }; // 1 ato = 1 imagem íntima
     const intimateOf = async (id: string) => {
       const [step] = await svc((tx) => tx.select().from(schema.generation_steps).where(and(eq(schema.generation_steps.job_id, id), eq(schema.generation_steps.kind, "intimate_image"))));
       const [job] = await svc((tx) => tx.select().from(schema.generation_jobs).where(eq(schema.generation_jobs.id, id)));
@@ -426,7 +447,7 @@ describe("pipeline de ponta a ponta com a Venice falsa", () => {
   }, 180_000);
 
   it("participante com 19 anos: o Qwen NÃO é usado (rosto do avatar), vai direto ao Seedream com fallbackReason 'age'", async () => {
-    const settings = { targetMinutes: 5, parts: 1, wordsPerPart: 750, intensity: "media" as const, images: true, narration: false, ambient: false, textModel: "mock" };
+    const settings = { targetMinutes: 5, parts: 1, wordsPerPart: 750, intensity: "media" as const, images: true, narration: false, ambient: false, textModel: "mock", acts: ["missionario"] }; // 1 ato = 1 imagem íntima
     await mockBlur("");
     const editsBefore = veniceCalls.filter((c) => /\/image\/(multi-)?edit/.test(c)).length;
     const young = await pipeline.createGenerationJob({ theme: `Idade menor de 21 (idade19) ${RUN}`, context: "", userId: adminId, settings });
@@ -446,9 +467,19 @@ describe("pipeline de ponta a ponta com a Venice falsa", () => {
       const paths = (await listenAssets()).map((a) => a.path).sort();
       expect(keys).toEqual(paths);
     };
-    /** Gera as imagens do modo ouvir com as imagens íntimas falhando (borradas no Qwen e no Seedream) até o passo falhar. */
+    /** Sobe a narração para faltarem ~4 imagens (as do modo ouvir agora se somam às existentes). */
+    const needMore = async () => {
+      const est = await listen.estimateListenImages(storyId);
+      const total = est.ok ? est.existing : 0;
+      await svc((tx) => tx.update(schema.stories).set({ narration_seconds: (total + 4) * 60 }).where(eq(schema.stories.id, storyId)));
+    };
+    /**
+     * Gera as imagens do modo ouvir com falha depois da 1ª (a cena íntima já tem uma imagem por ato, então as extras são
+     * todas de cena: a 1ª sai, as outras vêm borradas duas vezes) até o passo falhar.
+     */
     const failListenJob = async () => {
-      await mockBlur("edit:99,intimate:99");
+      await needMore();
+      await mockBlur("sceneok:1");
       const started = await listen.generateListenImages(storyId);
       expect(started.ok).toBe(true);
       const id = started.ok ? started.jobId : "";
@@ -533,7 +564,7 @@ describe("pipeline de ponta a ponta com a Venice falsa", () => {
       expect((await drive(id)).out).toEqual({ state: "done" });
     }, 120_000);
 
-    it("'Tentar de novo' continua do que já estava pronto e, com tudo gerado, troca as antigas", async () => {
+    it("'Tentar de novo' continua do que já estava pronto e, com tudo gerado, acrescenta às antigas", async () => {
       const olds = await listenAssets();
       const { id, result } = await failListenJob();
       const ready = Object.keys(result.generated).length;
@@ -545,8 +576,8 @@ describe("pipeline de ponta a ponta com a Venice falsa", () => {
       const calls = veniceCalls.filter((c) => c === "/image/generate" || c.startsWith("/image/edit") || c.startsWith("/image/multi-edit")).length - callsBefore;
       expect(calls).toBe(result.moments.length - ready); // só as que faltavam (nada pago de novo)
       const now = await listenAssets();
-      expect(now.length).toBe(result.moments.length);
-      expect(now.some((a) => olds.some((o) => o.id === a.id))).toBe(false); // todas as antigas trocadas
+      expect(now.length).toBe(olds.length + result.moments.length);
+      for (const o of olds) expect(now.some((a) => a.id === o.id)).toBe(true); // as antigas ficam
       await expectNoOrphans();
     }, 120_000);
   });

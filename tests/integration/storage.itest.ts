@@ -134,6 +134,44 @@ describe("(b) URLs assinadas só com acesso", () => {
     expect((await sign(U.free, S.monthly)).size).toBe(KINDS.length);
     expect((await sign(U.expired, S.always)).size).toBe(KINDS.length);
   });
+  it("amostra grátis: só as imagens COMUNS que caem dentro dela (nunca íntima, áudio ou fora da amostra)", async () => {
+    const ids = { cena: randomUUID(), intima: randomUUID(), ouvir: randomUUID(), musica: randomUUID() };
+    const p = Array.from({ length: 8 }, (_, n) => `Parágrafo ${n + 1}. ${"palavra ".repeat(12)}`.trim());
+    const body = [p[0], `{{asset:${ids.cena}}}`, ...p.slice(1, 6), `{{asset:${ids.intima}}}`, ...p.slice(6)].join("\n\n");
+    await db.withServiceDb(async (tx) => {
+      await tx.execute(sql`insert into public.story_assets (id, story_id, kind, path) values
+        (${ids.cena}, ${S.other}, 'image', ${`${S.other}/cena.webp`}),
+        (${ids.intima}, ${S.other}, 'intimate_image', ${`${S.other}/intima.webp`}),
+        (${ids.ouvir}, ${S.other}, 'listen_image', ${`${S.other}/ouvir.webp`}),
+        (${ids.musica}, ${S.other}, 'music', ${`${S.other}/musica.mp3`})`);
+      await tx.execute(sql`insert into public.story_contents (story_id, body, listen_plan) values (${S.other}, ${body},
+        ${JSON.stringify({ paragraphSeconds: p.map((_, i) => i * 10), estimated: false, images: [{ assetId: ids.ouvir, paragraph: 1, intimate: false }] })}::jsonb)`);
+    });
+    const signed = await sign(U.free, S.other);
+    expect([...signed.keys()].sort()).toEqual([`${S.other}/cena.webp`, `${S.other}/ouvir.webp`]);
+    // a URL assinada abre de verdade
+    expect((await fetch(signed.get(`${S.other}/cena.webp`)!)).status).toBe(200);
+    // o que o leitor recebe (lib/data.ts): só a amostra, com o arquivo das comuns
+    const data = await import("@/lib/data");
+    const r = await db.withViewer(U.free, (tx) => data.readStoryTextFromDb(tx, S.other));
+    expect(r?.mode).toBe("sample");
+    expect(r?.inline.map((i) => [i.asset_id, i.source, i.paragraph, i.intimate, i.locked])).toEqual([
+      [ids.cena, "text", 0, false, false],
+      [ids.ouvir, "listen", 1, false, false],
+    ]);
+    // a íntima fora da amostra não aparece nem como cadeado; com o plano mudando para dentro da amostra, vira cadeado
+    await db.withServiceDb((tx) => tx.execute(sql`update public.story_contents set listen_plan = jsonb_set(listen_plan, '{images}',
+      ${JSON.stringify([{ assetId: ids.ouvir, paragraph: 1, intimate: true }])}::jsonb) where story_id = ${S.other}`));
+    expect([...(await sign(U.free, S.other)).keys()]).toEqual([`${S.other}/cena.webp`]);
+    const locked = await db.withViewer(U.free, (tx) => data.readStoryTextFromDb(tx, S.other));
+    expect(locked?.inline.find((i) => i.asset_id === ids.ouvir)).toMatchObject({ intimate: true, locked: true, path: null });
+    // Premium: tudo
+    expect((await sign(U.premium, S.other)).size).toBe(KINDS.length);
+    await db.withServiceDb(async (tx) => {
+      await tx.execute(sql`delete from public.story_contents where story_id = ${S.other}`);
+      await tx.execute(sql`delete from public.story_assets where story_id = ${S.other}`);
+    });
+  });
   it("grátis do mês fora da janela volta a negar", async () => {
     await db.withServiceDb((tx) => tx.execute(sql`update public.monthly_free_stories set ends_at = now() - interval '1 second', starts_at = now() - interval '2 days' where story_id = ${S.monthly}`));
     expect((await sign(U.free, S.monthly)).size).toBe(0);

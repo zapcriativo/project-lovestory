@@ -449,6 +449,12 @@ export function readerAssetKind(kind: StoryAssetRow["kind"]): ResolvedStoryAsset
   return kind === "intimate_image" || kind === "listen_image" ? "image" : kind === "music" ? "ambient" : kind;
 }
 
+/**
+ * Imagem no meio do texto como o banco entrega (função public.story_inline_images): completo = todas, com o arquivo;
+ * amostra = só as que caem dentro dela, com o arquivo só das comuns (íntima: path null e locked).
+ */
+export type InlineImageRow = { asset_id: string; source: "text" | "listen"; paragraph: number; intimate: boolean; path: string | null; locked: boolean };
+
 /** O que o banco entrega para a pessoa sobre o texto de uma história (antes de assinar URLs de mídia). */
 export type StoryTextFromDb =
   | {
@@ -456,8 +462,17 @@ export type StoryTextFromDb =
       content: { body: string; main_scene: unknown; listen_plan: unknown };
       assets: StoryAssetRow[];
       story: { narration_path: string | null; narration_seconds: number | null } | null;
+      inline: InlineImageRow[];
     }
-  | { mode: "sample"; sample: string; ratio: number };
+  | { mode: "sample"; sample: string; ratio: number; inline: InlineImageRow[] };
+
+/** Imagens no meio do texto que o banco libera para a pessoa da transação (RLS/papel dela). */
+async function readInlineImages(tx: Tx, storyId: string): Promise<InlineImageRow[]> {
+  const { rows } = await tx.execute<InlineImageRow>(
+    sql`select asset_id, source, paragraph, intimate, path, locked from public.story_inline_images(${storyId}::uuid)`,
+  );
+  return rows.map((r) => ({ ...r, asset_id: String(r.asset_id).toLowerCase(), paragraph: Number(r.paragraph) }));
+}
 
 /**
  * Lê do banco, sob o RLS de `userId`, o texto que a pessoa pode ver: completo (RLS de story_contents) ou, se não,
@@ -477,14 +492,44 @@ export async function readStoryTextFromDb(tx: Tx, storyId: string): Promise<Stor
       .from(stories)
       .where(eq(stories.id, storyId))
       .limit(1);
-    return { mode: "full", content, assets, story: story ?? null };
+    return { mode: "full", content, assets, story: story ?? null, inline: await readInlineImages(tx, storyId) };
   }
   const { rows } = await tx.execute<{ sample: string | null; sample_ratio: number }>(
     sql`select sample, sample_ratio from public.story_sample(${storyId}::uuid)`,
   );
   const row = rows[0];
   if (!row) return null;
-  return { mode: "sample", sample: row.sample ?? "", ratio: Number(row.sample_ratio ?? 0) };
+  return { mode: "sample", sample: row.sample ?? "", ratio: Number(row.sample_ratio ?? 0), inline: await readInlineImages(tx, storyId) };
+}
+
+/**
+ * Imagem no meio do texto (modo leitura). `paragraph` = parágrafo que a imagem ilustra, na MESMA numeração do
+ * leitor (storyParagraphs / `data-paragraph` do StoryBody; na amostra, a do texto da amostra, que é o começo do
+ * completo): mostre a imagem logo depois dele.
+ *  - kind "common": imagem de cena ou do modo ouvir não íntima. Vem com `url` (assinada, 1h) para qualquer conta
+ *    logada que vê aquele parágrafo, inclusive na amostra grátis (só as que caem dentro dela).
+ *  - kind "intimate": só com acesso completo (url preenchida, locked false). Sem acesso: url null e locked true
+ *    (mostre o cadeado "Vire Premium para desbloquear a imagem"); a URL nunca sai do servidor.
+ *  - source "text": a imagem também tem marcador {{asset:id}} no texto completo (o StoryBody já a desenha pelo
+ *    `assets` no modo full); "listen": só do modo ouvir (sem marcador).
+ * Ordem: por parágrafo; no mesmo parágrafo, as do texto primeiro.
+ */
+export type InlineImage = {
+  assetId: string;
+  paragraph: number;
+  kind: "common" | "intimate";
+  source: "text" | "listen";
+  url: string | null;
+  locked: boolean;
+};
+
+/** Linhas do banco + URLs assinadas → contrato do leitor. Sem URL (assinatura falhou) e sem cadeado: fica de fora. */
+export function toInlineImages(rows: readonly InlineImageRow[], signed: ReadonlyMap<string, string>): InlineImage[] {
+  return rows.flatMap((r) => {
+    const url = !r.locked && r.path ? (signed.get(r.path) ?? null) : null;
+    if (!r.locked && !url) return [];
+    return [{ assetId: r.asset_id, paragraph: r.paragraph, kind: r.intimate ? "intimate" : "common", source: r.source, url, locked: r.locked }];
+  });
 }
 
 /**
@@ -500,7 +545,8 @@ async function signStoryMedia(paths: string[], ttl = SIGNED_URL_TTL_SECONDS): Pr
  * O que a pessoa pode ler/ouvir agora. O banco decide (RLS em story_contents + story_sample + Storage):
  *  - "full": texto completo, mídias (URLs assinadas por 1h), narração, som ambiente, música da cena e onde a
  *    cena íntima principal começa/termina (parágrafos e segundos da narração);
- *  - "sample": amostra (~25%, sem mídia nem áudio) e `ratio` = fração do texto completo que ela cobre;
+ *  - "sample": amostra (~25%, sem áudio) e `ratio` = fração do texto completo que ela cobre; só as imagens comuns
+ *    (não íntimas) que caem dentro dela, em `inlineImages`;
  *  - null: não pode ler nada (não lançada, sem conta).
  * Se a interface achava "full" mas o banco negou (ex.: grátis do mês acabou agora), cai para a amostra.
  */
@@ -508,7 +554,11 @@ export async function getStoryReading(storyId: string): Promise<StoryReading | n
   if (!(await getSessionUserId())) return null;
   const fromDb = await withSessionDb((tx) => readStoryTextFromDb(tx, storyId));
   if (!fromDb) return null;
-  if (fromDb.mode === "sample") return { mode: "sample", body: fromDb.sample, ratio: fromDb.ratio };
+  if (fromDb.mode === "sample") {
+    // Amostra: só as imagens comuns dentro dela ganham URL (o banco confere de novo ao assinar); íntimas vêm trancadas.
+    const signedSample = await signStoryMedia(fromDb.inline.flatMap((r) => (r.path && !r.locked ? [r.path] : [])));
+    return { mode: "sample", body: fromDb.sample, ratio: fromDb.ratio, inlineImages: toInlineImages(fromDb.inline, signedSample) };
+  }
 
   const { content, assets, story } = fromDb;
   const signed = await signStoryMedia([...assets.map((a) => a.path), ...(story?.narration_path ? [story.narration_path] : [])]);
@@ -538,6 +588,7 @@ export async function getStoryReading(storyId: string): Promise<StoryReading | n
       listenPlan: content.listen_plan,
       narrationSeconds: story?.narration_path ? (story.narration_seconds ?? null) : null,
     }),
+    inlineImages: toInlineImages(fromDb.inline, signed),
   };
 }
 
@@ -568,8 +619,16 @@ export type StoryReading =
        * (`intimate`) vêm sem desfoque. Nunca existe na amostra.
        */
       listen: ListenReading | null;
+      /** Imagens no meio do texto (todas, com URL). Ver InlineImage. */
+      inlineImages: InlineImage[];
     }
-  | { mode: "sample"; body: string; ratio: number };
+  | {
+      mode: "sample";
+      body: string;
+      ratio: number;
+      /** Imagens dentro da amostra: comuns com URL; íntimas trancadas (url null, locked true). Ver InlineImage. */
+      inlineImages: InlineImage[];
+    };
 
 /** Grátis do mês vigente (com tags e elenco), ou null. */
 export async function getCurrentFreeStory(): Promise<CatalogStory | null> {
