@@ -1,4 +1,5 @@
 import "server-only";
+import { getImageEditModels, type ImageEditModel } from "@/lib/ai/edit-models";
 import { cache } from "react";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
@@ -1032,4 +1033,10 @@ export async function getListenImagesForAdmin(storyId: string): Promise<AdminLis
     const url = urls.get(path);
     return url ? [{ ...image, url }] : [];
   });
+}
+
+/** Admin: modelos da Venice que servem para "Editar imagem" (cache de 10 min; lista fixa se a API falhar). */
+export async function getImageEditModelsForAdmin(): Promise<ImageEditModel[]> {
+  await requireAdmin();
+  return getImageEditModels();
 }

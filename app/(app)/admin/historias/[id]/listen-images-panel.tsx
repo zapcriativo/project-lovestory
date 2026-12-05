@@ -7,10 +7,48 @@ import { generateListenImages, type ListenImagesEstimate } from "@/lib/actions/l
 import { listenTotalsText } from "@/lib/ai/listen";
 import { editListenImage } from "@/lib/actions/listen-image-edit";
 import type { AdminListenImage } from "@/lib/ai/edit-image";
+import type { ImageEditModel } from "@/lib/ai/edit-models";
 import { buttonStyles, cx, FormMessage, Icon, inputStyles } from "@/components/ui";
 
 function usd(value: number) {
   return value.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: value < 0.1 ? 3 : 2 });
+}
+
+const MODEL_KEY = "listen-image-edit-model";
+
+function modelLabel(m: ImageEditModel) {
+  return `${m.label}${m.priceUsd ? ` (US$ ${m.priceUsd.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 3 })})` : ""}${m.uncensored ? " · sem censura" : ""}`;
+}
+
+function ModelSelect({
+  id,
+  models,
+  value,
+  onChange,
+  disabled,
+  intimate,
+}: {
+  id: string;
+  models: ImageEditModel[];
+  value: string;
+  onChange: (id: string) => void;
+  disabled?: boolean;
+  intimate?: boolean;
+}) {
+  const empty = models.length === 0;
+  return (
+    <select id={id} value={empty ? "" : value} onChange={(e) => onChange(e.target.value)} disabled={disabled || empty} className={inputStyles}>
+      {empty ? (
+        <option value="">Nenhum modelo disponível</option>
+      ) : (
+        models.map((m) => (
+          <option key={m.id} value={m.id} disabled={intimate && !m.uncensored}>
+            {modelLabel(m)}
+          </option>
+        ))
+      )}
+    </select>
+  );
 }
 
 /**
@@ -23,9 +61,11 @@ export function ListenImagesPanel({
   images,
   estimate,
   veniceEnabled,
+  editModels,
 }: {
   storyId: string;
   images: AdminListenImage[];
+  editModels: ImageEditModel[];
   estimate: ListenImagesEstimate;
   /** Não usado (o total vem de `estimate`); mantido para não mudar quem chama. */
   generated?: number;
@@ -39,6 +79,21 @@ export function ListenImagesPanel({
   const [editing, setEditing] = useState<AdminListenImage | null>(null);
   const [overrides, setOverrides] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<string | null>(null);
+  const [modelId, setModelId] = useState(editModels[0]?.id ?? "");
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(MODEL_KEY);
+      // Lê o localStorage só depois de montar (evita diferença entre servidor e cliente).
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      if (saved && editModels.some((m) => m.id === saved)) setModelId(saved);
+    } catch {}
+  }, [editModels]);
+  const chooseModel = (id: string) => {
+    setModelId(id);
+    try {
+      localStorage.setItem(MODEL_KEY, id);
+    } catch {}
+  };
   const shown = images.map((img) => ({ ...img, url: overrides[img.assetId] ?? img.url }));
 
   const onConfirm = () =>
@@ -148,6 +203,12 @@ export function ListenImagesPanel({
 
       <div className="space-y-3 border-t border-line/50 pt-4">
         <h3 className="text-sm font-medium text-cream">Todas as imagens ({shown.length})</h3>
+        <div className="space-y-1.5">
+          <label htmlFor="edit-model" className="text-sm text-cream">
+            Modelo para editar imagens
+          </label>
+          <ModelSelect id="edit-model" models={editModels} value={modelId} onChange={chooseModel} />
+        </div>
         <div aria-live="polite">{notice && <FormMessage success={notice} />}</div>
         {shown.length === 0 ? (
           <p className="text-sm text-muted">Nenhuma imagem gerada ainda.</p>
@@ -173,6 +234,7 @@ export function ListenImagesPanel({
                     setNotice(null);
                     setEditing(img);
                   }}
+                  disabled={editModels.length === 0}
                   className={cx(buttonStyles.outline, "w-full !px-3 !py-1.5 text-sm")}
                 >
                   Editar imagem
@@ -188,6 +250,9 @@ export function ListenImagesPanel({
         <EditImageDialog
           storyId={storyId}
           image={editing}
+          models={editModels}
+          initialModelId={modelId}
+          onModelChange={chooseModel}
           onClose={() => setEditing(null)}
           onDone={(url) => {
             setOverrides((o) => ({ ...o, [editing.assetId]: url }));
@@ -260,11 +325,17 @@ function ImageLightbox({ images, index, onIndex }: { images: AdminListenImage[];
 function EditImageDialog({
   storyId,
   image,
+  models,
+  initialModelId,
+  onModelChange,
   onClose,
   onDone,
 }: {
   storyId: string;
   image: AdminListenImage;
+  models: ImageEditModel[];
+  initialModelId: string;
+  onModelChange: (id: string) => void;
   onClose: () => void;
   onDone: (url: string) => void;
 }) {
@@ -273,6 +344,18 @@ function EditImageDialog({
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
   const trimmed = text.trim();
+  const [recreate, setRecreate] = useState(false);
+  const startModel = (() => {
+    const cur = models.find((m) => m.id === initialModelId);
+    return !image.intimate || cur?.uncensored ? initialModelId : (models.find((m) => m.uncensored)?.id ?? initialModelId);
+  })();
+  const [modelNote, setModelNote] = useState<string | null>(startModel !== initialModelId ? "Imagem íntima: usamos um modelo sem censura." : null);
+  const [selected, setSelected] = useState(startModel);
+  const model = models.find((m) => m.id === selected);
+  const noModel = models.length === 0;
+  const blocked = noModel || (image.intimate && !model?.uncensored);
+  // Recriar do zero só existe com modelo de várias imagens (os avatares viram a base).
+  const canRecreate = !!model?.multiImage;
 
   useEffect(() => {
     ref.current?.showModal();
@@ -282,7 +365,7 @@ function EditImageDialog({
     start(async () => {
       setError(null);
       try {
-        const result = await editListenImage(storyId, image.assetId, trimmed);
+        const result = await editListenImage(storyId, image.assetId, trimmed, selected || undefined, recreate && canRecreate);
         if (result.ok) onDone(result.url);
         else setError(result.error);
       } catch {
@@ -303,7 +386,7 @@ function EditImageDialog({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (!pending && trimmed.length >= 1) submit();
+          if (!pending && !blocked && trimmed.length >= 1) submit();
         }}
         className="space-y-4 p-5"
       >
@@ -345,7 +428,45 @@ function EditImageDialog({
           </span>
         </label>
 
-        <p className="text-xs text-muted">A imagem atual será substituída (custo ~US$ 0,04).</p>
+        <div className="space-y-1.5">
+          <label htmlFor="edit-dialog-model" className="text-sm font-medium text-cream">
+            Modelo
+          </label>
+          <ModelSelect
+            id="edit-dialog-model"
+            models={models}
+            value={selected}
+            intimate={image.intimate}
+            disabled={pending}
+            onChange={(id) => {
+              setSelected(id);
+              setModelNote(null);
+              onModelChange(id);
+            }}
+          />
+          {modelNote && <p className="text-xs text-amber">{modelNote}</p>}
+          {image.intimate && !modelNote && <p className="text-xs text-muted">Imagem íntima: só modelos sem censura.</p>}
+        </div>
+
+        <label className="flex items-start gap-2.5 text-sm text-cream">
+          <input
+            type="checkbox"
+            checked={recreate && canRecreate}
+            onChange={(e) => setRecreate(e.target.checked)}
+            disabled={pending || !canRecreate}
+            className="mt-0.5 size-4 shrink-0 accent-rose"
+          />
+          <span className="space-y-0.5">
+            <span className="block">Recriar do zero (ignora a imagem atual; usa os avatares das personagens e o trecho)</span>
+            <span className="block text-xs text-muted">
+              {canRecreate ? "Útil quando a imagem está preta ou muito errada." : "Indisponível neste modelo: ele só aceita uma imagem."}
+            </span>
+          </span>
+        </label>
+
+        <p className="text-xs text-muted">
+          A imagem atual será substituída ({model?.priceUsd ? `custo ~US$ ${model.priceUsd.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 3 })}` : "custo conforme o modelo"}).
+        </p>
 
         <div aria-live="polite">{error && <FormMessage error={error} />}</div>
 
@@ -353,7 +474,7 @@ function EditImageDialog({
           <button type="button" onClick={() => ref.current?.close()} disabled={pending} className={buttonStyles.ghost}>
             Cancelar
           </button>
-          <button type="submit" disabled={pending || trimmed.length < 1} aria-busy={pending} className={buttonStyles.primary}>
+          <button type="submit" disabled={pending || blocked || trimmed.length < 1} aria-busy={pending} className={buttonStyles.primary}>
             {pending ? "Gerando…" : "Editar imagem"}
           </button>
         </div>

@@ -151,6 +151,16 @@ createServer(async (req, res) => {
     return json(res, { ok: true, blurLeft });
   }
 
+  if (req.method === "GET" && path.startsWith("/models")) {
+    // Listagem de modelos de edição (GET /models?type=inpaint) para a escolha de modelo do "Editar imagem".
+    return json(res, {
+      data: [
+        { id: "qwen-edit-uncensored", type: "inpaint", model_spec: { name: "Qwen Edit Uncensored", pricing: { generation: { usd: 0.04 } }, traits: ["uncensored"] } },
+        { id: "nano-banana-2-edit", type: "inpaint", model_spec: { name: "Nano Banana 2 Edit", pricing: { generation: { usd: 0.1 } }, constraints: { maxImages: 3 } } },
+        { id: "single-edit-demo", type: "inpaint", model_spec: { name: "Edição simples (demo)", constraints: { maxImages: 1 } } },
+      ],
+    });
+  }
   if (path === "/chat/completions") {
     const prompt = body.messages.map((m) => m.content).join("\n");
     const isBible = prompt.includes("Crie a bíblia");
@@ -281,7 +291,7 @@ createServer(async (req, res) => {
     }
     // "Editar imagem" do admin (lib/ai/edit-image.ts): 1 imagem base; com safe_mode ligado (imagem comum) não vem
     // borrada, só a mesma simulação de borrão (MOCK_VENICE_BLUR=edit:N) vale com safe_mode desligado (íntima).
-    const adminEdit = /^Edit the input image/.test(String(body.prompt ?? ""));
+    const adminEdit = /^(Edit the input image|Create the scene)/.test(String(body.prompt ?? ""));
     const blurred = adminEdit && body.safe_mode !== false ? false : body.safe_mode !== false || (blurLeft.edit ?? 0) > 0;
     if (body.safe_mode === false && blurred) blurLeft.edit--;
     console.log(`  image kind=edit model=${model} imagens=${images.length} safe_mode=${body.safe_mode} aspect=${body.aspect_ratio} prompt=${String(body.prompt).length} blurred=${blurred}`);

@@ -81,6 +81,20 @@ async function venice(path: string, body: unknown, timeoutMs = 120_000): Promise
   return res;
 }
 
+/** GET simples (listagem de modelos). Erros viram VeniceError; devolve o JSON. */
+export async function veniceGetJson(path: string, timeoutMs = 15_000): Promise<unknown> {
+  const apiKey = process.env.VENICE_API_KEY;
+  if (!apiKey) throw new VeniceError("VENICE_API_KEY não configurada.", 401);
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}${path}`, { headers: { Authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(timeoutMs) });
+  } catch {
+    throw new VeniceError("Não foi possível conectar à Venice.", 0);
+  }
+  if (!res.ok) throw new VeniceError(friendly(res.status, await res.text().catch(() => "")), res.status);
+  return res.json().catch(() => ({}));
+}
+
 // --- Imagem ------------------------------------------------------------------------
 
 export type VeniceImage = { base64: string; mime: string };

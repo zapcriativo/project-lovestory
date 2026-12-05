@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
-import { getListenImagesForAdmin, getAdminCharacters, getAdminStory, getFreeMonthWindows, getTags } from "@/lib/data";
+import { getImageEditModelsForAdmin, getListenImagesForAdmin, getAdminCharacters, getAdminStory, getFreeMonthWindows, getTags } from "@/lib/data";
 import { isoToBrtInput } from "@/lib/datetime";
 import { formatDuration } from "@/lib/format";
 import { monthWindow } from "@/lib/schedule";
@@ -49,7 +49,7 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
   const [{ id }, sp] = await Promise.all([params, searchParams]);
   if (!z.uuid().safeParse(id).success) notFound();
 
-  const [data, tags, characters, allWindows, voices, renarration, listenEstimate, listenImages] = await Promise.all([
+  const [data, tags, characters, allWindows, voices, renarration, listenEstimate, listenImages, editModels] = await Promise.all([
     getAdminStory(id),
     getTags(),
     getAdminCharacters(),
@@ -58,6 +58,7 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
     estimateRenarration(id),
     estimateListenImages(id),
     getListenImagesForAdmin(id),
+    getImageEditModelsForAdmin(),
   ]);
   if (!data) notFound();
   const { story, tagIds, cast, body, sample, sampleRatio, freeWindows, mediaUrls } = data;
@@ -190,7 +191,7 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
         veniceEnabled={veniceEnabled()}
       />
 
-      <ListenImagesPanel storyId={story.id} images={listenImages} estimate={listenEstimate} generated={data.assets.filter((a) => a.kind === "listen_image").length} veniceEnabled={veniceEnabled()} />
+      <ListenImagesPanel storyId={story.id} images={listenImages} editModels={editModels} estimate={listenEstimate} generated={data.assets.filter((a) => a.kind === "listen_image").length} veniceEnabled={veniceEnabled()} />
 
       <section aria-labelledby="details-title" className="space-y-5">
         <h2 id="details-title" className="font-serif text-2xl text-cream">

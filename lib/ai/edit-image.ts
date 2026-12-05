@@ -1,4 +1,4 @@
-import { sanitizeIntimateScene, INTIMATE_EDIT_AVOID, INTIMATE_EDIT_PROMPT_MAX, INTIMATE_EDIT_RULES } from "@/lib/venice/intimate-prompt";
+import { sanitizeIntimateScene, sanitizeIntimateField, INTIMATE_EDIT_AVOID, INTIMATE_EDIT_PROMPT_MAX, INTIMATE_EDIT_RULES, INTIMATE_MIN_VISUAL_AGE } from "@/lib/venice/intimate-prompt";
 import { assetPositions, storyParagraphs } from "@/lib/story-text";
 
 // "Editar imagem" do modo ouvir (admin): monta o prompt de edição (imagem atual como base + instrução do admin +
@@ -61,35 +61,125 @@ function clip(text: string, max: number): string {
   return `${(space > max * 0.5 ? cut.slice(0, space) : cut).replace(/[\s,.;:]+$/, "")}…`;
 }
 
+/** Pessoa que aparece na imagem (personagem da história). */
+export type EditPerson = { name: string; age: number | null; visual: string; hasAvatar: boolean; protagonist?: boolean };
+
+/**
+ * Máximo de imagens base por pedido de edição (imagem atual + avatares). A geração íntima usa 2; aqui 3 (a atual e até
+ * 2 avatares) é o teto conservador do /image/multi-edit.
+ */
+export const EDIT_MAX_IMAGES = 3;
+/** Pessoas de uma imagem íntima: o casal (mesmo limite da geração, INTIMATE_EDIT_MAX_IMAGES). */
+export const EDIT_MAX_INTIMATE_PEOPLE = 2;
+
+const fold = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+/** Posição do nome (completo ou primeiro nome, palavra inteira) no texto; -1 se não aparece. */
+function mentionIndex(foldedText: string, name: string): number {
+  const full = fold(name).trim();
+  if (!full) return -1;
+  const candidates = [full, full.split(/\s+/)[0]].filter((n) => n.length >= 3);
+  let best = -1;
+  for (const c of candidates) {
+    const m = new RegExp(`(?<![a-z0-9])${c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9])`).exec(foldedText);
+    if (m && (best === -1 || m.index < best)) best = m.index;
+  }
+  return best;
+}
+
+/**
+ * Quem está na imagem: as personagens citadas no trecho (parágrafo da imagem e vizinhos), na ordem em que aparecem;
+ * ninguém citado = protagonistas primeiro, depois as demais. Íntima: o casal (no máximo 2, completado com os
+ * protagonistas). Comum: até `max` (padrão: o que cabe ao lado da imagem atual, EDIT_MAX_IMAGES - 1).
+ */
+export function pickPresentPeople(passage: string, people: readonly EditPerson[], opts: { intimate: boolean; max?: number }): EditPerson[] {
+  const max = opts.intimate ? EDIT_MAX_INTIMATE_PEOPLE : (opts.max ?? EDIT_MAX_IMAGES - 1);
+  const text = fold(passage);
+  const mentioned = people
+    .map((p) => ({ p, at: mentionIndex(text, p.name) }))
+    .filter((x) => x.at >= 0)
+    .sort((a, b) => a.at - b.at)
+    .map((x) => x.p);
+  const rest = [...people.filter((p) => !mentioned.includes(p))].sort((a, b) => Number(!!b.protagonist) - Number(!!a.protagonist));
+  const chosen = mentioned.length ? mentioned : rest;
+  const out = chosen.slice(0, max);
+  if (opts.intimate) for (const p of rest) if (out.length < 2 && !out.includes(p)) out.push(p);
+  return out;
+}
+
+/** Íntima: todos com idade conhecida e >= 21 (mesma regra da geração; senão a edição é recusada). */
+export function editAgeAllowed(people: readonly { age: number | null }[]): boolean {
+  return people.every((p) => typeof p.age === "number" && Number.isFinite(p.age) && p.age >= INTIMATE_MIN_VISUAL_AGE);
+}
+
 export type EditPromptInput = {
   instruction: string;
   intimate: boolean;
-  /** Parágrafo que a imagem ilustra. Só entra em imagens NÃO íntimas (o texto explícito nunca vai para o prompt de imagem). */
+  /** Trecho que a imagem ilustra. Sempre passa por sanitizeIntimateScene (o texto explícito nunca vai para o prompt de imagem). */
   contextText?: string;
+  /** Pessoas da imagem (já filtradas por pickPresentPeople). Vazio: edição só com a imagem atual, como antes. */
+  people?: EditPerson[];
+  /** A imagem atual vai como imagem 1 (false: estava escura/corrompida e foi descartada, ou o modelo só aceita uma). */
+  currentImage?: boolean;
+  /** Os avatares vão junto, na ordem de `people` (só os que têm avatar). */
+  avatarsAttached?: boolean;
 };
 
+function personLine(p: EditPerson, visualMax: number): string {
+  const age = Math.max(INTIMATE_MIN_VISUAL_AGE, Math.round(Number(p.age) || 30));
+  const visual = visualMax > 0 ? clip(sanitizeIntimateField(p.visual ?? ""), visualMax) : "";
+  return `${clip(p.name.trim(), 40)} (adult, ${age} years old${visual ? `, ${visual}` : ""})`;
+}
+
 /**
- * Prompt do /image/edit (Qwen Edit Uncensored; no máximo INTIMATE_EDIT_PROMPT_MAX caracteres). As regras e a frase
- * "Avoid" nunca são cortadas; o que sobra de espaço vai para a instrução e, nas comuns, o contexto.
- * Íntimas: instrução passa por sanitizeIntimateScene e o texto do trecho NÃO é usado (é explícito); regras de
- * INTIMATE_EDIT_RULES (21+, sem close genital, sem penetração em primeiro plano, sem fluidos).
+ * Prompt do /image/edit ou /image/multi-edit (no máximo INTIMATE_EDIT_PROMPT_MAX caracteres). As regras e a frase
+ * "Avoid" nunca são cortadas; o que sobra de espaço vai para a instrução, as pessoas e o contexto.
+ * Com `people`: diz quem aparece (nome, idade 21+, aparência curta), quantas pessoas são, que a identidade vem dos
+ * avatares, que lugar e roupa vêm do trecho e que, se a imagem atual estiver escura/vazia/corrompida, a cena é
+ * recriada. Íntimas: contexto e instrução passam por sanitizeIntimateScene; INTIMATE_EDIT_RULES (21+, sem close
+ * genital, sem penetração em primeiro plano, sem fluidos) fixas.
  */
 export function buildEditImagePrompt(input: EditPromptInput): string {
   const instruction = clip(sanitizeIntimateScene(input.instruction), EDIT_INSTRUCTION_MAX);
-  const head = input.intimate
-    ? "Edit the input image, keeping the same fine-art erotic watercolor and ink style, square 1:1 frame, the same characters, faces, hair and body types, and the same overall scene. Apply only this change:"
-    : "Edit the input image, keeping the same illustration style, square 1:1 frame, the same characters, faces, hair and setting. Apply only this change:";
+  const people = input.people ?? [];
+  const current = input.currentImage ?? true;
+  const style = input.intimate
+    ? "the same fine-art erotic watercolor and ink style, square 1:1 frame"
+    : "the same illustration style, square 1:1 frame";
   const tail = input.intimate ? [INTIMATE_EDIT_RULES, INTIMATE_EDIT_AVOID] : [COMMON_EDIT_RULES, COMMON_EDIT_AVOID];
-  const context = !input.intimate && input.contextText ? sanitizeIntimateScene(input.contextText) : "";
+  const context = input.contextText ? sanitizeIntimateScene(input.contextText) : "";
 
-  const build = (ctx: number) => [head, instruction, ctx > 0 && context ? `Story passage the image illustrates (for context only): ${clip(context, ctx)}` : "", ...tail].filter(Boolean).join("\n");
-  for (const ctx of [320, 200, 100, 0]) {
-    const prompt = build(ctx);
+  const headFor = (visual: number): string => {
+    if (!people.length) {
+      return input.intimate
+        ? "Edit the input image, keeping the same fine-art erotic watercolor and ink style, square 1:1 frame, the same characters, faces, hair and body types, and the same overall scene. Apply only this change:"
+        : "Edit the input image, keeping the same illustration style, square 1:1 frame, the same characters, faces, hair and setting. Apply only this change:";
+    }
+    let n = 0;
+    const refs = input.avatarsAttached
+      ? people.filter((p) => p.hasAvatar).map((p) => `image ${(current ? 2 : 1) + n++} = ${clip(p.name.trim(), 40)}`)
+      : [];
+    const parts = [
+      current
+        ? "Edit the input images. Image 1 is the current picture to edit; if it is dark, empty or corrupted, ignore it and redraw the whole scene from scratch."
+        : "Create the scene from the input images and the description below.",
+      refs.length ? `Portraits of the characters: ${refs.join(", ")}. Keep each person's face, hair and body exactly as in their portrait.` : "",
+      `Exactly ${people.length} ${people.length === 1 ? "person appears" : "people appear"}, all clearly adult: ${people.map((p) => personLine(p, visual)).join("; ")}.`,
+      "Place, clothing and action come from the passage below and from the change requested.",
+      `Keep ${style}. Apply only this change:`,
+    ];
+    return parts.filter(Boolean).join(" ");
+  };
+
+  const build = (ctx: number, visual: number) =>
+    [headFor(visual), instruction, ctx > 0 && context ? `Story passage the image illustrates (for context only): ${clip(context, ctx)}` : "", ...tail].filter(Boolean).join("\n");
+  for (const [ctx, visual] of [[320, 120], [220, 80], [120, 40], [60, 0], [0, 0]]) {
+    const prompt = build(ctx, visual);
     if (prompt.length <= INTIMATE_EDIT_PROMPT_MAX) return prompt;
   }
   // Instrução ainda grande demais com as regras: corta a instrução, nunca as regras.
-  const fixed = build(0).length - instruction.length;
-  return [head, clip(instruction, Math.max(40, INTIMATE_EDIT_PROMPT_MAX - fixed - 4)), ...tail].join("\n");
+  const fixed = build(0, 0).length - instruction.length;
+  return [headFor(0), clip(instruction, Math.max(40, INTIMATE_EDIT_PROMPT_MAX - fixed - 4)), ...tail].join("\n");
 }
 
 type AssetRow = { id: string; kind: string; path: string };

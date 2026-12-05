@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildEditImagePrompt, checkEditInstruction, layoutListenImages } from "@/lib/ai/edit-image";
+import { buildEditImagePrompt, checkEditInstruction, editAgeAllowed, layoutListenImages, pickPresentPeople, type EditPerson } from "@/lib/ai/edit-image";
+import { parseEditModels } from "@/lib/ai/edit-models";
 import { INTIMATE_EDIT_PROMPT_MAX } from "@/lib/venice/intimate-prompt";
 
 describe("checkEditInstruction", () => {
@@ -27,9 +28,10 @@ describe("buildEditImagePrompt", () => {
     expect(p).toMatch(tail);
     expect(p).toContain("no nudity");
   });
-  it("íntima: não leva o texto do trecho, mantém as regras de imagem íntima", () => {
-    const p = buildEditImagePrompt({ instruction: "luz mais quente", intimate: true, contextText: "texto explícito do trecho" });
-    expect(p).not.toContain("texto explícito");
+  it("íntima: o contexto entra, mas sanitizado (texto explícito nunca vai); mantém as regras de imagem íntima", () => {
+    const p = buildEditImagePrompt({ instruction: "luz mais quente", intimate: true, contextText: "Ela chupou ele devagar no quarto de hotel." });
+    expect(p).not.toMatch(/chup/i);
+    expect(p).toContain("quarto de hotel");
     expect(p).toMatch(tail);
     expect(p).toContain("no genital close-up");
     expect(p).toContain("no penetration in the foreground");
@@ -71,5 +73,84 @@ describe("layoutListenImages", () => {
   });
   it("ignora asset sem marcador e listen_image fora do plano", () => {
     expect(layoutListenImages("Só texto.", assets, [])).toEqual([]);
+  });
+});
+
+describe("edição com avatares e contexto", () => {
+  const ana: EditPerson = { name: "Ana Souza", age: 28, visual: "long dark hair, brown eyes", hasAvatar: true, protagonist: true };
+  const beto: EditPerson = { name: "Beto Lima", age: 31, visual: "short beard", hasAvatar: true, protagonist: true };
+  const cida: EditPerson = { name: "Cida", age: 45, visual: "grey bob", hasAvatar: false };
+
+  it("pickPresentPeople: citadas no trecho, na ordem em que aparecem", () => {
+    const out = pickPresentPeople("Beto abriu a porta e Ana sorriu.", [ana, beto, cida], { intimate: false });
+    expect(out.map((p) => p.name)).toEqual(["Beto Lima", "Ana Souza"]);
+  });
+  it("pickPresentPeople: ninguém citado = protagonistas; íntima nunca passa de 2", () => {
+    expect(pickPresentPeople("Chovia.", [cida, ana, beto], { intimate: true }).map((p) => p.name)).toEqual(["Ana Souza", "Beto Lima"]);
+    expect(pickPresentPeople("Ana, Beto e Cida.", [ana, beto, cida], { intimate: true })).toHaveLength(2);
+  });
+  it("pickPresentPeople: íntima com 1 citada completa o casal com protagonista", () => {
+    expect(pickPresentPeople("Cida sorriu.", [cida, ana, beto], { intimate: true }).map((p) => p.name)).toEqual(["Cida", "Ana Souza"]);
+  });
+  it("editAgeAllowed: recusa menor de 21 e idade desconhecida", () => {
+    expect(editAgeAllowed([ana, beto])).toBe(true);
+    expect(editAgeAllowed([ana, { age: 20 }])).toBe(false);
+    expect(editAgeAllowed([ana, { age: null }])).toBe(false);
+  });
+  it("prompt com pessoas: nomes, quantidade, avatares, recriar cena, idade 21+", () => {
+    const p = buildEditImagePrompt({
+      instruction: "vestido vermelho",
+      intimate: false,
+      contextText: "Ana e Beto jantam num terraço.",
+      people: [ana, { ...beto, age: 19 }],
+      currentImage: true,
+      avatarsAttached: true,
+    });
+    expect(p).toContain("image 2 = Ana Souza");
+    expect(p).toContain("image 3 = Beto Lima");
+    expect(p).toContain("Exactly 2 people appear");
+    expect(p).toContain("long dark hair");
+    expect(p).toMatch(/dark, empty or corrupted/);
+    expect(p).toContain("terraço");
+    expect(p).not.toMatch(/19 years old/);
+    expect(p).toContain("21 years old");
+  });
+  it("sem imagem atual os avatares começam na imagem 1; sem avatar só nome/descrição", () => {
+    const p = buildEditImagePrompt({ instruction: "x", intimate: false, people: [ana, cida], currentImage: false, avatarsAttached: true });
+    expect(p).toContain("image 1 = Ana Souza");
+    expect(p).not.toContain("= Cida");
+    expect(p).toContain("Cida (adult, 45 years old");
+  });
+  it("íntima com pessoas: regras fixas e limite de caracteres mesmo com tudo grande", () => {
+    const big: EditPerson = { ...ana, visual: "v ".repeat(300) };
+    const p = buildEditImagePrompt({ instruction: "y ".repeat(250), intimate: true, contextText: "palavra ".repeat(300), people: [big, { ...big, name: "Outra" }], avatarsAttached: true });
+    expect(p.length).toBeLessThanOrEqual(INTIMATE_EDIT_PROMPT_MAX);
+    expect(p).toContain("no genital close-up");
+    expect(p).toContain("no penetration in the foreground");
+    expect(p).toContain("no bodily fluids");
+    expect(p).toContain("over 21");
+  });
+});
+
+describe("parseEditModels", () => {
+  const json = {
+    data: [
+      { id: "qwen-edit-uncensored", type: "inpaint", model_spec: { name: "Qwen Edit Uncensored", pricing: { generation: { usd: 0.04 } }, traits: ["uncensored"] } },
+      { id: "nano-banana-2-edit", type: "inpaint", model_spec: { name: "Nano Banana 2 Edit", constraints: { maxImages: 3 } } },
+      { id: "single-edit", type: "inpaint", model_spec: { name: "Single", constraints: { maxImages: 1 } } },
+      { id: "flux-2-pro", type: "image", model_spec: { name: "Flux" } },
+      { id: "old-edit", type: "inpaint", model_spec: { offline: true } },
+    ],
+  };
+  it("filtra edição, marca uncensored/multiImage e ordena uncensored primeiro", () => {
+    const out = parseEditModels(json);
+    expect(out.map((m) => m.id)).toEqual(["qwen-edit-uncensored", "nano-banana-2-edit", "single-edit"]);
+    expect(out[0]).toMatchObject({ uncensored: true, multiImage: true, priceUsd: 0.04, label: "Qwen Edit Uncensored" });
+    expect(out[1]).toMatchObject({ uncensored: false, multiImage: true });
+    expect(out[2].multiImage).toBe(false);
+  });
+  it("resposta inválida = lista vazia", () => {
+    expect(parseEditModels(null)).toEqual([]);
+    expect(parseEditModels({ data: "x" })).toEqual([]);
   });
 });
