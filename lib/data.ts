@@ -23,8 +23,11 @@ import { SIGNED_URL_TTL_SECONDS, signStoryMediaFor } from "@/lib/story-media";
 import { getSession, getSessionUserId, hasSessionCookie, userIdFromSession } from "@/lib/auth-session";
 import { stripControlChars } from "@/lib/sanitize";
 import { storyAccess, type StoryAccess } from "@/lib/access";
+import { ACTS, type ActGroup } from "@/lib/ai/acts";
+import { storage } from "@/lib/storage";
 import { withViewer, type Tx } from "@/lib/db/client";
 import {
+  act_references,
   character_catalog,
   character_follows,
   character_members,
@@ -1039,4 +1042,42 @@ export async function getListenImagesForAdmin(storyId: string): Promise<AdminLis
 export async function getImageEditModelsForAdmin(): Promise<ImageEditModel[]> {
   await requireAdmin();
   return getImageEditModels();
+}
+
+/** Uma imagem de referência de pose de um ato, como o admin a vê. */
+export type ActReferenceView = {
+  id: string;
+  /** URL assinada (1 h) do arquivo privado; só existe depois de checar admin. */
+  url: string;
+  /** ISO 8601. */
+  createdAt: string;
+};
+
+/** Um ato da cena íntima com as suas imagens de referência (até MAX_ACT_REFERENCES). */
+export type ActWithReferences = {
+  id: string;
+  label: string;
+  group: ActGroup;
+  references: ActReferenceView[];
+};
+
+/**
+ * Admin: todos os atos (ordem do catálogo `ACTS`), cada um com as imagens de referência de pose (da mais antiga para a
+ * mais nova), com URL assinada de 1 h. Referência sem URL (arquivo sumiu do Storage) fica de fora da lista.
+ */
+export async function getActReferencesForAdmin(): Promise<ActWithReferences[]> {
+  const admin = await requireAdmin();
+  const rows = await withViewer(admin.id, (tx) =>
+    tx.select({ id: act_references.id, act_id: act_references.act_id, path: act_references.path, created_at: act_references.created_at }).from(act_references).orderBy(asc(act_references.position), asc(act_references.created_at)),
+  );
+  const urls = rows.length ? await storage("act-references").signedUrls(rows.map((r) => r.path), SIGNED_URL_TTL_SECONDS) : new Map<string, string>();
+  return ACTS.map((act) => ({
+    id: act.id,
+    label: act.label,
+    group: act.group,
+    references: rows.flatMap((r) => {
+      const url = urls.get(r.path);
+      return r.act_id === act.id && url ? [{ id: r.id, url, createdAt: r.created_at }] : [];
+    }),
+  }));
 }

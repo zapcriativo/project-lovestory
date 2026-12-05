@@ -1,4 +1,4 @@
-import { sanitizeIntimateScene, sanitizeIntimateField, INTIMATE_EDIT_AVOID, INTIMATE_EDIT_PROMPT_MAX, INTIMATE_EDIT_RULES, INTIMATE_MIN_VISUAL_AGE } from "@/lib/venice/intimate-prompt";
+import { sanitizeIntimateScene, sanitizeIntimateField, poseReferenceSentence, INTIMATE_EDIT_AVOID, INTIMATE_EDIT_PROMPT_MAX, INTIMATE_EDIT_RULES, INTIMATE_MIN_VISUAL_AGE } from "@/lib/venice/intimate-prompt";
 import { assetPositions, storyParagraphs } from "@/lib/story-text";
 
 // "Editar imagem" do modo ouvir (admin): monta o prompt de edição (imagem atual como base + instrução do admin +
@@ -123,6 +123,11 @@ export type EditPromptInput = {
   currentImage?: boolean;
   /** Os avatares vão junto, na ordem de `people` (só os que têm avatar). */
   avatarsAttached?: boolean;
+  /**
+   * Número (1-based) da imagem de referência de pose na lista enviada (só imagem íntima, depois dos avatares). Com ela
+   * a imagem atual não vai junto (`currentImage` false): o modelo recria a cena na posição da referência.
+   */
+  poseReferenceImage?: number;
 };
 
 function personLine(p: EditPerson, visualMax: number): string {
@@ -163,6 +168,7 @@ export function buildEditImagePrompt(input: EditPromptInput): string {
       current
         ? "Edit the input images. Image 1 is the current picture to edit; if it is dark, empty or corrupted, ignore it and redraw the whole scene from scratch."
         : "Create the scene from the input images and the description below.",
+      input.intimate && input.poseReferenceImage ? poseReferenceSentence(input.poseReferenceImage) : "",
       refs.length ? `Portraits of the characters: ${refs.join(", ")}. Keep each person's face, hair and body exactly as in their portrait.` : "",
       `Exactly ${people.length} ${people.length === 1 ? "person appears" : "people appear"}, all clearly adult: ${people.map((p) => personLine(p, visual)).join("; ")}.`,
       "Place, clothing and action come from the passage below and from the change requested.",

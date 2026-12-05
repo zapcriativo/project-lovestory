@@ -103,7 +103,8 @@ import { ambientCostUsd, hasIntimateMedia, imageCostUsd, listenImagesCostUsd, tt
 import { buildAmbientPrompt } from "@/lib/ai/ambient";
 import { sceneImageFraction, sceneImagePart } from "@/lib/ai/length";
 import { matchAvatarPaths, MAX_CAST_STORIES, nextFreeSlug, reconcileCast, slugify, type CastCharacter } from "@/lib/ai/cast";
-import { defaultActs, MAX_ACTS, normalizeActs, preferredPosesForImages, posesForActs } from "@/lib/ai/acts";
+import { actForImage, actForPose, defaultActs, MAX_ACTS, normalizeActs, preferredPosesForImages, posesForActs } from "@/lib/ai/acts";
+import { drawActReferenceImage, loadActReferencePaths } from "@/lib/ai/act-reference-files";
 import { buildSceneLook, cleanLookField } from "@/lib/ai/scene-look";
 import {
   bibleSchema,
@@ -1096,13 +1097,14 @@ async function runIntimateImage(db: DbRunner, job: Job, bible: Bible, storyId: s
       people: subjects.length || undefined,
       preferred: preferredPosesForImages(scene.acts, positions.length, moments.map((m) => m.act)),
     });
-    const plan = positions.map((after, i) => ({
-      after,
-      prompt: moments[i]?.prompt || scene.imagePrompt,
-      pose: poses[i],
-      ...(moments[i]?.act ? { act: moments[i].act } : {}),
-      moment: i + 1,
-    }));
+    // Ato de cada imagem: o que a IA indicou (se é um dos atos da cena) ou o da posição da imagem (leve: o principal,
+    // o primeiro). Com ele a geração busca as imagens de referência de pose do ato.
+    const sceneActs = scene.acts ?? [];
+    const plan = positions.map((after, i) => {
+      const hinted = moments[i]?.act?.trim();
+      const act = hinted && sceneActs.includes(hinted) ? hinted : actForImage(sceneActs, i, positions.length);
+      return { after, prompt: moments[i]?.prompt || scene.imagePrompt, pose: poses[i], ...(act ? { act } : moments[i]?.act ? { act: moments[i].act } : {}), moment: i + 1 };
+    });
     return { partial: true, result: { plan, files: {}, paragraphs: paragraphs.length } satisfies IntimateImageProgress };
   }
 
@@ -1113,6 +1115,8 @@ async function runIntimateImage(db: DbRunner, job: Job, bible: Bible, storyId: s
   if (pending.length) {
     // Participante com menos de 21 anos (ou idade desconhecida): sem Qwen (o rosto do avatar seria a base), nem baixa os avatares.
     const avatars = qwenAgeAllowed(subjects) ? await loadIntimateAvatars(db, storyId, subjects.map((s) => s.name)) : null;
+    // Referências de pose dos atos desta cena (uma sorteada por imagem; ato sem referência = como antes).
+    const refPaths = await loadActReferencePaths(db, plan.map((p) => p.act));
     const queue = [...pending];
     const deadline = Date.now() + INTIMATE_SOFT_BUDGET_MS;
     const failures: { index: number; error: unknown }[] = [];
@@ -1122,7 +1126,8 @@ async function runIntimateImage(db: DbRunner, job: Job, bible: Bible, storyId: s
         const item = plan[i];
         try {
           // Qwen a partir dos avatares; sem avatar/erro/borrão, Seedream. Borrada duas vezes nos dois: falha.
-          const generated = await generateIntimateImage({ scene: item.prompt, pose: poseDescription(item.pose), setting: bible.setting, subjects, avatars, format: "wide" });
+          const poseReference = avatars ? await drawActReferenceImage(refPaths, item.act) : null;
+          const generated = await generateIntimateImage({ scene: item.prompt, pose: poseDescription(item.pose), setting: bible.setting, subjects, avatars, format: "wide", poseReference });
           spentUsd += generated.costUsd;
           const path = `${storyId}/intima-${randomUUID()}.${imageExt(generated.image.mime)}`;
           const { error } = await media.upload(path, Buffer.from(generated.image.base64, "base64"), { contentType: generated.image.mime });
@@ -2092,6 +2097,7 @@ async function runListenImages(db: DbRunner, job: Job, bible: Bible | null, sett
     ? ((await db((tx) => tx.select({ body: story_contents.body }).from(story_contents).where(eq(story_contents.story_id, storyId)).limit(1)))[0]?.body ?? "")
     : "";
   const storyParas = storyParagraphs(storyBody);
+  const listenRefPaths = avatars ? await loadActReferencePaths(db, sceneRow?.acts ?? []) : undefined;
   let billedScene = 0;
   let intimateUsd = 0;
   const failures: { index: number; error: Error }[] = [];
@@ -2109,12 +2115,15 @@ async function runListenImages(db: DbRunner, job: Job, bible: Bible | null, sett
           let fallbackReason: string | undefined;
           if (intimate) {
             // Qwen a partir dos avatares; sem avatar/erro/borrão: Seedream. Borrada nos dois: falha.
+            // Referência de pose: o ato da imagem vem da pose (primeiro ato da cena que a usa).
+            const poseReference = avatars ? await drawActReferenceImage(listenRefPaths, actForPose(sceneRow?.acts, moment.pose)) : null;
             const r = await generateIntimateImage({
               scene: moment.prompt,
               pose: poseDescription(moment.pose),
               setting,
               subjects,
               avatars,
+              poseReference,
               format: "square",
               editModel: progress!.intimateEditModel,
               fallbackModel: progress!.intimateModel,

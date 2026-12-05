@@ -92,6 +92,16 @@ export const premium_grants = pgTable("premium_grants", {
   granted_at: tstz("granted_at").default(now).notNull(),
 });
 
+/** Imagens de referência de pose por ato da cena íntima (só admin; arquivos no bucket lógico `act-references`). */
+export const act_references = pgTable("act_references", {
+  id: uuid("id").defaultRandom().primaryKey().notNull(),
+  act_id: text("act_id").notNull(),
+  path: text("path").notNull().unique(),
+  position: integer("position").default(0).notNull(),
+  created_by: uuid("created_by"),
+  created_at: tstz("created_at").default(now).notNull(),
+});
+
 /** Histórico de concessões/retiradas de Premium (só admin lê). */
 export const premium_grant_log = pgTable("premium_grant_log", {
   id: bigint("id", { mode: "number" }).primaryKey().notNull(),

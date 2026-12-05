@@ -12,11 +12,13 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 /**
  * Arquivos do app (capas, fotos de personagem, mídia das histórias) num ÚNICO bucket S3-compatível
  * (Railway Bucket em produção, MinIO no dev local). Cada "bucket lógico" vira um prefixo da chave:
- * `story-media/`, `covers/` e `character-avatars/`. O resto do código só fala em (bucket lógico, caminho);
+ * `story-media/`, `covers/`, `character-avatars/` e `act-references/`. O resto do código só fala em (bucket lógico, caminho);
  * o prefixo é aplicado aqui.
  *
  * Acesso:
  *  - O bucket S3 é PRIVADO. `covers` e `character-avatars` saem pela rota pública `app/media/...`;
+ *  - `act-references` (imagens de pose dos atos, só admin) NUNCA sai por /media: só por URL assinada, depois de checar admin
+ *    (`lib/data.ts` getActReferencesForAdmin) ou lida pelo servidor para a geração de imagens;
  *  - `story-media` só sai por URL assinada, e quem assina (`lib/story-media.ts`) antes pergunta ao banco,
  *    sob o papel da pessoa, se ela tem acesso completo. Este módulo NÃO decide acesso: upload/remove/list/download
  *    são para ações de admin e pipeline (que já passaram por `requireAdmin()`); `signedUrls` só para quem checou.
@@ -29,7 +31,7 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 export type StorageResult<T = null> = { data: T; error: null } | { data: null; error: Error };
 
-export const STORAGE_BUCKETS = ["story-media", "covers", "character-avatars"] as const;
+export const STORAGE_BUCKETS = ["story-media", "covers", "character-avatars", "act-references"] as const;
 export type StorageBucketName = (typeof STORAGE_BUCKETS)[number];
 /** Buckets lógicos que podem sair pela rota pública `/media`. `story-media` NUNCA. */
 export const PUBLIC_BUCKETS = ["covers", "character-avatars"] as const satisfies readonly StorageBucketName[];
@@ -44,6 +46,7 @@ export const BUCKET_RULES: Record<StorageBucketName, BucketRules> = {
   },
   covers: { maxBytes: 10 * 1024 * 1024, mimes: IMAGE_MIMES },
   "character-avatars": { maxBytes: 10 * 1024 * 1024, mimes: IMAGE_MIMES },
+  "act-references": { maxBytes: 10 * 1024 * 1024, mimes: IMAGE_MIMES },
 };
 
 type Body = Blob | Buffer | Uint8Array | ArrayBuffer;
@@ -344,7 +347,7 @@ function memoryDriverEnabled(): boolean {
   return true;
 }
 
-/** Bucket lógico (`story-media`, `covers`, `character-avatars`). */
+/** Bucket lógico (`story-media`, `covers`, `character-avatars`, `act-references`). */
 export function storage(bucket: StorageBucketName): StorageBucket {
   if (!STORAGE_BUCKETS.includes(bucket)) throw new Error(`Bucket desconhecido: ${bucket}`);
   return memoryDriverEnabled() ? memoryBucket(bucket) : s3Bucket(bucket);

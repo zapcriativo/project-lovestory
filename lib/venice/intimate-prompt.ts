@@ -110,6 +110,11 @@ export type IntimatePromptInput = {
   style?: string;
   /** "square" = imagem 1:1 do modo ouvir (as MESMAS regras; só muda o enquadramento). Padrão: horizontal. */
   format?: "wide" | "square";
+  /**
+   * Só no prompt de edição (Qwen): uma imagem de referência de pose vai junto dos avatares (a última imagem base).
+   * O texto manda copiar APENAS a posição dos corpos; identidade, roupa, cenário e estilo seguem os avatares e o prompt.
+   */
+  poseReference?: boolean;
 };
 
 export function buildIntimatePrompt(input: IntimatePromptInput): string {
@@ -150,6 +155,14 @@ export const INTIMATE_EDIT_RULES =
 export const INTIMATE_EDIT_AVOID =
   "Avoid: minors, young-looking or childlike features, school settings or uniforms, blur, deformed hands, extra limbs, distorted anatomy, photo-realism, anime.";
 
+/**
+ * Frase da imagem de referência de pose (desenho/manequim enviado pelo admin). `index` = número (1-based) dela na lista
+ * de imagens do pedido. Sem rosto, corpo, pele, cabelo, roupa, cenário nem estilo da referência: só o arranjo dos corpos.
+ */
+export function poseReferenceSentence(index: number): string {
+  return `Image ${index} is a pose reference only (a drawing or mannequin): copy ONLY how the bodies are arranged and positioned. Never copy its faces, bodies, skin, hair, clothing, background or style; identities come from the portraits.`;
+}
+
 const EDIT_STYLE = "Fine-art erotic illustration, watercolor and ink on textured paper, loose expressive brushstrokes, ink splatters, warm candlelight, sensual and romantic, painterly, never photographic.";
 
 /** Corta em fim de palavra, com reticências só se cortou. */
@@ -177,7 +190,8 @@ export function buildIntimateEditPrompt(input: IntimatePromptInput): string {
       : subjects.length === 1
         ? `Using the adult in the input image (${names[0]}) as the character, draw the scene.`
         : "Draw the adult couple together.";
-  const head = [intro, EDIT_STYLE, wide ? "Horizontal cinematic wide frame." : "Square centered frame.", "Completely nude adult bodies painted in the same loose style."].join(" ");
+  const refLine = input.poseReference && subjects.length ? poseReferenceSentence(subjects.length + 1) : "";
+  const head = [intro, refLine, EDIT_STYLE, wide ? "Horizontal cinematic wide frame." : "Square centered frame.", "Completely nude adult bodies painted in the same loose style."].filter(Boolean).join(" ");
   const tail = [INTIMATE_EDIT_RULES, INTIMATE_EDIT_AVOID, "Keep their faces, hair and body types exactly as in the input images."].join(" ");
 
   const poseFull = input.pose ? sanitizeIntimateScene(input.pose) : "";

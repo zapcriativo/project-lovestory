@@ -1,4 +1,5 @@
 import "server-only";
+import { EDIT_MODEL_MAX_INPUT_IMAGES, withPoseReference } from "@/lib/ai/act-reference";
 import { imageCostUsd } from "@/lib/ai/estimate";
 import { editImagesDetailed, generateImagesDetailed, veniceModels, VeniceBlurredError, type VeniceImage } from "@/lib/venice/client";
 import { buildIntimateEditPrompt, buildIntimatePrompt, INTIMATE_MIN_VISUAL_AGE, INTIMATE_NEGATIVE_PROMPT, type IntimateSubject } from "@/lib/venice/intimate-prompt";
@@ -28,6 +29,11 @@ export type IntimateImageRequest = {
   avatars: string[] | null;
   /** "wide" = 16:9 (cena principal); "square" = 1:1 (modo ouvir). */
   format: "wide" | "square";
+  /**
+   * Imagem de referência de pose do ato (base64), já sorteada. Só vai ao Qwen, depois dos avatares (mesmo limite de
+   * imagens do /image/multi-edit: 2 avatares + 1 referência = 3); o Seedream (sem edição) a ignora.
+   */
+  poseReference?: string | null;
   /** Modelos (padrão: os do ambiente). */
   editModel?: string;
   fallbackModel?: string;
@@ -41,6 +47,8 @@ export type IntimateImageResult = {
   fallback: boolean;
   /** Por que o Qwen não foi usado (sem avatar, erro, borrada…); só quando `fallback`. Texto curto, sem dado técnico. */
   fallbackReason?: "no_avatar" | "error" | "blurred" | "age";
+  /** A referência de pose foi enviada ao modelo que gerou a imagem (só no Qwen). */
+  poseReferenceUsed: boolean;
   /** US$ cobrados pela Venice (Qwen + Seedream se houve fallback). */
   costUsd: number;
 };
@@ -86,10 +94,11 @@ export async function generateIntimateImage(req: IntimateImageRequest): Promise<
   if (!ageOk) fallbackReason = "age";
   if (ageOk && needed > 0 && avatars.length === needed) {
     try {
-      const prompt = buildIntimateEditPrompt({ scene: req.scene, pose: req.pose, setting: req.setting, subjects: req.subjects, format: req.format });
-      const edited = await editImagesDetailed({ model: editModel, prompt, images: avatars, aspect, safeMode: false, rejectBlurred: true });
+      const withRef = withPoseReference(avatars, req.poseReference, EDIT_MODEL_MAX_INPUT_IMAGES);
+      const prompt = buildIntimateEditPrompt({ scene: req.scene, pose: req.pose, setting: req.setting, subjects: req.subjects, format: req.format, poseReference: withRef.referenceIndex !== null });
+      const edited = await editImagesDetailed({ model: editModel, prompt, images: withRef.images, aspect, safeMode: false, rejectBlurred: true });
       const [image] = edited.images;
-      if (image) return { image, model: edited.model, fallback: false, costUsd: imageCostUsd(editModel, edited.billed) };
+      if (image) return { image, model: edited.model, fallback: false, poseReferenceUsed: withRef.referenceIndex !== null, costUsd: imageCostUsd(editModel, edited.billed) };
       fallbackReason = "error";
     } catch (e) {
       if (e instanceof VeniceBlurredError) {
@@ -117,7 +126,7 @@ export async function generateIntimateImage(req: IntimateImageRequest): Promise<
     const [image] = generated.images;
     const costUsd = editCost + imageCostUsd(fallbackModel, generated.billed);
     if (!image) throw new IntimateImageError("A Venice não devolveu a imagem íntima.", costUsd, false, fallbackModel);
-    return { image, model: generated.model, fallback: true, fallbackReason, costUsd };
+    return { image, model: generated.model, fallback: true, fallbackReason, poseReferenceUsed: false, costUsd };
   } catch (e) {
     if (e instanceof IntimateImageError) throw e;
     if (e instanceof VeniceBlurredError) {

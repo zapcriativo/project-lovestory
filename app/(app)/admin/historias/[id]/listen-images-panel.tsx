@@ -254,9 +254,9 @@ export function ListenImagesPanel({
           initialModelId={modelId}
           onModelChange={chooseModel}
           onClose={() => setEditing(null)}
-          onDone={(url) => {
+          onDone={(url, usedPoseReference) => {
             setOverrides((o) => ({ ...o, [editing.assetId]: url }));
-            setNotice("Imagem editada. A anterior foi substituída.");
+            setNotice(`Imagem editada. A anterior foi substituída.${usedPoseReference ? " Usamos a referência de pose do ato." : ""}`);
             setEditing(null);
             router.refresh();
           }}
@@ -337,7 +337,7 @@ function EditImageDialog({
   initialModelId: string;
   onModelChange: (id: string) => void;
   onClose: () => void;
-  onDone: (url: string) => void;
+  onDone: (url: string, usedPoseReference: boolean) => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [text, setText] = useState("");
@@ -345,6 +345,7 @@ function EditImageDialog({
   const [pending, start] = useTransition();
   const trimmed = text.trim();
   const [recreate, setRecreate] = useState(false);
+  const [poseRef, setPoseRef] = useState(true);
   const startModel = (() => {
     const cur = models.find((m) => m.id === initialModelId);
     return !image.intimate || cur?.uncensored ? initialModelId : (models.find((m) => m.uncensored)?.id ?? initialModelId);
@@ -365,8 +366,8 @@ function EditImageDialog({
     start(async () => {
       setError(null);
       try {
-        const result = await editListenImage(storyId, image.assetId, trimmed, selected || undefined, recreate && canRecreate);
-        if (result.ok) onDone(result.url);
+        const result = await editListenImage(storyId, image.assetId, trimmed, selected || undefined, recreate && canRecreate, image.intimate ? poseRef : undefined);
+        if (result.ok) onDone(result.url, result.usedPoseReference);
         else setError(result.error);
       } catch {
         setError("Não foi possível editar agora. Tente de novo.");
@@ -447,6 +448,13 @@ function EditImageDialog({
           {modelNote && <p className="text-xs text-amber">{modelNote}</p>}
           {image.intimate && !modelNote && <p className="text-xs text-muted">Imagem íntima: só modelos sem censura.</p>}
         </div>
+
+        {image.intimate && (
+          <label className="flex items-start gap-2.5 text-sm text-cream">
+            <input type="checkbox" checked={poseRef} onChange={(e) => setPoseRef(e.target.checked)} disabled={pending} className="mt-0.5 size-4 shrink-0 accent-rose" />
+            <span>Usar a imagem de referência do ato (recria a cena na posição de referência)</span>
+          </label>
+        )}
 
         <label className="flex items-start gap-2.5 text-sm text-cream">
           <input

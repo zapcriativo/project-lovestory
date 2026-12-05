@@ -342,6 +342,16 @@ export function preferredPosesForImages(acts: readonly string[] | undefined, cou
   });
 }
 
+/**
+ * Ato de uma imagem a partir da pose dela: o primeiro dos `acts` da história cujas poses incluem `pose`. Serve às
+ * imagens que só guardam a pose (modo ouvir, imagens antigas) para achar o ato e, com ele, as imagens de referência.
+ */
+export function actForPose(acts: readonly string[] | undefined, pose: string | null | undefined): string | undefined {
+  const p = typeof pose === "string" ? pose.trim() : "";
+  if (!p) return undefined;
+  return (acts ?? []).find((id) => posesForAct(id).includes(p));
+}
+
 /** Poses de todos os atos, na ordem dos atos e sem repetir (preferência das imagens do modo ouvir). */
 export function posesForActs(acts: readonly string[] | undefined): string[] {
   return [...new Set((acts ?? []).flatMap((id) => posesForAct(id)))];

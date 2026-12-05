@@ -5,13 +5,16 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { and, eq } from "drizzle-orm";
 import { requireAdmin, loadListenImageLayout } from "@/lib/data";
-import { withViewer } from "@/lib/db/client";
+import { viewerDb, withViewer } from "@/lib/db/client";
 import { characters, stories, story_assets, story_characters, story_contents } from "@/lib/db/schema";
 import { storyParagraphs } from "@/lib/story-text";
+import { parseListenPlan } from "@/lib/ai/listen";
+import { withPoseReference, EDIT_MODEL_MAX_INPUT_IMAGES } from "@/lib/ai/act-reference";
+import { drawActReferenceImage, findIntimateImageAct, loadActReferencePaths } from "@/lib/ai/act-reference-files";
 import { storage } from "@/lib/storage";
 import { signStoryMediaFor } from "@/lib/story-media";
 import { editImagesDetailed, veniceEnabled, veniceModels, VeniceBlurredError, VeniceError } from "@/lib/venice/client";
-import { buildEditImagePrompt, checkEditInstruction, editAgeAllowed, pickPresentPeople, EDIT_MAX_IMAGES, type EditPerson } from "@/lib/ai/edit-image";
+import { buildEditImagePrompt, checkEditInstruction, editAgeAllowed, pickPresentPeople, type EditPerson } from "@/lib/ai/edit-image";
 import { getImageEditModels } from "@/lib/ai/edit-models";
 import { publicErrorMessage } from "@/lib/safe-error";
 
@@ -22,7 +25,14 @@ import { publicErrorMessage } from "@/lib/safe-error";
 const MEDIA_BUCKET = "story-media";
 const EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" };
 
-export type EditListenImageResult = { ok: true; url: string } | { ok: false; error: string };
+export type EditListenImageResult =
+  | {
+      ok: true;
+      url: string;
+      /** A imagem de referência de pose do ato foi enviada junto (imagem íntima de um ato que tem referências). */
+      usedPoseReference: boolean;
+    }
+  | { ok: false; error: string };
 
 const inputSchema = z.object({ storyId: z.uuid(), assetId: z.uuid() });
 
@@ -34,12 +44,19 @@ const inputSchema = z.object({ storyId: z.uuid(), assetId: z.uuid() });
  * Manda ao /image/multi-edit: imagem atual primeiro, depois os avatares das personagens presentes no trecho (parágrafo
  * da imagem e vizinhos; sem ninguém citado, protagonistas), no máximo EDIT_MAX_IMAGES imagens; personagem sem avatar
  * entra só por nome/descrição no prompt. O contexto do trecho vai também nas íntimas, sempre por sanitizeIntimateScene.
+ * Imagem íntima de um ato com imagens de referência de pose (`/admin` "Atos"): a ação acha o ato da imagem
+ * (`findIntimateImageAct`: ato gravado na geração, ou a pose da imagem → ato da cena), sorteia UMA referência e a manda
+ * depois dos avatares, com o texto "pose reference only" (copiar só a posição dos corpos). A Venice aceita no máximo
+ * EDIT_MODEL_MAX_INPUT_IMAGES (3) imagens no Qwen: 2 avatares + referência = 3, então COM referência a imagem atual NÃO
+ * vai (a cena é recriada na pose da referência, aplicando a instrução). `poseReference` (padrão true): false = não usar
+ * a referência e editar a imagem atual como antes. Sem referência cadastrada, sem avatar legível ou modelo de uma só
+ * imagem: comportamento de sempre (`usedPoseReference` false).
  * Íntima com algum participante < 21 anos ou de idade desconhecida é recusada (mesma regra da geração).
  * Íntimas com safe_mode desligado; as outras com safe_mode padrão (ligado). Mantém 1:1. Devolve a URL assinada (1 h).
  * Erros (`error`, em pt-BR): instrução inválida/recusada, modelo inválido, história ou imagem não encontrada, geração
  * desativada (sem VENICE_API_KEY), idade, recusa/borrão da Venice, falha ao salvar.
  */
-export async function editListenImage(storyId: string, assetId: string, instruction: string, modelId?: string, recreate?: boolean): Promise<EditListenImageResult> {
+export async function editListenImage(storyId: string, assetId: string, instruction: string, modelId?: string, recreate?: boolean, poseReference?: boolean): Promise<EditListenImageResult> {
   const viewer = await requireAdmin();
   const ids = inputSchema.safeParse({ storyId, assetId });
   if (!ids.success) return { ok: false, error: "Imagem inválida." };
@@ -60,14 +77,15 @@ export async function editListenImage(storyId: string, assetId: string, instruct
   if (image.intimate && picked && !picked.uncensored) return { ok: false, error: "Imagens íntimas só podem ser editadas com um modelo sem censura (uncensored)." };
 
   // Quem está na cena: personagens da história citadas no trecho (parágrafo da imagem e vizinhos).
-  const { body, cast } = await withViewer(viewer.id, async (tx) => {
-    const [content] = await tx.select({ body: story_contents.body }).from(story_contents).where(eq(story_contents.story_id, ids.data.storyId)).limit(1);
+  const { body, cast, planPose } = await withViewer(viewer.id, async (tx) => {
+    const [content] = await tx.select({ body: story_contents.body, listen_plan: story_contents.listen_plan }).from(story_contents).where(eq(story_contents.story_id, ids.data.storyId)).limit(1);
     const rows = await tx
       .select({ name: characters.name, age: characters.age, visual: characters.visual, avatar_path: characters.avatar_path, role: story_characters.role })
       .from(story_characters)
       .innerJoin(characters, eq(characters.id, story_characters.character_id))
       .where(and(eq(story_characters.story_id, ids.data.storyId), eq(characters.kind, "individual")));
-    return { body: content?.body ?? "", cast: rows };
+    const planned = parseListenPlan(content?.listen_plan)?.images.find((i) => i.assetId.toLowerCase() === ids.data.assetId.toLowerCase());
+    return { body: content?.body ?? "", cast: rows, planPose: planned?.pose };
   });
   const paragraphs = storyParagraphs(body);
   const passage = paragraphs.slice(Math.max(0, image.paragraphIndex - 1), image.paragraphIndex + 2).join("\n\n") || image.contextText;
@@ -85,26 +103,46 @@ export async function editListenImage(storyId: string, assetId: string, instruct
   }
 
   const media = storage(MEDIA_BUCKET);
-  const useCurrent = !recreate || !people.some((p) => p.avatarPath);
   const multi = modelInfo?.multiImage ?? true;
+  const hasAvatar = people.some((p) => p.avatarPath);
+
+  // Referência de pose do ato (só imagem íntima, modelo multi-imagem e com avatar para segurar a identidade).
+  let reference: string | null = null;
+  if (image.intimate && poseReference !== false && multi && hasAvatar) {
+    try {
+      const actId = await withViewer(viewer.id, (tx) => findIntimateImageAct(tx, ids.data.storyId, { assetId: image.assetId, kind: image.kind, pose: planPose }));
+      if (actId) reference = await drawActReferenceImage(await loadActReferencePaths(viewerDb(viewer.id), [actId]), actId);
+    } catch (e) {
+      console.error("[listen-image-edit] referência de pose indisponível, editando sem ela:", e instanceof Error ? e.message : e);
+    }
+  }
+
+  // Avatares das personagens presentes (só em modelo multi-imagem). Com referência: no máximo 2 avatares + a referência.
+  // Sem referência: a imagem atual (1) + até 2 avatares. Falha ao ler um avatar = sem esse avatar.
+  const useCurrentWanted = !reference && (!recreate || !hasAvatar);
+  const avatarPeople: typeof people = [];
+  const avatarBases: string[] = [];
+  if (multi) {
+    const bucket = storage("character-avatars");
+    const room = EDIT_MODEL_MAX_INPUT_IMAGES - (useCurrentWanted ? 1 : 0) - (reference ? 1 : 0);
+    for (const p of people) {
+      if (!p.avatarPath || avatarBases.length >= Math.max(0, room)) continue;
+      const { data, error } = await bucket.download(p.avatarPath);
+      if (error || !data) continue;
+      avatarBases.push(Buffer.from(await data.arrayBuffer()).toString("base64"));
+      avatarPeople.push(p);
+    }
+  }
+  // Referência só junto de avatar (sozinha viraria a "imagem base"); sem avatar legível, volta a editar a imagem atual.
+  const withRef = withPoseReference(avatarBases, reference);
+  const useCurrent = withRef.referenceIndex === null && (useCurrentWanted || !avatarBases.length);
   const bases: string[] = [];
   if (useCurrent) {
     const { data: blob, error: downloadError } = await media.download(image.path);
     if (downloadError || !blob) return { ok: false, error: "Não foi possível ler a imagem atual." };
     bases.push(Buffer.from(await blob.arrayBuffer()).toString("base64"));
   }
-  // Avatares das personagens presentes (só em modelo multi-imagem), até o limite de imagens; falha ao ler = sem avatar.
-  const avatarPeople: typeof people = [];
-  if (multi) {
-    const bucket = storage("character-avatars");
-    for (const p of people) {
-      if (!p.avatarPath || bases.length >= EDIT_MAX_IMAGES) continue;
-      const { data, error } = await bucket.download(p.avatarPath);
-      if (error || !data) continue;
-      bases.push(Buffer.from(await data.arrayBuffer()).toString("base64"));
-      avatarPeople.push(p);
-    }
-  }
+  bases.push(...withRef.images);
   const promptPeople: EditPerson[] = people.map((p) => ({ ...p, hasAvatar: avatarPeople.includes(p) }));
 
   let generated;
@@ -118,6 +156,7 @@ export async function editListenImage(storyId: string, assetId: string, instruct
         people: promptPeople,
         currentImage: useCurrent,
         avatarsAttached: avatarPeople.length > 0,
+        poseReferenceImage: withRef.referenceIndex ?? undefined,
       }),
       images: bases,
       aspect: "1:1",
@@ -156,5 +195,5 @@ export async function editListenImage(storyId: string, assetId: string, instruct
   const urls = await signStoryMediaFor(viewer.id, [path]);
   const url = urls.get(path);
   if (!url) return { ok: false, error: "Imagem salva, mas não foi possível gerar o link. Atualize a página." };
-  return { ok: true, url };
+  return { ok: true, url, usedPoseReference: withRef.referenceIndex !== null };
 }
