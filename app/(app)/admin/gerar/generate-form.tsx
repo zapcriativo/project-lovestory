@@ -42,7 +42,7 @@ export function GenerateForm({
   /** Modelo das imagens de cena (cena principal e modo ouvir não íntimas). */
   sceneImageModel: string;
   ttsModel: string;
-  characters: { id: string; name: string; kind: "individual" | "couple"; status: "draft" | "published"; stories: number }[];
+  characters: { id: string; name: string; kind: "individual" | "couple"; status: "draft" | "published"; stories: number; avatarUrl: string | null }[];
   /** Tags de representação e estilo existentes (a intensidade tem campo próprio). */
   tags: { slug: string; name: string; kind: "representation" | "style" }[];
 }) {
@@ -121,7 +121,7 @@ export function GenerateForm({
   };
 
   return (
-    <form action={action} className="space-y-5">
+    <form action={action} className="min-w-0 space-y-5">
       <label className="block space-y-1.5">
         <span className="text-sm font-medium text-cream">Tema</span>
         <textarea
@@ -153,12 +153,12 @@ export function GenerateForm({
       </label>
 
       {characters.length > 0 && (
-        <fieldset className="space-y-2">
+        <fieldset className="min-w-0 space-y-2">
           <legend className="mb-1 text-sm font-medium text-cream">Elenco existente (até 4)</legend>
           <p className="text-xs text-muted">
             Personagens já cadastradas voltam na nova história com o mesmo nome, idade e aparência. A IA pode criar outras novas, que nascem como rascunho.
           </p>
-          <div className="flex flex-wrap gap-2">
+          <div className="-mx-1 flex snap-x gap-2 overflow-x-auto scroll-smooth px-1 pb-2 [scrollbar-width:thin] [scrollbar-color:var(--color-line)_transparent]">
             {characters.map((c) => {
               const checked = castIds.includes(c.id);
               const full = !checked && castIds.length >= 4;
@@ -166,7 +166,7 @@ export function GenerateForm({
                 <label
                   key={c.id}
                   className={cx(
-                    "flex min-h-9 cursor-pointer items-center gap-2 rounded-full border px-3 py-1 text-sm",
+                    "flex min-h-9 shrink-0 cursor-pointer snap-start items-center gap-2 whitespace-nowrap rounded-full border py-1 pl-1 pr-3 text-sm focus-within:outline focus-within:outline-2 focus-within:outline-rose",
                     checked ? "border-rose bg-rose/15 text-cream" : "border-line text-cream",
                     full && "cursor-not-allowed opacity-50",
                   )}
@@ -180,6 +180,7 @@ export function GenerateForm({
                     onChange={(e) => setCastIds(e.target.checked ? [...castIds, c.id] : castIds.filter((x) => x !== c.id))}
                     className="sr-only"
                   />
+                  <CastAvatar name={c.name} url={c.avatarUrl} />
                   {c.name}
                   {c.kind === "couple" && <span className="text-xs text-muted">casal</span>}
                   {c.status === "draft" && <span className="text-xs text-amber">rascunho</span>}
@@ -392,5 +393,19 @@ export function GenerateForm({
         <Icon name="sparkle" /> {pending ? "Preparando…" : "Gerar história"}
       </button>
     </form>
+  );
+}
+
+/** Avatar pequeno da pílula do elenco; sem imagem, a inicial do nome. */
+function CastAvatar({ name, url }: { name: string; url: string | null }) {
+  return (
+    <span aria-hidden className="relative flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-full bg-wine font-serif text-xs text-cream ring-1 ring-line/60">
+      {url ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={url} alt="" className="size-full object-cover" />
+      ) : (
+        [...name.trim()][0]?.toUpperCase()
+      )}
+    </span>
   );
 }

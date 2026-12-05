@@ -67,6 +67,9 @@ insert into public.story_characters (story_id, character_id, role) values
   (pg_temp.story('c-pub-1'), pg_temp.chr('c-apoio'), 'supporting'),
   (pg_temp.story('c-pub-1'), pg_temp.chr('c-apoio-vira'), 'supporting'),
   (pg_temp.story('c-pub-2'), pg_temp.chr('c-apoio-vira'), 'protagonist');
+-- Ligar a uma história publicada publica a personagem (migration 20261218000000); aqui a fixture precisa dela em
+-- rascunho para testar a visibilidade.
+update public.characters set status = 'draft' where slug = 'c-rascunho';
 
 -- Banco: idade e casais --------------------------------------------------------
 select throws_ok(

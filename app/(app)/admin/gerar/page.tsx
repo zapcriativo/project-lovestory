@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { getAdminCharacters, getGenerationOverview } from "@/lib/data";
+import { characterAvatarUrl, getAdminCharacters, getGenerationOverview } from "@/lib/data";
 import { veniceEnabled, veniceModels } from "@/lib/venice/client";
 import { textModelOptions } from "@/lib/ai/models";
 import { formatReleaseDate } from "@/lib/format";
@@ -41,7 +41,7 @@ export default async function GeneratePage() {
           tags={(tagRows ?? []).map((t) => ({ slug: t.slug, name: t.name, kind: t.kind as "representation" | "style" }))}
           characters={characters
             .filter((c) => c.kind === "individual")
-            .map((c) => ({ id: c.id, name: c.name, kind: c.kind, status: c.status, stories: c.published_stories ?? 0 }))}
+            .map((c) => ({ id: c.id, name: c.name, kind: c.kind, status: c.status, stories: c.published_stories ?? 0, avatarUrl: characterAvatarUrl(c.avatar_path) }))}
         />
         <p className="text-xs text-muted">
           Outros modelos: capa e avatares <code>{veniceModels.image()}</code> · imagem de cena <code>{veniceModels.sceneImage()}</code> · cena de sexo{" "}

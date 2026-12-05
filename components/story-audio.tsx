@@ -319,7 +319,7 @@ function NarrationPlayer({
   const listenTrigger = useRef<HTMLButtonElement>(null);
   const closeListen = useCallback(() => {
     setListenOpen(false);
-    // Aberto sem clique (?ouvir=1) não há botão de origem: o foco volta para o "Modo ouvir".
+    // Aberto sem clique (?ouvir=1) não há botão de origem: o foco volta para o play do cartão.
     requestAnimationFrame(() => {
       if (!document.activeElement || document.activeElement === document.body) listenTrigger.current?.focus();
     });
@@ -473,7 +473,12 @@ function NarrationPlayer({
         <div className="flex items-center gap-4">
           <button
             type="button"
-            onClick={toggle}
+            ref={listenTrigger}
+            onClick={() => {
+              // Com imagens, o play do cartão abre o modo ouvir junto (no mesmo gesto, para o navegador deixar tocar).
+              if (listenImages && ref.current?.paused) setListenOpen(true);
+              toggle();
+            }}
             aria-label={playing ? "Pausar narração" : resumeHint ? `Continuar ouvindo de ${formatDuration(startAt)}` : "Ouvir narração"}
             className="flex size-14 shrink-0 items-center justify-center rounded-full bg-rose text-night shadow-lg shadow-rose/20 transition hover:bg-rose-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose"
           >
@@ -486,18 +491,6 @@ function NarrationPlayer({
             </p>
             <p className="text-xs text-muted">Ouça enquanto lê, ou só ouça. Paramos onde você parar.</p>
           </div>
-          {listenImages && (
-            <button
-              type="button"
-              ref={listenTrigger}
-              onClick={() => setListenOpen(true)}
-              aria-label="Abrir o modo ouvir, com as imagens da história"
-              className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-full border border-rose/60 px-3.5 text-sm font-medium text-cream transition hover:border-rose hover:bg-rose/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose"
-            >
-              <Icon name="image" className="size-4 text-rose" />
-              <span className="max-sm:sr-only">Modo ouvir</span>
-            </button>
-          )}
         </div>
 
         <div className="mt-4 space-y-1">

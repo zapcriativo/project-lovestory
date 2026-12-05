@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { Viewer } from "@/lib/data";
-import { signOut } from "@/lib/actions/auth";
 import { Icon, Logo } from "@/components/ui";
+import { AccountMenu } from "@/components/account-menu";
 import { NavLink } from "@/components/nav-link";
 
 const links = [
@@ -29,37 +29,13 @@ export function SiteHeader({ viewer }: { viewer: Viewer }) {
           <Link href="/buscar" className="rounded-lg p-2.5 text-cream hover:bg-wine" aria-label="Buscar">
             <Icon name="search" />
           </Link>
-          <details className="group relative">
-            <summary
-              className="flex cursor-pointer list-none items-center rounded-lg p-2.5 text-cream hover:bg-wine [&::-webkit-details-marker]:hidden"
-              aria-label="Menu da conta"
-            >
-              <Icon name="user" className="size-6" />
-              {viewer.hasPremium && <span className="absolute right-1.5 top-1.5 size-2 rounded-full bg-amber" aria-hidden />}
-            </summary>
-            <div className="absolute right-0 mt-2 w-60 overflow-hidden rounded-xl border border-line bg-plum shadow-2xl shadow-black/40">
-              <div className="border-b border-line/70 px-4 py-3">
-                <p className="truncate font-medium text-cream">{name}</p>
-                <p className="text-xs text-muted">{viewer.hasPremium ? "Premium" : "Plano grátis"}</p>
-              </div>
-              <Link href="/assinatura" className="block px-4 py-2.5 text-sm hover:bg-wine">
-                {!viewer.hasPremium ? "Assinar Premium" : viewer.premiumSource === "grant" ? "Meu plano" : "Minha assinatura"}
-              </Link>
-              <Link href="/conta" className="block px-4 py-2.5 text-sm hover:bg-wine">
-                Conta
-              </Link>
-              {viewer.isAdmin && (
-                <Link href="/admin" className="block px-4 py-2.5 text-sm text-amber hover:bg-wine">
-                  Admin
-                </Link>
-              )}
-              <form action={signOut} className="border-t border-line/70">
-                <button type="submit" className="w-full px-4 py-2.5 text-left text-sm text-muted hover:bg-wine hover:text-cream">
-                  Sair
-                </button>
-              </form>
-            </div>
-          </details>
+          <AccountMenu
+            name={name}
+            hasPremium={viewer.hasPremium}
+            isAdmin={viewer.isAdmin}
+            planLabel={viewer.hasPremium ? "Premium" : "Plano grátis"}
+            planLinkLabel={!viewer.hasPremium ? "Assinar Premium" : viewer.premiumSource === "grant" ? "Meu plano" : "Minha assinatura"}
+          />
         </div>
       </div>
     </header>

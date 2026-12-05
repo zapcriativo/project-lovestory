@@ -279,7 +279,10 @@ createServer(async (req, res) => {
       console.log(`  edit 422 (recusa simulada) imagens=${images.length}`);
       return json(res, { error: "content policy" }, 422);
     }
-    const blurred = body.safe_mode !== false || (blurLeft.edit ?? 0) > 0;
+    // "Editar imagem" do admin (lib/ai/edit-image.ts): 1 imagem base; com safe_mode ligado (imagem comum) não vem
+    // borrada, só a mesma simulação de borrão (MOCK_VENICE_BLUR=edit:N) vale com safe_mode desligado (íntima).
+    const adminEdit = /^Edit the input image/.test(String(body.prompt ?? ""));
+    const blurred = adminEdit && body.safe_mode !== false ? false : body.safe_mode !== false || (blurLeft.edit ?? 0) > 0;
     if (body.safe_mode === false && blurred) blurLeft.edit--;
     console.log(`  image kind=edit model=${model} imagens=${images.length} safe_mode=${body.safe_mode} aspect=${body.aspect_ratio} prompt=${String(body.prompt).length} blurred=${blurred}`);
     res.writeHead(200, { "content-type": "image/png", "x-venice-is-blurred": String(blurred), "x-venice-is-content-violation": "false" });

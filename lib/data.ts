@@ -45,7 +45,8 @@ import {
 } from "@/lib/db/schema";
 import { orderIntimateImages, sampleCut, storyParagraphs, type ReaderIntimateImage } from "@/lib/story-text";
 import { resolveMainScene, type ReaderMainScene } from "@/lib/ai/intimate";
-import { buildListenReading, type ListenReading } from "@/lib/ai/listen";
+import { buildListenReading, parseListenPlan, type ListenReading } from "@/lib/ai/listen";
+import { layoutListenImages, type AdminListenImage } from "@/lib/ai/edit-image";
 
 export type { ReaderIntimateImage };
 import { storyIdsByCharacter } from "@/lib/character-stories";
@@ -1000,4 +1001,35 @@ export async function getGenerationJob(id: string) {
 export async function getStoryTitles(ids: string[]) {
   if (!ids.length) return [];
   return withSessionDb((tx) => tx.select({ id: stories.id, title: stories.title }).from(stories).where(inArray(stories.id, ids)));
+}
+
+/**
+ * Imagens do modo ouvir de uma história (cena, íntimas e extras) em ordem de aparição, para o admin editar. Sem
+ * assinar nada: devolve o arquivo (`path`, interno) e a posição. Roda como o admin (RLS).
+ */
+export async function loadListenImageLayout(tx: Tx, storyId: string) {
+  const [content] = await tx.select({ body: story_contents.body, listen_plan: story_contents.listen_plan }).from(story_contents).where(eq(story_contents.story_id, storyId)).limit(1);
+  if (!content) return [];
+  const assets = await tx
+    .select({ id: story_assets.id, kind: story_assets.kind, path: story_assets.path })
+    .from(story_assets)
+    .where(and(eq(story_assets.story_id, storyId), inArray(story_assets.kind, ["image", "intimate_image", "listen_image"])));
+  return layoutListenImages(content.body ?? "", assets, parseListenPlan(content.listen_plan)?.images ?? []);
+}
+
+/**
+ * Admin: as imagens do modo ouvir da história com URL assinada (1 h), em ordem de aparição, cada uma com o parágrafo
+ * que ilustra. A assinatura passa por `signStoryMediaFor` (checa `readable_story_media` no banco como o admin);
+ * imagem sem URL liberada fica de fora.
+ */
+export async function getListenImagesForAdmin(storyId: string): Promise<AdminListenImage[]> {
+  const admin = await requireAdmin();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(storyId)) return [];
+  const layout = await withViewer(admin.id, (tx) => loadListenImageLayout(tx, storyId));
+  if (!layout.length) return [];
+  const urls = await signStoryMediaFor(admin.id, layout.map((i) => i.path));
+  return layout.flatMap(({ path, ...image }) => {
+    const url = urls.get(path);
+    return url ? [{ ...image, url }] : [];
+  });
 }
