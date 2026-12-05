@@ -94,10 +94,12 @@ export const getViewer = cache(async () => {
     // Uma conexão atende uma consulta por vez: sempre em sequência dentro da mesma transação.
     const [profile] = await tx.select().from(profiles).where(eq(profiles.id, userId)).limit(1);
     const [subscription] = await tx.select().from(subscriptions).where(eq(subscriptions.user_id, userId)).limit(1);
-    const premium = await tx.execute<{ has_premium: boolean }>(sql`select public.has_premium() as has_premium`);
-    return { profile, subscription: subscription ?? null, hasPremium: Boolean(premium.rows[0]?.has_premium) };
+    // premium_source(): 'subscription' (assinatura valendo), 'grant' (concedido pelo admin) ou null; o mesmo que has_premium().
+    const premium = await tx.execute<{ source: PremiumSource }>(sql`select public.premium_source() as source`);
+    const premiumSource = premium.rows[0]?.source ?? null;
+    return { profile, subscription: subscription ?? null, premiumSource, hasPremium: premiumSource !== null };
   });
-  const { profile, subscription, hasPremium } = loaded;
+  const { profile, subscription, hasPremium, premiumSource } = loaded;
   if (!profile) return null;
 
   return {
@@ -106,10 +108,15 @@ export const getViewer = cache(async () => {
     profile,
     subscription,
     hasPremium,
+    /** De onde vem o Premium: "subscription" (gerenciar cobrança), "grant" (concedido pelo admin; sem preço/cancelar) ou null. */
+    premiumSource,
     isAdult: Boolean(profile.adult_confirmed_at) && ["self_declared", "verified"].includes(profile.age_verification_status),
     isAdmin: profile.role === "admin",
   };
 });
+
+/** Origem do Premium da conta (public.premium_source()). Assinatura tem prioridade quando há as duas. */
+export type PremiumSource = "subscription" | "grant" | null;
 
 export type Viewer = NonNullable<Awaited<ReturnType<typeof getViewer>>>;
 

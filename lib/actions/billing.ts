@@ -25,7 +25,8 @@ export async function startCheckout() {
 export async function cancelSubscription() {
   const viewer = await requireViewer();
   const sub = current(viewer);
-  if (!sub || !viewer.hasPremium) redirect("/assinatura");
+  // Só assinatura valendo se cancela (Premium concedido pelo admin não tem cobrança).
+  if (!sub || viewer.premiumSource !== "subscription") redirect("/assinatura");
   await applyBillingEvent(await getBillingProvider().cancel(sub));
   revalidatePath("/", "layout");
   redirect("/assinatura?ok=cancelada");
@@ -35,7 +36,7 @@ export async function resumeSubscription() {
   const viewer = await requireViewer();
   const sub = current(viewer);
   // Fora do período pago, reativar = assinar de novo.
-  if (!sub || !viewer.hasPremium) return startCheckout();
+  if (!sub || viewer.premiumSource !== "subscription") return startCheckout();
   await applyBillingEvent(await getBillingProvider().resume(sub));
   revalidatePath("/", "layout");
   redirect("/assinatura?ok=reativada");

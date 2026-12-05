@@ -43,7 +43,7 @@ export function SiteHeader({ viewer }: { viewer: Viewer }) {
                 <p className="text-xs text-muted">{viewer.hasPremium ? "Premium" : "Plano grátis"}</p>
               </div>
               <Link href="/assinatura" className="block px-4 py-2.5 text-sm hover:bg-wine">
-                {viewer.hasPremium ? "Minha assinatura" : "Assinar Premium"}
+                {!viewer.hasPremium ? "Assinar Premium" : viewer.premiumSource === "grant" ? "Meu plano" : "Minha assinatura"}
               </Link>
               <Link href="/conta" className="block px-4 py-2.5 text-sm hover:bg-wine">
                 Conta

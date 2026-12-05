@@ -25,7 +25,9 @@ export default async function SubscriptionPage({ searchParams }: PageProps<"/ass
   const viewer = await requireViewer();
   const { ok } = await searchParams;
   const sub = viewer.subscription;
-  const active = viewer.hasPremium;
+  // Premium concedido pelo admin: aparece como Premium normal, sem preço, cobrança nem cancelar.
+  const granted = viewer.premiumSource === "grant";
+  const active = viewer.premiumSource === "subscription";
   const canceled = active && sub?.cancel_at_period_end;
 
   return (
@@ -39,11 +41,13 @@ export default async function SubscriptionPage({ searchParams }: PageProps<"/ass
 
       <section className="space-y-6 rounded-2xl border border-amber/40 bg-gradient-to-b from-wine to-plum p-6 md:p-8">
         <div className="flex items-baseline justify-between gap-4">
-          <p className="font-serif text-2xl text-cream">Mensal</p>
-          <p className="text-cream">
-            <span className="font-serif text-4xl">{priceLabel(premiumPriceCents())}</span>
-            <span className="text-muted">/mês</span>
-          </p>
+          <p className="font-serif text-2xl text-cream">{granted ? "Premium" : "Mensal"}</p>
+          {!granted && (
+            <p className="text-cream">
+              <span className="font-serif text-4xl">{priceLabel(premiumPriceCents())}</span>
+              <span className="text-muted">/mês</span>
+            </p>
+          )}
         </div>
         <ul className="space-y-2.5">
           {benefits.map((b) => (
@@ -53,7 +57,11 @@ export default async function SubscriptionPage({ searchParams }: PageProps<"/ass
           ))}
         </ul>
 
-        {active && sub ? (
+        {granted ? (
+          <div className="border-t border-line/60 pt-5">
+            <p className="text-sm text-cream">Seu Premium está ativo.</p>
+          </div>
+        ) : active && sub ? (
           <div className="space-y-4 border-t border-line/60 pt-5">
             <p className="text-sm text-cream">
               {canceled ? (

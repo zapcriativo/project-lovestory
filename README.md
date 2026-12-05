@@ -33,6 +33,7 @@ As regras moram no banco (`supabase/migrations`, pasta herdada do início do pro
 | **Grátis do mês**: uma história por vez, numa janela início/fim (padrão: mês corrente em Brasília), completa (texto + áudio) para qualquer conta; fora da janela volta à amostra | `monthly_free_stories` (sem sobreposição), `is_free_now` |
 | **Sempre grátis**: o admin liga/desliga por história (`setAlwaysFree`); lançada, fica completa (texto + áudio) para qualquer conta 18+, sem prazo | `stories.always_free`, `is_free_now` |
 | Premium libera tudo; cancelada vale até o fim do período; expirada volta à amostra, com progresso salvo | `has_premium`, `story_access` |
+| Premium concedido pelo admin ("Tornar Premium"): vale até o admin retirar, independente da assinatura | `premium_grants`, `set_premium_grant`, `has_premium` |
 | Texto completo, imagens e áudios só saem do banco com acesso completo | RLS em `story_contents`, `story_assets` e no bucket `story-media` (`can_read_story_media`) |
 | Progresso (posição no texto completo + segundos ouvidos) por pessoa e história | `reading_progress` |
 

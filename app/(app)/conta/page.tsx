@@ -33,7 +33,7 @@ export default async function AccountPage() {
             <dd className="text-cream">
               {viewer.hasPremium ? "Premium" : "Grátis"}{" "}
               <Link href="/assinatura" className="text-rose hover:underline">
-                gerenciar
+                {viewer.premiumSource === "grant" ? "detalhes" : "gerenciar"}
               </Link>
             </dd>
           </div>

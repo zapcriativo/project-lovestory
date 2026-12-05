@@ -10,6 +10,7 @@
  */
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   boolean,
   customType,
   date,
@@ -82,6 +83,22 @@ export const subscriptions = pgTable("subscriptions", {
   cancel_at_period_end: boolean("cancel_at_period_end").default(false).notNull(),
   created_at: tstz("created_at").default(now).notNull(),
   updated_at: tstz("updated_at").default(now).notNull(),
+});
+
+/** Premium concedido pelo admin (sem assinatura, sem data de fim). Escrita só por `public.set_premium_grant()`. */
+export const premium_grants = pgTable("premium_grants", {
+  user_id: uuid("user_id").primaryKey().notNull(),
+  granted_by: uuid("granted_by"),
+  granted_at: tstz("granted_at").default(now).notNull(),
+});
+
+/** Histórico de concessões/retiradas de Premium (só admin lê). */
+export const premium_grant_log = pgTable("premium_grant_log", {
+  id: bigint("id", { mode: "number" }).primaryKey().notNull(),
+  user_id: uuid("user_id").notNull(),
+  granted: boolean("granted").notNull(),
+  changed_by: uuid("changed_by"),
+  changed_at: tstz("changed_at").default(now).notNull(),
 });
 
 export const stories = pgTable("stories", {
