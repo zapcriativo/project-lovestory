@@ -5,6 +5,7 @@ import { StoryCover } from "@/components/story-cover";
 import { Badge, buttonStyles } from "@/components/ui";
 import { formatReleaseDate } from "@/lib/format";
 import { durationLabel } from "@/components/story-meta";
+import { DeleteStoryButton } from "./historias/[id]/delete-story-button";
 
 export const metadata: Metadata = { title: "Admin" };
 
@@ -34,12 +35,15 @@ export default async function AdminHome() {
               <th className="px-4 py-3">Status</th>
               <th className="hidden px-4 py-3 md:table-cell">Duração</th>
               <th className="hidden px-4 py-3 lg:table-cell">Lançamento</th>
+              <th className="px-4 py-3">
+                <span className="sr-only">Ações</span>
+              </th>
             </tr>
           </thead>
           <tbody className="divide-y divide-line/50 bg-plum/60">
             {!stories?.length && (
               <tr>
-                <td colSpan={5} className="px-4 py-8 text-center text-muted">
+                <td colSpan={6} className="px-4 py-8 text-center text-muted">
                   Nenhuma história ainda. Crie uma ou gere com IA.
                 </td>
               </tr>
@@ -88,6 +92,9 @@ export default async function AdminHome() {
                   {s.has_narration ? " · narrada" : ""}
                 </td>
                 <td className="hidden px-4 py-3 text-muted lg:table-cell">{s.publish_at ? formatReleaseDate(s.publish_at) : "—"}</td>
+                <td className="px-4 py-3 text-right">
+                  {s.status === "draft" && <DeleteStoryButton id={s.id} title={s.title} compact />}
+                </td>
               </tr>
             ))}
           </tbody>
