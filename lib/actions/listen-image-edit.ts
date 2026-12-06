@@ -14,7 +14,8 @@ import { drawActReferenceImage, findIntimateImageAct, loadActReferencePaths } fr
 import { storage } from "@/lib/storage";
 import { signStoryMediaFor } from "@/lib/story-media";
 import { editImagesDetailed, veniceEnabled, veniceModels, VeniceBlockedError, VeniceBlurredError, VeniceError } from "@/lib/venice/client";
-import { buildEditImagePrompt, checkEditInstruction, editAgeAllowed, pickPresentPeople, type EditPerson } from "@/lib/ai/edit-image";
+import { buildEditImagePrompt, checkEditInstruction, editAgeAllowed, pickPresentPeople, resolveEditLook, type EditPerson } from "@/lib/ai/edit-image";
+import { loadEditLooks } from "@/lib/ai/edit-look";
 import { getImageEditModels } from "@/lib/ai/edit-models";
 import { publicErrorMessage } from "@/lib/safe-error";
 
@@ -44,7 +45,7 @@ const inputSchema = z.object({ storyId: z.uuid(), assetId: z.uuid() });
  * `recreate` (opcional): não usa a imagem atual (escura/vazia/corrompida), recria a cena só dos avatares e do contexto.
  * Manda ao /image/multi-edit: imagem atual primeiro, depois os avatares das personagens presentes no trecho (parágrafo
  * da imagem e vizinhos; sem ninguém citado, protagonistas), no máximo EDIT_MAX_IMAGES imagens; personagem sem avatar
- * entra só por nome/descrição no prompt. O trecho só escolhe quem aparece; o texto dele não vai no prompt (só a instrução, sanitizada).
+ * entra só por nome/descrição no prompt. O trecho só escolhe quem aparece; o texto dele não vai no prompt (só a instrução, sanitizada, mais a roupa e o lugar curtos gravados na geração: resolveEditLook/loadEditLooks, sanitizados).
  * Imagem íntima de um ato com imagens de referência de pose (`/admin` "Atos"): a ação acha o ato da imagem
  * (`findIntimateImageAct`: ato gravado na geração, ou a pose da imagem → ato da cena), sorteia UMA referência e a manda
  * depois dos avatares, com o texto "pose reference only" (copiar só a posição dos corpos). A Venice aceita no máximo
@@ -103,6 +104,16 @@ export async function editListenImage(storyId: string, assetId: string, instruct
     return { ok: false, error: "Não dá para editar esta imagem íntima: todas as personagens da cena precisam ter idade cadastrada de 21 anos ou mais." };
   }
 
+  // Roupa e lugar gravados na geração (momentos do modo ouvir, partes do texto, cenário da bíblia). Sem rastro
+  // (história antiga/manual) ou falha ao ler: edita sem eles, como antes.
+  let look: { outfit?: string; place?: string } = {};
+  try {
+    const found = await withViewer(viewer.id, (tx) => loadEditLooks(tx, ids.data.storyId, paragraphs.length));
+    look = resolveEditLook({ paragraph: image.paragraphIndex, intimate: image.intimate, people: people.map((p) => p.name), sources: found.sources, setting: found.setting });
+  } catch (e) {
+    console.error("[listen-image-edit] roupa/lugar indisponíveis, editando sem eles:", e instanceof Error ? e.message : e);
+  }
+
   const media = storage(MEDIA_BUCKET);
   const multi = modelInfo?.multiImage ?? true;
   const hasAvatar = people.some((p) => p.avatarPath);
@@ -158,6 +169,8 @@ export async function editListenImage(storyId: string, assetId: string, instruct
         currentImage: useCurrent,
         avatarsAttached: avatarPeople.length > 0,
         poseReferenceImage: withRef.referenceIndex ?? undefined,
+        outfit: look.outfit,
+        place: look.place,
       }),
       images: bases,
       aspect: "1:1",

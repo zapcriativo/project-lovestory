@@ -126,7 +126,27 @@ export type EditPromptInput = {
    * a imagem atual não vai junto (`currentImage` false): o modelo recria a cena na posição da referência.
    */
   poseReferenceImage?: number;
+  /** Roupa de cada personagem (inglês) da imagem/vizinhança (resolveEditLook). Ausente: não entra no prompt. */
+  outfit?: string;
+  /** Lugar/hora/luz (inglês) da imagem ou o cenário da história (resolveEditLook). Ausente: não entra no prompt. */
+  place?: string;
 };
+
+/** Lugar e roupa que a edição deve manter. Nunca é texto do trecho da história: só os campos curtos da geração. */
+function lookParts(input: EditPromptInput, current: boolean, lookMax: number): string[] {
+  if (lookMax <= 0) return [];
+  const place = input.place ? clip(sanitizeIntimateField(input.place), lookMax) : "";
+  const outfit = input.outfit ? clip(sanitizeIntimateField(input.outfit), lookMax) : "";
+  const out: string[] = [];
+  if (place) out.push(current ? `Keep the same place: ${place}.` : `Place: ${place}.`);
+  if (outfit) {
+    // Íntima: nunca manda vestir quem está sem roupa; só as peças que ainda aparecem seguem esta roupa.
+    if (input.intimate) out.push(`Any clothing still worn matches: ${outfit}. Do not add clothing to anyone shown undressed.`);
+    else out.push(current ? `Keep these outfits (they override clothing in the portraits): ${outfit}.` : `Outfits: ${outfit}.`);
+  }
+  if (out.length && current) out.push("What the change requests wins over this.");
+  return out;
+}
 
 function personLine(p: EditPerson, visualMax: number): string {
   const age = Math.max(INTIMATE_MIN_VISUAL_AGE, Math.round(Number(p.age) || 30));
@@ -151,11 +171,13 @@ export function buildEditImagePrompt(input: EditPromptInput): string {
     : "the same illustration style, square 1:1 frame";
   const tail = input.intimate ? [INTIMATE_EDIT_RULES, INTIMATE_EDIT_AVOID] : [COMMON_EDIT_RULES, COMMON_EDIT_AVOID];
 
-  const headFor = (visual: number): string => {
+  const headFor = (visual: number, lookMax: number): string => {
+    const look = lookParts(input, current, lookMax);
     if (!people.length) {
-      return input.intimate
-        ? "Edit the input image, keeping the same fine-art erotic watercolor and ink style, square 1:1 frame, the same characters, faces, hair and body types, and the same overall scene. Apply only this change:"
-        : "Edit the input image, keeping the same illustration style, square 1:1 frame, the same characters, faces, hair and setting. Apply only this change:";
+      const base = input.intimate
+        ? "Edit the input image, keeping the same fine-art erotic watercolor and ink style, square 1:1 frame, the same characters, faces, hair and body types, and the same overall scene."
+        : "Edit the input image, keeping the same illustration style, square 1:1 frame, the same characters, faces, hair and setting.";
+      return [base, ...look, "Apply only this change:"].join(" ");
     }
     let n = 0;
     const refs = input.avatarsAttached
@@ -169,20 +191,22 @@ export function buildEditImagePrompt(input: EditPromptInput): string {
       refs.length ? `Portraits of the characters: ${refs.join(", ")}. Keep each person's face, hair and body exactly as in their portrait.` : "",
       `Exactly ${people.length} ${people.length === 1 ? "person appears" : "people appear"}, all clearly adult: ${people.map((p) => personLine(p, visual)).join("; ")}.`,
       current ? "Keep place, clothing and action as in image 1, except for what the change requests." : "",
+      ...look,
       `Keep ${style}. Apply only this change:`,
     ];
     return parts.filter(Boolean).join(" ");
   };
 
   // O trecho da história não vai no prompt: só a mudança pedida, as personagens e as regras.
-  const build = (visual: number) => [headFor(visual), instruction, ...tail].filter(Boolean).join("\n");
-  for (const visual of [120, 80, 40, 0]) {
-    const prompt = build(visual);
+  const build = (visual: number, lookMax: number) => [headFor(visual, lookMax), instruction, ...tail].filter(Boolean).join("\n");
+  // Aperta primeiro a aparência das personagens e a roupa/lugar (cada um até `lookMax`), depois a instrução; nunca as regras.
+  for (const [visual, lookMax] of [[120, 240], [80, 240], [40, 160], [0, 100], [0, 60], [0, 0]] as const) {
+    const prompt = build(visual, lookMax);
     if (prompt.length <= INTIMATE_EDIT_PROMPT_MAX) return prompt;
   }
   // Instrução ainda grande demais com as regras: corta a instrução, nunca as regras.
-  const fixed = build(0).length - instruction.length;
-  return [headFor(0), clip(instruction, Math.max(40, INTIMATE_EDIT_PROMPT_MAX - fixed - 4)), ...tail].join("\n");
+  const fixed = build(0, 0).length - instruction.length;
+  return [headFor(0, 0), clip(instruction, Math.max(40, INTIMATE_EDIT_PROMPT_MAX - fixed - 4)), ...tail].join("\n");
 }
 
 type AssetRow = { id: string; kind: string; path: string };
@@ -214,4 +238,81 @@ export function layoutListenImages(body: string, assets: readonly AssetRow[], pl
     out.push({ assetId: a.id, kind: "listen_image", intimate: img.intimate, paragraphIndex: p, contextText: paragraphs[p] ?? "", path: a.path, order: out.length });
   }
   return out.sort((x, y) => x.paragraphIndex - y.paragraphIndex || x.order - y.order).map((i) => ({ assetId: i.assetId, kind: i.kind, intimate: i.intimate, paragraphIndex: i.paragraphIndex, contextText: i.contextText, path: i.path }));
+}
+
+// --- Roupa e lugar da imagem editada -------------------------------------------------------------
+
+/**
+ * Roupa/lugar gravados na geração (campos curtos em inglês, nunca o texto da história): de um momento do modo ouvir
+ * (`from === to`, o parágrafo da imagem) ou de uma parte do texto (`from..to` = os parágrafos da parte).
+ */
+export type EditLookSource = {
+  from: number;
+  to: number;
+  origin: "moment" | "part";
+  /** Personagens da passagem segundo a IA (nomes da bíblia). Vazio = desconhecido (histórias antigas). */
+  characters: string[];
+  outfit?: string;
+  place?: string;
+  /** Momento íntimo: não tem roupa (nudez). */
+  intimate?: boolean;
+};
+
+const firstKey = (name: string) => fold(name).trim().split(/\s+/)[0] ?? "";
+
+/** Mesmas personagens (pelo primeiro nome, sem acento); lista vazia dos dois lados nunca conta como igual. */
+function sameCast(a: readonly string[], b: readonly string[]): boolean {
+  const x = new Set(a.map(firstKey).filter(Boolean));
+  const y = new Set(b.map(firstKey).filter(Boolean));
+  return x.size > 0 && x.size === y.size && [...x].every((k) => y.has(k));
+}
+
+/** Distância do parágrafo à fonte (0 dentro dela); desempate: a que vem ANTES do parágrafo ganha da que vem depois. */
+function distance(src: EditLookSource, paragraph: number): [number, number] {
+  if (paragraph >= src.from && paragraph <= src.to) return [0, 0];
+  return paragraph > src.to ? [paragraph - src.to, 0] : [src.from - paragraph, 1];
+}
+const byDistance = (paragraph: number) => (a: EditLookSource, b: EditLookSource) => {
+  const [da, pa] = distance(a, paragraph);
+  const [db, pb] = distance(b, paragraph);
+  return da - db || pa - pb || (a.origin === b.origin ? 0 : a.origin === "moment" ? -1 : 1);
+};
+
+/** Até onde (em parágrafos) o lugar de uma imagem vizinha ainda vale para esta. */
+export const EDIT_PLACE_NEIGHBOR_RANGE = 2;
+
+/**
+ * Decide a roupa e o lugar que a edição mantém (função pura; os dados vêm de loadEditLooks):
+ *  - lugar: o do momento da própria imagem (mesmo parágrafo); senão o da imagem vizinha a até 2 parágrafos; senão o da
+ *    parte do texto que contém o parágrafo; senão o `setting` da bíblia; senão nada.
+ *  - roupa: a do momento de cena da própria imagem (mesmo parágrafo); senão a da imagem de cena (ou parte do texto) mais
+ *    próxima, preferindo a anterior, com as MESMAS personagens presentes; senão nada. Imagem íntima não tem roupa
+ *    própria: só herda a de uma cena vestida com as mesmas personagens (o prompt diz "roupa que ainda aparece", nunca vestir).
+ * Histórias antigas/manuais (sem esses dados) devolvem objeto vazio.
+ */
+export function resolveEditLook(o: {
+  paragraph: number;
+  intimate: boolean;
+  /** Nomes das personagens presentes na imagem (pickPresentPeople). */
+  people: readonly string[];
+  sources: readonly EditLookSource[];
+  /** `setting` da bíblia da história. */
+  setting?: string | null;
+}): { outfit?: string; place?: string } {
+  const sorted = [...o.sources].sort(byDistance(o.paragraph));
+  const own = sorted.filter((s) => s.origin === "moment" && s.from === o.paragraph && s.to === o.paragraph);
+
+  const place =
+    own.find((s) => s.place && Boolean(s.intimate) === o.intimate)?.place ??
+    own.find((s) => s.place)?.place ??
+    sorted.find((s) => s.origin === "moment" && s.place && distance(s, o.paragraph)[0] <= EDIT_PLACE_NEIGHBOR_RANGE)?.place ??
+    sorted.find((s) => s.origin === "part" && s.place && distance(s, o.paragraph)[0] === 0)?.place ??
+    (o.setting?.trim() || undefined);
+
+  const dressed = sorted.filter((s) => s.outfit && !s.intimate);
+  const outfit =
+    (o.intimate ? undefined : own.find((s) => s.outfit && !s.intimate)?.outfit) ??
+    dressed.find((s) => sameCast(s.characters, o.people))?.outfit;
+
+  return { ...(outfit ? { outfit } : {}), ...(place ? { place } : {}) };
 }

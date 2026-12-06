@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildEditImagePrompt, checkEditInstruction, editAgeAllowed, layoutListenImages, pickPresentPeople, type EditPerson } from "@/lib/ai/edit-image";
+import { buildEditImagePrompt, checkEditInstruction, editAgeAllowed, layoutListenImages, pickPresentPeople, resolveEditLook, type EditLookSource, type EditPerson } from "@/lib/ai/edit-image";
 import { parseEditModels } from "@/lib/ai/edit-models";
 import { INTIMATE_EDIT_PROMPT_MAX } from "@/lib/venice/intimate-prompt";
 
@@ -149,5 +149,109 @@ describe("parseEditModels", () => {
   it("resposta inválida = lista vazia", () => {
     expect(parseEditModels(null)).toEqual([]);
     expect(parseEditModels({ data: "x" })).toEqual([]);
+  });
+});
+
+describe("roupa e lugar na edição", () => {
+  const ana: EditPerson = { name: "Ana Souza", age: 28, visual: "long dark hair", hasAvatar: true };
+  const beto: EditPerson = { name: "Beto Lima", age: 31, visual: "short beard", hasAvatar: true };
+  const outfit = "Ana in a red satin dress; Beto in a navy suit";
+  const place = "rooftop bar at night, warm string lights";
+
+  it("com imagem atual: mantém lugar e roupa, e a instrução vence", () => {
+    const p = buildEditImagePrompt({ instruction: "cabelo solto", intimate: false, people: [ana, beto], avatarsAttached: true, outfit, place });
+    expect(p).toContain(`Keep the same place: ${place}.`);
+    expect(p).toContain(`Keep these outfits (they override clothing in the portraits): ${outfit}.`);
+    expect(p).toContain("What the change requests wins over this.");
+    expect(p.indexOf("Keep the same place")).toBeLessThan(p.indexOf("cabelo solto"));
+  });
+  it("sem imagem atual (redesenho): Place / Outfits", () => {
+    const p = buildEditImagePrompt({ instruction: "x", intimate: false, people: [ana], currentImage: false, avatarsAttached: true, outfit, place });
+    expect(p).toContain(`Place: ${place}.`);
+    expect(p).toContain(`Outfits: ${outfit}.`);
+    expect(p).not.toContain("Keep the same place");
+  });
+  it("sem pessoas também entra, antes da instrução", () => {
+    const p = buildEditImagePrompt({ instruction: "luz fria", intimate: false, place });
+    expect(p.indexOf(place)).toBeLessThan(p.indexOf("luz fria"));
+  });
+  it("íntima nunca manda vestir: só roupa que ainda aparece", () => {
+    const p = buildEditImagePrompt({ instruction: "luz quente", intimate: true, people: [ana, beto], outfit, place });
+    expect(p).toContain("Any clothing still worn matches:");
+    expect(p).toContain("Do not add clothing to anyone shown undressed.");
+    expect(p).not.toContain("Keep these outfits");
+    expect(p).toContain("no genital close-up");
+  });
+  it("sem outfit/place o prompt não muda", () => {
+    const a = buildEditImagePrompt({ instruction: "x", intimate: false, people: [ana] });
+    expect(a).not.toMatch(/place:|Outfits|outfits/i);
+  });
+  it("roupa e lugar passam pela sanitização das íntimas", () => {
+    const p = buildEditImagePrompt({ instruction: "x", intimate: true, people: [ana], place: "bedroom, close-up of penetration, soft light" });
+    expect(p).not.toMatch(/penetration, soft/);
+  });
+  it("limite respeitado com tudo grande e as regras nunca são cortadas", () => {
+    const big = "w ".repeat(400);
+    for (const intimate of [false, true]) {
+      const p = buildEditImagePrompt({ instruction: "y ".repeat(250), intimate, people: [{ ...ana, visual: big }, { ...beto, visual: big }], avatarsAttached: true, outfit: big, place: big });
+      expect(p.length).toBeLessThanOrEqual(INTIMATE_EDIT_PROMPT_MAX);
+      expect(p).toContain("over 21");
+      expect(p).toContain(intimate ? "no bodily fluids" : "no nudity");
+    }
+  });
+  it("com roupa/lugar grandes e instrução pequena, a instrução fica inteira", () => {
+    const p = buildEditImagePrompt({ instruction: "vestido verde", intimate: false, people: [ana, beto], outfit: "o ".repeat(500), place: "p ".repeat(500) });
+    expect(p).toContain("vestido verde");
+    expect(p.length).toBeLessThanOrEqual(INTIMATE_EDIT_PROMPT_MAX);
+  });
+});
+
+describe("resolveEditLook", () => {
+  const moment = (paragraph: number, o: Partial<EditLookSource>): EditLookSource => ({ from: paragraph, to: paragraph, origin: "moment", characters: ["Ana Souza", "Beto Lima"], ...o });
+  const people = ["Ana Souza", "Beto Lima"];
+
+  it("usa o da própria imagem", () => {
+    const r = resolveEditLook({ paragraph: 10, intimate: false, people, setting: "São Paulo", sources: [moment(10, { outfit: "red dress", place: "bar" }), moment(8, { outfit: "jeans", place: "street" })] });
+    expect(r).toEqual({ outfit: "red dress", place: "bar" });
+  });
+  it("roupa: cena mais próxima com as mesmas personagens, preferindo a anterior", () => {
+    const r = resolveEditLook({
+      paragraph: 10,
+      intimate: false,
+      people,
+      sources: [moment(12, { outfit: "after" }), moment(8, { outfit: "before" }), moment(9, { outfit: "other cast", characters: ["Cida"] })],
+    });
+    expect(r.outfit).toBe("before");
+    expect(r.place).toBeUndefined();
+  });
+  it("roupa: empate de distância vai para a anterior; nomes casam pelo primeiro nome", () => {
+    const r = resolveEditLook({ paragraph: 10, intimate: false, people: ["Ana Souza", "Beto"], sources: [moment(12, { outfit: "after", characters: ["Ana", "Beto Lima"] }), moment(8, { outfit: "before", characters: ["Ana", "Beto Lima"] })] });
+    expect(r.outfit).toBe("before");
+  });
+  it("lugar: vizinha até 2 parágrafos, senão parte do texto, senão setting", () => {
+    const part: EditLookSource = { from: 0, to: 20, origin: "part", characters: ["Ana"], outfit: "part outfit", place: "part place" };
+    expect(resolveEditLook({ paragraph: 10, intimate: false, people, sources: [moment(9, { place: "near" }), part] }).place).toBe("near");
+    expect(resolveEditLook({ paragraph: 10, intimate: false, people, sources: [moment(5, { place: "far" }), part] }).place).toBe("part place");
+    expect(resolveEditLook({ paragraph: 30, intimate: false, people, sources: [part], setting: "Rio de Janeiro" }).place).toBe("Rio de Janeiro");
+  });
+  it("parte do texto serve de roupa quando as personagens batem", () => {
+    const part: EditLookSource = { from: 0, to: 20, origin: "part", characters: ["Ana", "Beto"], outfit: "part outfit" };
+    expect(resolveEditLook({ paragraph: 10, intimate: false, people, sources: [part] }).outfit).toBe("part outfit");
+    expect(resolveEditLook({ paragraph: 10, intimate: false, people: ["Cida"], sources: [part] }).outfit).toBeUndefined();
+  });
+  it("sem dados: vazio, sem quebrar; personagens desconhecidas não casam", () => {
+    expect(resolveEditLook({ paragraph: 3, intimate: false, people, sources: [] })).toEqual({});
+    expect(resolveEditLook({ paragraph: 3, intimate: false, people, sources: [moment(1, { outfit: "x", characters: [] })] })).toEqual({});
+    expect(resolveEditLook({ paragraph: 3, intimate: false, people: [], sources: [moment(1, { outfit: "x" })] })).toEqual({});
+  });
+  it("íntima: não usa roupa própria nem de momento íntimo; herda de cena vestida anterior com as mesmas personagens", () => {
+    const r = resolveEditLook({
+      paragraph: 20,
+      intimate: true,
+      people,
+      sources: [moment(20, { intimate: true, place: "bedroom", outfit: "should be ignored" }), moment(15, { outfit: "silk robe", place: "hall" })],
+    });
+    expect(r).toEqual({ outfit: "silk robe", place: "bedroom" });
+    expect(resolveEditLook({ paragraph: 20, intimate: true, people, sources: [moment(20, { intimate: true, outfit: "nope" })] }).outfit).toBeUndefined();
   });
 });
