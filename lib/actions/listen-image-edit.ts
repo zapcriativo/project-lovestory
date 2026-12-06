@@ -13,7 +13,7 @@ import { withPoseReference, EDIT_MODEL_MAX_INPUT_IMAGES } from "@/lib/ai/act-ref
 import { drawActReferenceImage, findIntimateImageAct, loadActReferencePaths } from "@/lib/ai/act-reference-files";
 import { storage } from "@/lib/storage";
 import { signStoryMediaFor } from "@/lib/story-media";
-import { editImagesDetailed, veniceEnabled, veniceModels, VeniceBlurredError, VeniceError } from "@/lib/venice/client";
+import { editImagesDetailed, veniceEnabled, veniceModels, VeniceBlockedError, VeniceBlurredError, VeniceError } from "@/lib/venice/client";
 import { buildEditImagePrompt, checkEditInstruction, editAgeAllowed, pickPresentPeople, type EditPerson } from "@/lib/ai/edit-image";
 import { getImageEditModels } from "@/lib/ai/edit-models";
 import { publicErrorMessage } from "@/lib/safe-error";
@@ -39,7 +39,8 @@ const inputSchema = z.object({ storyId: z.uuid(), assetId: z.uuid() });
 /**
  * Admin: edita uma imagem do modo ouvir (`image`, `intimate_image` ou `listen_image`) com uma instrução em texto
  * (1 a 500 caracteres; ex.: "deixe ela de vestido vermelho"). `modelId` opcional (um de getImageEditModels(); padrão
- * `veniceModels.intimateEdit()`, qwen-edit-uncensored); imagem íntima só aceita modelo `uncensored`.
+ * `veniceModels.intimateEdit(n)`: o Seedream de edição mais barato para as n imagens base enviadas); imagem íntima só
+ * aceita modelo `uncensored`.
  * `recreate` (opcional): não usa a imagem atual (escura/vazia/corrompida), recria a cena só dos avatares e do contexto.
  * Manda ao /image/multi-edit: imagem atual primeiro, depois os avatares das personagens presentes no trecho (parágrafo
  * da imagem e vizinhos; sem ninguém citado, protagonistas), no máximo EDIT_MAX_IMAGES imagens; personagem sem avatar
@@ -47,7 +48,7 @@ const inputSchema = z.object({ storyId: z.uuid(), assetId: z.uuid() });
  * Imagem íntima de um ato com imagens de referência de pose (`/admin` "Atos"): a ação acha o ato da imagem
  * (`findIntimateImageAct`: ato gravado na geração, ou a pose da imagem → ato da cena), sorteia UMA referência e a manda
  * depois dos avatares, com o texto "pose reference only" (copiar só a posição dos corpos). A Venice aceita no máximo
- * EDIT_MODEL_MAX_INPUT_IMAGES (3) imagens no Qwen: 2 avatares + referência = 3, então COM referência a imagem atual NÃO
+ * EDIT_MODEL_MAX_INPUT_IMAGES (3) imagens (o limite dos modelos sem maxInputImages, ex. Qwen): 2 avatares + referência = 3, então COM referência a imagem atual NÃO
  * vai (a cena é recriada na pose da referência, aplicando a instrução). `poseReference` (padrão true): false = não usar
  * a referência e editar a imagem atual como antes. Sem referência cadastrada, sem avatar legível ou modelo de uma só
  * imagem: comportamento de sempre (`usedPoseReference` false).
@@ -68,8 +69,8 @@ export async function editListenImage(storyId: string, assetId: string, instruct
   const requested = typeof modelId === "string" && modelId.trim() ? modelId.trim() : undefined;
   const picked = requested ? models.find((m) => m.id === requested) : undefined;
   if (requested && !picked) return { ok: false, error: "Modelo de edição inválido. Escolha um da lista." };
-  const model = requested ?? veniceModels.intimateEdit();
-  const modelInfo = picked ?? models.find((m) => m.id === model);
+  // Sem escolha: o Seedream de edição mais barato para as imagens base (definido depois de montá-las); todos são multi-imagem.
+  const modelInfo = picked;
 
   const layout = await withViewer(viewer.id, (tx) => loadListenImageLayout(tx, ids.data.storyId));
   const image = layout.find((i) => i.assetId.toLowerCase() === ids.data.assetId.toLowerCase());
@@ -145,6 +146,7 @@ export async function editListenImage(storyId: string, assetId: string, instruct
   bases.push(...withRef.images);
   const promptPeople: EditPerson[] = people.map((p) => ({ ...p, hasAvatar: avatarPeople.includes(p) }));
 
+  const model = requested ?? veniceModels.intimateEdit(bases.length);
   let generated;
   try {
     generated = await editImagesDetailed({
@@ -165,6 +167,7 @@ export async function editListenImage(storyId: string, assetId: string, instruct
     });
   } catch (e) {
     if (e instanceof VeniceBlurredError) return { ok: false, error: "A Venice devolveu a imagem borrada duas vezes. Tente reescrever a instrução." };
+    if (e instanceof VeniceBlockedError) return { ok: false, error: "A moderação da Venice bloqueou a imagem. Tente reescrever a instrução ou outro modelo." };
     if (e instanceof VeniceError) return { ok: false, error: e.message };
     return { ok: false, error: publicErrorMessage(e, "Não foi possível editar a imagem.") };
   }

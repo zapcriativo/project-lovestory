@@ -18,8 +18,19 @@ import {
   INTIMATE_EDIT_RULES,
   sanitizeIntimateScene,
 } from "@/lib/venice/intimate-prompt";
-import { imageCostUsd } from "@/lib/ai/estimate";
-import { DEFAULT_INTIMATE_EDIT_MODEL, DEFAULT_SCENE_IMAGE_MODEL, INTIMATE_EDIT_PROMPT_LIMIT } from "@/lib/ai/models";
+import { imageCostUsd, imageUnitCostUsd, pickCheapestSeedream } from "@/lib/ai/estimate";
+import {
+  DEFAULT_IMAGE_FALLBACK_EDIT_MODEL,
+  DEFAULT_IMAGE_FALLBACK_MODEL,
+  DEFAULT_INTIMATE_EDIT_MODEL,
+  DEFAULT_INTIMATE_IMAGE_MODEL,
+  DEFAULT_SCENE_IMAGE_MODEL,
+  INTIMATE_EDIT_PROMPT_LIMIT,
+} from "@/lib/ai/models";
+import { failureKind } from "@/lib/ai/image-failure";
+import { parseEditModels, withDefaultEditModel } from "@/lib/ai/edit-models";
+import { VeniceBlockedError, VeniceBlurredError, VeniceError } from "@/lib/venice/errors";
+import inpaintSample from "../scripts/fixtures/venice-inpaint-models.json";
 
 const couple = [
   { name: "Helena", age: 32, visual: "long wavy dark auburn hair, warm olive skin, soft curves, green eyes, a small scar on the left eyebrow" },
@@ -179,7 +190,8 @@ describe("poses nas imagens do modo ouvir", () => {
   });
 });
 
-describe("buildIntimateEditPrompt (Qwen Edit, até 1500 caracteres)", () => {
+describe("buildIntimateEditPrompt no limite do qwen-edit-uncensored (1500 caracteres)", () => {
+  const build1500 = (input: Parameters<typeof buildIntimateEditPrompt>[0]) => buildIntimateEditPrompt(input, INTIMATE_EDIT_PROMPT_MAX);
   const RULES = [/over 21/, /consent/, /no violence, restraints, coercion/, /no real or famous people/, /no genital close-up/, /no penetration in the foreground/, /no bodily fluids/];
 
   it("o limite vem do modelo (promptCharacterLimit 1500)", () => {
@@ -188,7 +200,7 @@ describe("buildIntimateEditPrompt (Qwen Edit, até 1500 caracteres)", () => {
   });
 
   it("casal + pose + cena: cabe em 1500 e traz as regras inegociáveis e as duas imagens base", () => {
-    const prompt = buildIntimateEditPrompt({
+    const prompt = build1500({
       scene: "Two lovers kiss slowly in the warm lamplight, hands exploring bare shoulders",
       pose: poseDescription("lap_embrace"),
       setting: "a colonial inn in Paraty at night, rain on the shutters",
@@ -202,13 +214,13 @@ describe("buildIntimateEditPrompt (Qwen Edit, até 1500 caracteres)", () => {
     expect(prompt).toContain(poseDescription("lap_embrace"));
     expect(prompt).toMatch(/Keep their faces, hair and body types/);
     expect(prompt).toMatch(/Horizontal/);
-    expect(buildIntimateEditPrompt({ scene: "x", subjects: couple, format: "square" })).toMatch(/Square/);
+    expect(build1500({ scene: "x", subjects: couple, format: "square" })).toMatch(/Square/);
   });
 
   it("todas as poses × entradas enormes: nunca passa de 1500 e as regras nunca são cortadas", () => {
     const long = "a very long description of something ".repeat(60);
     for (const p of INTIMATE_POSES) {
-      const prompt = buildIntimateEditPrompt({
+      const prompt = build1500({
         scene: long,
         pose: p.description,
         setting: long,
@@ -221,13 +233,13 @@ describe("buildIntimateEditPrompt (Qwen Edit, até 1500 caracteres)", () => {
       for (const rule of RULES) expect(prompt, p.id).toMatch(rule);
     }
     // pose gigante também é aparada (a posição vem do catálogo, mas a função não confia nisso)
-    const huge = buildIntimateEditPrompt({ scene: long, pose: long, setting: long, subjects: couple });
+    const huge = build1500({ scene: long, pose: long, setting: long, subjects: couple });
     expect(huge.length).toBeLessThanOrEqual(1500);
     for (const rule of RULES) expect(huge).toMatch(rule);
   });
 
   it("usa os mesmos sanitizadores: menores/violência/penetração saem; idade mínima 21; só 2 imagens base", () => {
-    const prompt = buildIntimateEditPrompt({
+    const prompt = build1500({
       scene: "a young teen schoolgirl tied up, thrusting, cum, close-up, crying",
       pose: "penetration close-up, forced",
       setting: "a classroom",
@@ -247,8 +259,8 @@ describe("buildIntimateEditPrompt (Qwen Edit, até 1500 caracteres)", () => {
   });
 
   it("1 participante usa 'the input image'; sem ninguém, só o casal genérico", () => {
-    expect(buildIntimateEditPrompt({ scene: "x", subjects: [couple[0]] })).toMatch(/the adult in the input image \(Helena\)/);
-    const none = buildIntimateEditPrompt({ scene: "", subjects: [] });
+    expect(build1500({ scene: "x", subjects: [couple[0]] })).toMatch(/the adult in the input image \(Helena\)/);
+    const none = build1500({ scene: "", subjects: [] });
     expect(none).toMatch(/Draw the adult couple together/);
     expect(none.length).toBeLessThanOrEqual(1500);
   });
@@ -263,11 +275,88 @@ describe("buildIntimateEditPrompt (Qwen Edit, até 1500 caracteres)", () => {
 });
 
 describe("modelos e custos", () => {
-  it("cena volta ao flux-2-pro; íntima por edição no qwen-edit-uncensored a US$ 0,04", () => {
-    expect(DEFAULT_SCENE_IMAGE_MODEL).toBe("flux-2-pro");
-    expect(DEFAULT_INTIMATE_EDIT_MODEL).toBe("qwen-edit-uncensored");
+  it("flux-2-pro só em capa e avatares; cena e íntimas no Seedream (1K)", () => {
+    expect(DEFAULT_SCENE_IMAGE_MODEL).toBe("seedream-v5-5");
+    expect(DEFAULT_INTIMATE_IMAGE_MODEL).toBe("seedream-v5-5");
+    expect(DEFAULT_INTIMATE_EDIT_MODEL).toBe("seedream-v4-edit"); // 2 avatares + referência (o pior caso)
+    expect(DEFAULT_IMAGE_FALLBACK_MODEL).toBe("qwen-image-3-pro");
+    expect(DEFAULT_IMAGE_FALLBACK_EDIT_MODEL).toBe("qwen-image-3-pro-edit");
+    expect(imageCostUsd("seedream-v5-5")).toBeCloseTo(0.0255, 5);
+    expect(imageCostUsd("qwen-image-3-pro")).toBeCloseTo(0.05, 5);
     expect(imageCostUsd("qwen-edit-uncensored")).toBeCloseTo(0.04, 5);
-    expect(imageCostUsd("qwen-edit-uncensored", 2) + imageCostUsd("seedream-v4")).toBeCloseTo(0.13, 5);
+  });
+
+  it("preço por imagem base: seedream-v5-5-edit 0,0255 + 0,0102/imagem; v4-edit fixo; qwen-image-3-pro-edit 0,05 + 0,00345/imagem", () => {
+    expect(imageUnitCostUsd("seedream-v5-5-edit", 1)).toBeCloseTo(0.0357, 4);
+    expect(imageUnitCostUsd("seedream-v5-5-edit", 2)).toBeCloseTo(0.0459, 4);
+    expect(imageUnitCostUsd("seedream-v5-5-edit", 3)).toBeCloseTo(0.0561, 4);
+    expect(imageUnitCostUsd("seedream-v4-edit", 3)).toBeCloseTo(0.05, 5);
+    expect(imageUnitCostUsd("seedream-v4-edit", 14)).toBeCloseTo(0.05, 5);
+    expect(imageUnitCostUsd("qwen-image-3-pro-edit", 3)).toBeCloseTo(0.05 + 3 * 0.00345, 5);
+    expect(imageCostUsd("seedream-v5-5-edit", 2, 2)).toBeCloseTo(2 * 0.0459, 4);
+  });
+
+  it("pickCheapestSeedream: do zero v5-5; 1–2 imagens base v5-5-edit; 3 ou mais v4-edit", () => {
+    expect(pickCheapestSeedream(0)).toBe("seedream-v5-5");
+    expect(pickCheapestSeedream(-1)).toBe("seedream-v5-5");
+    expect(pickCheapestSeedream(Number.NaN)).toBe("seedream-v5-5");
+    expect(pickCheapestSeedream(1)).toBe("seedream-v5-5-edit");
+    expect(pickCheapestSeedream(2)).toBe("seedream-v5-5-edit");
+    expect(pickCheapestSeedream(3)).toBe("seedream-v4-edit");
+    expect(pickCheapestSeedream(10)).toBe("seedream-v4-edit");
+    // v5-5-edit aceita no máximo 10 imagens base: com 12 só o v4-edit (até 14) serve
+    expect(pickCheapestSeedream(12)).toBe("seedream-v4-edit");
+  });
+
+  it("failureKind: borrada, bloqueada (422, violação, sem imagem) e erro", () => {
+    expect(failureKind(new VeniceBlurredError(undefined, 1))).toMatchObject({ kind: "blurred", billed: 1 });
+    expect(failureKind(new VeniceBlockedError(undefined, 1))).toMatchObject({ kind: "blocked", billed: 1 });
+    expect(failureKind(new VeniceError("x", 422))).toMatchObject({ kind: "blocked", billed: 0 });
+    expect(failureKind(new VeniceError("x", 503))).toMatchObject({ kind: "error", billed: 0 });
+    expect(failureKind(new Error("rede"))).toMatchObject({ kind: "error", billed: 0 });
+  });
+});
+
+describe("parseEditModels (amostra real de GET /models?type=inpaint, dez/2026)", () => {
+  it("lê model_spec.uncensored e o preço de pricing.inpaint: 9 modelos sem censura, do mais barato", () => {
+    const models = parseEditModels(inpaintSample);
+    const unc = models.filter((m) => m.uncensored);
+    expect(unc.map((m) => m.id)).toEqual([
+      "qwen-image-2-1-turbo-edit",
+      "seedream-v5-5-edit",
+      "qwen-edit-uncensored",
+      "qwen-image-3-edit",
+      "qwen-image-2-1-pro-edit",
+      "qwen-image-3-pro-edit",
+      "seedream-v4-edit",
+      "seedream-v5-lite-edit",
+      "seedream-v5-pro-edit",
+    ]);
+    const price = Object.fromEntries(unc.map((m) => [m.id, m.priceUsd]));
+    expect(price).toMatchObject({
+      "seedream-v5-5-edit": 0.0255,
+      "qwen-image-2-1-turbo-edit": 0.02,
+      "qwen-edit-uncensored": 0.04,
+      "qwen-image-3-edit": 0.04,
+      "qwen-image-3-pro-edit": 0.05,
+      "qwen-image-2-1-pro-edit": 0.05,
+      "seedream-v4-edit": 0.05,
+      "seedream-v5-lite-edit": 0.05,
+      "seedream-v5-pro-edit": 0.06,
+    });
+    expect(unc.every((m) => m.multiImage)).toBe(true);
+    expect(unc.find((m) => m.id === "seedream-v5-5-edit")!.pricePerInputImageUsd).toBeCloseTo(0.0102, 4);
+    // os com censura vêm depois e não somem (ficam desabilitados para íntima no painel)
+    expect(models.findIndex((m) => !m.uncensored)).toBe(9);
+    expect(models.find((m) => m.id === "qwen-image-2-edit")).toMatchObject({ uncensored: false, priceUsd: 0.05 });
+  });
+
+  it("withDefaultEditModel põe o padrão (Seedream mais barato) em 1º, marcado", () => {
+    const models = withDefaultEditModel(parseEditModels(inpaintSample), pickCheapestSeedream(1));
+    expect(models[0]).toMatchObject({ id: "seedream-v5-5-edit", default: true, uncensored: true });
+    expect(models.filter((m) => m.default)).toHaveLength(1);
+    expect(models.filter((m) => m.id === "seedream-v5-5-edit")).toHaveLength(1);
+    expect(withDefaultEditModel([], "x-edit")[0]).toMatchObject({ id: "x-edit", default: true });
   });
 });
 
@@ -276,7 +365,7 @@ describe("modelos e custos", () => {
 describe("editImagesDetailed", () => {
   const calls: { url: string; body: Record<string, unknown> }[] = [];
   const png = Buffer.from("PNGBYTES");
-  let responses: { status?: number; blurred?: boolean; json?: unknown }[] = [];
+  let responses: { status?: number; blurred?: boolean; violation?: boolean; json?: unknown; body?: unknown }[] = [];
 
   beforeEach(() => {
     calls.length = 0;
@@ -287,8 +376,8 @@ describe("editImagesDetailed", () => {
       vi.fn(async (url: string, init: { body: string }) => {
         calls.push({ url: String(url), body: JSON.parse(init.body) });
         const r = responses.shift() ?? {};
-        const headers = new Headers({ "x-venice-is-blurred": String(Boolean(r.blurred)) });
-        if (r.status && r.status >= 400) return new Response(JSON.stringify({ error: "x" }), { status: r.status, headers });
+        const headers = new Headers({ "x-venice-is-blurred": String(Boolean(r.blurred)), "x-venice-is-content-violation": String(Boolean(r.violation)) });
+        if (r.status && r.status >= 400) return new Response(JSON.stringify(r.body ?? { error: "x" }), { status: r.status, headers });
         if (r.json) {
           headers.set("content-type", "application/json");
           return new Response(JSON.stringify(r.json), { status: 200, headers });
@@ -300,24 +389,29 @@ describe("editImagesDetailed", () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it("1 imagem → /image/edit (model + image); lê o corpo binário", async () => {
+  it("1 imagem → /image/edit (model + image); padrão = Seedream mais barato para 1 imagem; lê o corpo binário", async () => {
     const { editImagesDetailed } = await import("@/lib/venice/client");
-    const out = await editImagesDetailed({ prompt: "p", images: ["data:image/webp;base64,AAAA"], aspect: "16:9" });
+    const out = await editImagesDetailed({ prompt: "p", images: ["data:image/webp;base64,AAAA"], aspect: "16:9", resolution: "1K" });
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toMatch(/\/image\/edit$/);
-    expect(calls[0].body).toMatchObject({ model: "qwen-edit-uncensored", image: "AAAA", prompt: "p", safe_mode: false, aspect_ratio: "16:9" });
+    expect(calls[0].body).toMatchObject({ model: "seedream-v5-5-edit", image: "AAAA", prompt: "p", safe_mode: false, aspect_ratio: "16:9", resolution: "1K" });
     expect(calls[0].body).not.toHaveProperty("modelId");
-    expect(out).toMatchObject({ billed: 1, model: "qwen-edit-uncensored" });
+    expect(out).toMatchObject({ billed: 1, model: "seedream-v5-5-edit" });
     expect(out.images[0].mime).toBe("image/png");
     expect(Buffer.from(out.images[0].base64, "base64").toString()).toBe("PNGBYTES");
   });
 
-  it("2 imagens → /image/multi-edit (modelId + images)", async () => {
+  it("2 imagens → /image/multi-edit (modelId + images); `resolution` só vai a quem aceita", async () => {
     const { editImagesDetailed } = await import("@/lib/venice/client");
-    await editImagesDetailed({ prompt: "p", images: ["AAAA", "BBBB"], aspect: "1:1", model: "outro-modelo" });
+    await editImagesDetailed({ prompt: "p", images: ["AAAA", "BBBB"], aspect: "1:1", model: "outro-modelo", resolution: "1K" });
     expect(calls[0].url).toMatch(/\/image\/multi-edit$/);
     expect(calls[0].body).toMatchObject({ modelId: "outro-modelo", images: ["AAAA", "BBBB"], safe_mode: false, aspect_ratio: "1:1" });
     expect(calls[0].body).not.toHaveProperty("model");
+    expect(calls[0].body).not.toHaveProperty("resolution");
+    await editImagesDetailed({ prompt: "p", images: ["AAAA", "BBBB", "CCCC"], model: "qwen-image-3-pro-edit", resolution: "1K" });
+    expect(calls[1].body).toMatchObject({ modelId: "qwen-image-3-pro-edit", resolution: "1K" });
+    await editImagesDetailed({ prompt: "p", images: ["AAAA", "BBBB", "CCCC"], model: "seedream-v4-edit", resolution: "1K" });
+    expect(calls[2].body).not.toHaveProperty("resolution"); // v4-edit não tem `resolutions` em GET /models
   });
 
   it("borrada uma vez: refaz sozinho (cobra 2); borrada duas: VeniceBlurredError com o que foi cobrado", async () => {
@@ -335,12 +429,34 @@ describe("editImagesDetailed", () => {
     expect(calls).toHaveLength(2); // só 1 nova tentativa
   });
 
-  it("422 sai como VeniceError (quem chama decide o fallback), sem nova tentativa", async () => {
-    const { editImagesDetailed, VeniceError } = await import("@/lib/venice/client");
+  it("attempts: 1 → borrada não refaz (quem chama tem o próprio fallback)", async () => {
+    const { editImagesDetailed, VeniceBlurredError } = await import("@/lib/venice/client");
+    responses = [{ blurred: true }];
+    const err = await editImagesDetailed({ prompt: "p", images: ["AAAA"], attempts: 1 }).catch((e) => e);
+    expect(err).toBeInstanceOf(VeniceBlurredError);
+    expect(err.billed).toBe(1);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("422 sai como VeniceBlockedError (status 422), sem nova tentativa; cobrado só se credits_refunded: false", async () => {
+    const { editImagesDetailed, VeniceBlockedError, VeniceError } = await import("@/lib/venice/client");
     responses = [{ status: 422 }];
     const err = await editImagesDetailed({ prompt: "p", images: ["AAAA"] }).catch((e) => e);
+    expect(err).toBeInstanceOf(VeniceBlockedError);
     expect(err).toBeInstanceOf(VeniceError);
     expect(err.status).toBe(422);
+    expect(err.billed).toBe(0);
+    expect(calls).toHaveLength(1);
+    responses = [{ status: 422, body: { error: "x", credits_refunded: false } }];
+    expect((await editImagesDetailed({ prompt: "p", images: ["AAAA"] }).catch((e) => e)).billed).toBe(1);
+  });
+
+  it("x-venice-is-content-violation: true → VeniceBlockedError cobrada, sem nova tentativa", async () => {
+    const { editImagesDetailed, VeniceBlockedError } = await import("@/lib/venice/client");
+    responses = [{ violation: true }];
+    const err = await editImagesDetailed({ prompt: "p", images: ["AAAA"] }).catch((e) => e);
+    expect(err).toBeInstanceOf(VeniceBlockedError);
+    expect(err.billed).toBe(1);
     expect(calls).toHaveLength(1);
   });
 
@@ -352,25 +468,60 @@ describe("editImagesDetailed", () => {
     responses = [{ json: {} }];
     await expect(editImagesDetailed({ prompt: "p", images: ["AAAA"] })).rejects.toMatchObject({ status: 422 });
   });
+
+  it("generateImageOnce: 1 tentativa; resolution 1K no seedream-v5-5; borrada/violação/422 lançam sem refazer", async () => {
+    const { generateImageOnce, VeniceBlockedError, VeniceBlurredError } = await import("@/lib/venice/client");
+    responses = [{ json: { images: ["WWWW"] } }];
+    const ok = await generateImageOnce("p", { model: "seedream-v5-5", aspect: "16:9", resolution: "1K" });
+    expect(ok).toMatchObject({ billed: 1, model: "seedream-v5-5" });
+    expect(calls[0].body).toMatchObject({ model: "seedream-v5-5", aspect_ratio: "16:9", resolution: "1K", safe_mode: false, variants: 1 });
+    calls.length = 0;
+    responses = [{ json: { images: ["WWWW"] }, blurred: true }];
+    expect(await generateImageOnce("p", { model: "seedream-v5-5" }).catch((e) => e)).toBeInstanceOf(VeniceBlurredError);
+    responses = [{ json: { images: ["WWWW"] }, violation: true }];
+    const blocked = await generateImageOnce("p", { model: "seedream-v5-5" }).catch((e) => e);
+    expect(blocked).toBeInstanceOf(VeniceBlockedError);
+    expect(blocked.billed).toBe(1);
+    responses = [{ status: 422 }];
+    expect(await generateImageOnce("p", { model: "seedream-v5-5" }).catch((e) => e)).toBeInstanceOf(VeniceBlockedError);
+    responses = [{ json: { images: [] } }];
+    expect(await generateImageOnce("p", { model: "seedream-v5-5" }).catch((e) => e)).toMatchObject({ billed: 0, status: 422 });
+    expect(calls).toHaveLength(4);
+    // seedream-v4 não aceita `resolution`
+    calls.length = 0;
+    responses = [{ json: { images: ["WWWW"] } }];
+    await generateImageOnce("p", { model: "seedream-v4", resolution: "1K" });
+    expect(calls[0].body).not.toHaveProperty("resolution");
+  });
 });
 
-// --- generateIntimateImage: Qwen → Seedream ------------------------------------------------------------------------
+// --- generateIntimateImage: Seedream → Qwen Image 3 Pro --------------------------------------------------------------
 
-describe("generateIntimateImage (Qwen primeiro, Seedream de fallback)", () => {
+describe("generateIntimateImage (Seedream mais barato primeiro, Qwen Image 3 Pro de fallback)", () => {
   const edit = vi.fn();
   const generate = vi.fn();
 
-  beforeEach(() => {
+  let E: typeof import("@/lib/venice/errors");
+  beforeEach(async () => {
     edit.mockReset();
     generate.mockReset();
     vi.resetModules();
+    // mesma instância dos erros que o módulo testado vai carregar (resetModules recria o registro)
+    E = await import("@/lib/venice/errors");
     vi.doMock("@/lib/venice/client", async () => {
       const real = await vi.importActual<typeof import("@/lib/venice/errors")>("@/lib/venice/errors");
+      const { pickCheapestSeedream } = await vi.importActual<typeof import("@/lib/ai/estimate")>("@/lib/ai/estimate");
       return {
         editImagesDetailed: edit,
-        generateImagesDetailed: generate,
-        veniceModels: { intimateEdit: () => "qwen-edit-uncensored", intimateImage: () => "seedream-v4" },
+        generateImageOnce: generate,
+        veniceModels: {
+          intimateEdit: (n: number) => pickCheapestSeedream(n),
+          intimateImage: () => pickCheapestSeedream(0),
+          imageFallback: () => "qwen-image-3-pro",
+          imageFallbackEdit: () => "qwen-image-3-pro-edit",
+        },
         VeniceBlurredError: real.VeniceBlurredError,
+        VeniceBlockedError: real.VeniceBlockedError,
         VeniceError: real.VeniceError,
       };
     });
@@ -379,37 +530,73 @@ describe("generateIntimateImage (Qwen primeiro, Seedream de fallback)", () => {
 
   const req = { scene: "two lovers", pose: poseDescription("spooning"), setting: "inn", subjects: couple, format: "wide" as const };
   const img = (mime: string) => ({ base64: "AAAA", mime });
+  const V55_EDIT_2 = 0.0255 + 2 * 0.010199235;
+  const QWEN_EDIT_2 = 0.05 + 2 * 0.00345;
 
-  it("com avatares: Qwen gera, custo US$ 0,04, sem Seedream; o prompt de edição respeita 1500", async () => {
-    edit.mockResolvedValue({ images: [img("image/png")], billed: 1, model: "qwen-edit-uncensored" });
+  it("com avatares: seedream-v5-5-edit edita a partir dos 2 avatares (1K, safe_mode off, 1 tentativa), sem Qwen", async () => {
+    edit.mockResolvedValue({ images: [img("image/png")], billed: 1, model: "seedream-v5-5-edit" });
     const { generateIntimateImage } = await import("@/lib/ai/intimate-image");
     const out = await generateIntimateImage({ ...req, avatars: ["A", "B"] });
-    expect(out).toMatchObject({ model: "qwen-edit-uncensored", fallback: false });
-    expect(out.costUsd).toBeCloseTo(0.04, 5);
+    expect(out).toMatchObject({ model: "seedream-v5-5-edit", mode: "edit", fallback: false, usedFallbackModel: false });
+    expect(out.fallbackReason).toBeUndefined();
+    expect(out.costUsd).toBeCloseTo(V55_EDIT_2, 5);
+    expect(edit).toHaveBeenCalledTimes(1);
     expect(generate).not.toHaveBeenCalled();
     const arg = edit.mock.calls[0][0];
-    expect(arg.images).toEqual(["A", "B"]);
-    expect(arg).toMatchObject({ aspect: "16:9", safeMode: false, rejectBlurred: true });
-    expect(arg.prompt.length).toBeLessThanOrEqual(1500);
+    expect(arg).toMatchObject({ model: "seedream-v5-5-edit", images: ["A", "B"], aspect: "16:9", safeMode: false, attempts: 1, resolution: "1K" });
     expect(arg.prompt).toContain(poseDescription("spooning"));
+    expect(arg.prompt).toContain(INTIMATE_EDIT_RULES);
+    // o cenário do trecho substitui o fundo liso do avatar
+    expect(arg.prompt).toMatch(/replacing the portraits' plain, white or studio background[^\n]*inn/);
   });
 
-  it("sem avatar de algum participante: vai direto ao Seedream (sem chamar o Qwen), US$ 0,05", async () => {
-    generate.mockResolvedValue({ images: [img("image/webp")], billed: 1, model: "seedream-v4" });
+  it("borrada no Seedream → qwen-image-3-pro-edit com os mesmos avatares; custo soma os dois", async () => {
+    edit.mockRejectedValueOnce(new E.VeniceBlurredError(undefined, 1)).mockResolvedValueOnce({ images: [img("image/png")], billed: 1, model: "qwen-image-3-pro-edit" });
+    const { generateIntimateImage } = await import("@/lib/ai/intimate-image");
+    const out = await generateIntimateImage({ ...req, avatars: ["A", "B"] });
+    expect(out).toMatchObject({ model: "qwen-image-3-pro-edit", mode: "edit", fallback: true, fallbackReason: "blurred", usedFallbackModel: true });
+    expect(edit.mock.calls.map((c) => c[0].model)).toEqual(["seedream-v5-5-edit", "qwen-image-3-pro-edit"]);
+    expect(edit.mock.calls[1][0]).toMatchObject({ images: ["A", "B"], attempts: 1, resolution: "1K", safeMode: false });
+    expect(out.costUsd).toBeCloseTo(V55_EDIT_2 + QWEN_EDIT_2, 5);
+  });
+
+  it("bloqueada (violação cobrada / 422 não cobrado) → Qwen com fallbackReason 'blocked'", async () => {
+    const { generateIntimateImage } = await import("@/lib/ai/intimate-image");
+    edit.mockRejectedValueOnce(new E.VeniceBlockedError(undefined, 1)).mockResolvedValueOnce({ images: [img("image/png")], billed: 1, model: "qwen-image-3-pro-edit" });
+    const a = await generateIntimateImage({ ...req, avatars: ["A", "B"] });
+    expect(a).toMatchObject({ model: "qwen-image-3-pro-edit", fallbackReason: "blocked" });
+    expect(a.costUsd).toBeCloseTo(V55_EDIT_2 + QWEN_EDIT_2, 5);
+    edit.mockRejectedValueOnce(new E.VeniceError("recusou", 422)).mockResolvedValueOnce({ images: [img("image/png")], billed: 1, model: "qwen-image-3-pro-edit" });
+    const b = await generateIntimateImage({ ...req, avatars: ["A", "B"] });
+    expect(b).toMatchObject({ fallbackReason: "blocked" });
+    expect(b.costUsd).toBeCloseTo(QWEN_EDIT_2, 5);
+  });
+
+  it("erro técnico (503) no Seedream → Qwen com fallbackReason 'error'", async () => {
+    edit.mockRejectedValueOnce(new E.VeniceError("sem capacidade", 503)).mockResolvedValueOnce({ images: [img("image/png")], billed: 1, model: "qwen-image-3-pro-edit" });
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { generateIntimateImage } = await import("@/lib/ai/intimate-image");
+    const out = await generateIntimateImage({ ...req, avatars: ["A", "B"] });
+    spy.mockRestore();
+    expect(out).toMatchObject({ model: "qwen-image-3-pro-edit", fallback: true, fallbackReason: "error" });
+  });
+
+  it("sem avatar de algum participante: gera do zero no seedream-v5-5 (US$ 0,0255), sem edição", async () => {
+    generate.mockResolvedValue({ images: [img("image/webp")], billed: 1, model: "seedream-v5-5" });
     const { generateIntimateImage } = await import("@/lib/ai/intimate-image");
     for (const avatars of [null, ["A"]]) {
       const out = await generateIntimateImage({ ...req, avatars });
-      expect(out).toMatchObject({ model: "seedream-v4", fallback: true, fallbackReason: "no_avatar" });
-      expect(out.costUsd).toBeCloseTo(0.05, 5);
+      expect(out).toMatchObject({ model: "seedream-v5-5", mode: "generate", fallback: true, fallbackReason: "no_avatar", scratchReason: "no_avatar", usedFallbackModel: false });
+      expect(out.costUsd).toBeCloseTo(0.0255, 5);
     }
     expect(edit).not.toHaveBeenCalled();
     const [prompt, opts] = generate.mock.calls[0];
     expect(prompt).toContain("Pose of the couple");
-    expect(opts).toMatchObject({ model: "seedream-v4", safeMode: false, rejectBlurred: true, aspect: "16:9" });
+    expect(opts).toMatchObject({ model: "seedream-v5-5", safeMode: false, aspect: "16:9", resolution: "1K" });
   });
 
-  it("idade < 21 (ou desconhecida) em QUALQUER participante: não usa o Qwen, vai direto ao Seedream com fallbackReason 'age'", async () => {
-    generate.mockResolvedValue({ images: [img("image/webp")], billed: 1, model: "seedream-v4" });
+  it("idade < 21 (ou desconhecida) em QUALQUER participante: nunca edita do avatar, gera do zero com fallbackReason 'age'", async () => {
+    generate.mockResolvedValue({ images: [img("image/webp")], billed: 1, model: "seedream-v5-5" });
     const { generateIntimateImage } = await import("@/lib/ai/intimate-image");
     const cases: Record<string, typeof couple> = {
       "19 anos": [couple[0], { ...couple[1], age: 19 }],
@@ -421,18 +608,28 @@ describe("generateIntimateImage (Qwen primeiro, Seedream de fallback)", () => {
     };
     for (const [label, subjects] of Object.entries(cases)) {
       const out = await generateIntimateImage({ ...req, subjects, avatars: ["A", "B"] });
-      expect(out, label).toMatchObject({ model: "seedream-v4", fallback: true, fallbackReason: "age" });
+      expect(out, label).toMatchObject({ model: "seedream-v5-5", mode: "generate", fallback: true, fallbackReason: "age" });
       // o texto continua com a idade mínima 21
       expect(generate.mock.calls.at(-1)![0], label).not.toMatch(/\b(18|19|20) years old/);
     }
     expect(edit).not.toHaveBeenCalled();
   });
 
-  it("21 anos exatos ou mais ainda usam o Qwen; qwenAgeAllowed", async () => {
-    edit.mockResolvedValue({ images: [img("image/png")], billed: 1, model: "qwen-edit-uncensored" });
+  it("idade < 21 e Seedream borrado: o Qwen também gera DO ZERO (qwen-image-3-pro), nunca do avatar", async () => {
+    generate.mockRejectedValueOnce(new E.VeniceBlurredError(undefined, 1)).mockResolvedValueOnce({ images: [img("image/webp")], billed: 1, model: "qwen-image-3-pro" });
+    const { generateIntimateImage } = await import("@/lib/ai/intimate-image");
+    const out = await generateIntimateImage({ ...req, subjects: [couple[0], { ...couple[1], age: 19 }], avatars: ["A", "B"] });
+    expect(out).toMatchObject({ model: "qwen-image-3-pro", mode: "generate", fallback: true, fallbackReason: "blurred", scratchReason: "age", usedFallbackModel: true });
+    expect(generate.mock.calls.map((c) => c[1].model)).toEqual(["seedream-v5-5", "qwen-image-3-pro"]);
+    expect(out.costUsd).toBeCloseTo(0.0255 + 0.05, 5);
+    expect(edit).not.toHaveBeenCalled();
+  });
+
+  it("21 anos exatos ou mais ainda editam do avatar; qwenAgeAllowed", async () => {
+    edit.mockResolvedValue({ images: [img("image/png")], billed: 1, model: "seedream-v5-5-edit" });
     const { generateIntimateImage, qwenAgeAllowed } = await import("@/lib/ai/intimate-image");
     const out = await generateIntimateImage({ ...req, subjects: [{ ...couple[0], age: 21 }, couple[1]], avatars: ["A", "B"] });
-    expect(out).toMatchObject({ model: "qwen-edit-uncensored", fallback: false });
+    expect(out).toMatchObject({ model: "seedream-v5-5-edit", fallback: false });
     expect(qwenAgeAllowed([{ age: 21 }, { age: 40 }])).toBe(true);
     expect(qwenAgeAllowed([{ age: 20 }])).toBe(false);
     expect(qwenAgeAllowed([{ age: null }])).toBe(false);
@@ -441,43 +638,74 @@ describe("generateIntimateImage (Qwen primeiro, Seedream de fallback)", () => {
   });
 
   it("1 participante com avatar usa 1 imagem base; modo ouvir é 1:1", async () => {
-    edit.mockResolvedValue({ images: [img("image/png")], billed: 1, model: "qwen-edit-uncensored" });
+    edit.mockResolvedValue({ images: [img("image/png")], billed: 1, model: "seedream-v5-5-edit" });
     const { generateIntimateImage } = await import("@/lib/ai/intimate-image");
-    await generateIntimateImage({ ...req, subjects: [couple[0]], avatars: ["A"], format: "square" });
-    expect(edit.mock.calls[0][0]).toMatchObject({ images: ["A"], aspect: "1:1" });
+    const out = await generateIntimateImage({ ...req, subjects: [couple[0]], avatars: ["A"], format: "square" });
+    expect(edit.mock.calls[0][0]).toMatchObject({ images: ["A"], aspect: "1:1", model: "seedream-v5-5-edit" });
+    expect(out.costUsd).toBeCloseTo(0.0255 + 0.010199235, 5);
   });
 
-  it("Qwen com erro (422): cai no Seedream sem perder a imagem", async () => {
-    const { VeniceError } = await import("@/lib/venice/client");
-    edit.mockRejectedValue(new VeniceError("recusou", 422));
-    generate.mockResolvedValue({ images: [img("image/webp")], billed: 1, model: "seedream-v4" });
-    const { generateIntimateImage } = await import("@/lib/ai/intimate-image");
-    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const out = await generateIntimateImage({ ...req, avatars: ["A", "B"] });
-    spy.mockRestore();
-    expect(out).toMatchObject({ model: "seedream-v4", fallback: true, fallbackReason: "error" });
-    expect(out.costUsd).toBeCloseTo(0.05, 5); // a recusa não foi cobrada
-  });
-
-  it("Qwen borrado 2× (cobrou 2): Seedream gera e o custo soma Qwen + Seedream", async () => {
-    const { VeniceBlurredError } = await import("@/lib/venice/client");
-    edit.mockRejectedValue(new VeniceBlurredError(undefined, 2));
-    generate.mockResolvedValue({ images: [img("image/webp")], billed: 1, model: "seedream-v4" });
-    const { generateIntimateImage } = await import("@/lib/ai/intimate-image");
-    const out = await generateIntimateImage({ ...req, avatars: ["A", "B"] });
-    expect(out).toMatchObject({ fallback: true, fallbackReason: "blurred" });
-    expect(out.costUsd).toBeCloseTo(2 * 0.04 + 0.05, 5);
-  });
-
-  it("os dois borrados: IntimateImageError com o custo gasto e blurred=true", async () => {
-    const { VeniceBlurredError } = await import("@/lib/venice/client");
-    edit.mockRejectedValue(new VeniceBlurredError(undefined, 2));
-    generate.mockRejectedValue(new VeniceBlurredError(undefined, 2));
+  it("os dois falham: IntimateImageError com o custo somado (borradas/bloqueadas cobradas entram)", async () => {
+    edit.mockRejectedValueOnce(new E.VeniceBlurredError(undefined, 1)).mockRejectedValueOnce(new E.VeniceBlurredError(undefined, 1));
     const { generateIntimateImage, IntimateImageError } = await import("@/lib/ai/intimate-image");
     const err = await generateIntimateImage({ ...req, avatars: ["A", "B"] }).catch((e) => e);
     expect(err).toBeInstanceOf(IntimateImageError);
-    expect(err.blurred).toBe(true);
-    expect(err.costUsd).toBeCloseTo(2 * 0.04 + 2 * 0.05, 5);
-    expect(err.model).toBe("seedream-v4");
+    expect(err).toMatchObject({ blurred: true, kind: "blurred", model: "qwen-image-3-pro-edit" });
+    expect(err.costUsd).toBeCloseTo(V55_EDIT_2 + QWEN_EDIT_2, 5);
+
+    edit.mockRejectedValueOnce(new E.VeniceBlockedError(undefined, 1)).mockRejectedValueOnce(new E.VeniceBlockedError(undefined, 0));
+    const blocked = await generateIntimateImage({ ...req, avatars: ["A", "B"] }).catch((e) => e);
+    expect(blocked).toMatchObject({ blurred: false, kind: "blocked" });
+    expect(blocked.costUsd).toBeCloseTo(V55_EDIT_2, 5);
+
+    generate.mockRejectedValueOnce(new E.VeniceError("x", 503)).mockRejectedValueOnce(new E.VeniceError("y", 503));
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const failed = await generateIntimateImage({ ...req, avatars: null }).catch((e) => e);
+    spy.mockRestore();
+    expect(failed).toMatchObject({ kind: "error", costUsd: 0, model: "qwen-image-3-pro" });
+  });
+});
+
+// --- generateSceneImage: Seedream → Qwen Image 3 Pro ------------------------------------------------------------------
+
+describe("generateSceneImage (cena não íntima)", () => {
+  const generate = vi.fn();
+  let E: typeof import("@/lib/venice/errors");
+  beforeEach(async () => {
+    generate.mockReset();
+    vi.resetModules();
+    E = await import("@/lib/venice/errors");
+    vi.doMock("@/lib/venice/client", async () => {
+      const real = await vi.importActual<typeof import("@/lib/venice/errors")>("@/lib/venice/errors");
+      return {
+        generateImageOnce: generate,
+        veniceModels: { sceneImage: () => "seedream-v5-5", imageFallback: () => "qwen-image-3-pro" },
+        VeniceBlurredError: real.VeniceBlurredError,
+        VeniceBlockedError: real.VeniceBlockedError,
+        VeniceError: real.VeniceError,
+      };
+    });
+  });
+  afterEach(() => vi.doUnmock("@/lib/venice/client"));
+  const ok = (model: string) => ({ images: [{ base64: "AAAA", mime: "image/webp" }], billed: 1, model });
+
+  it("Seedream gera (1K, safe_mode off); borrada/bloqueada → Qwen; os dois falham → SceneImageError com o custo", async () => {
+    const { generateSceneImage, SceneImageError } = await import("@/lib/ai/scene-image");
+    generate.mockResolvedValueOnce(ok("seedream-v5-5"));
+    const a = await generateSceneImage("p", { aspect: "16:9" });
+    expect(a).toMatchObject({ model: "seedream-v5-5", fallback: false });
+    expect(a.costUsd).toBeCloseTo(0.0255, 5);
+    expect(generate.mock.calls[0][1]).toMatchObject({ model: "seedream-v5-5", aspect: "16:9", safeMode: false, resolution: "1K" });
+
+    generate.mockRejectedValueOnce(new E.VeniceBlockedError(undefined, 1)).mockResolvedValueOnce(ok("qwen-image-3-pro"));
+    const b = await generateSceneImage("p", { aspect: "1:1" });
+    expect(b).toMatchObject({ model: "qwen-image-3-pro", fallback: true, fallbackReason: "blocked" });
+    expect(b.costUsd).toBeCloseTo(0.0255 + 0.05, 5);
+
+    generate.mockRejectedValueOnce(new E.VeniceBlurredError(undefined, 1)).mockRejectedValueOnce(new E.VeniceBlurredError(undefined, 1));
+    const err = await generateSceneImage("p", { aspect: "1:1" }).catch((e) => e);
+    expect(err).toBeInstanceOf(SceneImageError);
+    expect(err).toMatchObject({ kind: "blurred", blurred: true, model: "qwen-image-3-pro" });
+    expect(err.costUsd).toBeCloseTo(0.0255 + 0.05, 5);
   });
 });

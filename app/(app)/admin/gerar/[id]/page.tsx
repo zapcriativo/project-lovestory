@@ -63,10 +63,17 @@ function stepNote(kind: string, result: unknown, intensity: GenerationSettings["
       const total = r.count + missing;
       return `${r.count === 1 ? "Salva" : "Salvas"} ${r.count} de ${total} ${total === 1 ? "imagem nova" : "imagens novas"}; ${missing === 1 ? "faltou 1" : `faltaram ${missing}`} (dá para gerar mais depois em "Gerar mais imagens" na história).${totals}`;
     }
-    return `${fresh} ${r.count === 1 ? "salva" : "salvas"}.${totals}`;
+    const sum = result as { intimateByFallback?: unknown; sceneByFallback?: unknown };
+    const qwen = (typeof sum.intimateByFallback === "number" ? sum.intimateByFallback : 0) + (typeof sum.sceneByFallback === "number" ? sum.sceneByFallback : 0);
+    const redone = qwen > 0 ? ` ${qwen === 1 ? "1 imagem refeita" : `${qwen} imagens refeitas`} no Qwen (borrada, bloqueada ou com erro no primeiro modelo).` : "";
+    return `${fresh} ${r.count === 1 ? "salva" : "salvas"}.${totals}${redone}`;
   }
   if (kind === "intimate_image" && Array.isArray(r.images) && r.images.length > 0) {
-    return r.images.length === 1 ? "1 imagem gerada" : `${r.images.length} imagens geradas`;
+    const base = r.images.length === 1 ? "1 imagem gerada" : `${r.images.length} imagens geradas`;
+    const redone = qwenRedoneText(
+      (r.images as { fallbackReason?: unknown }[]).map((i) => i?.fallbackReason),
+    );
+    return redone ? `${base}. ${redone}` : base;
   }
   if (kind === "narration" && typeof r.effects === "number" && r.effects > 0) {
     // Leve e média: só suspiros e respiração; gemidos ficam para a intensa.
@@ -74,6 +81,16 @@ function stepNote(kind: string, result: unknown, intensity: GenerationSettings["
     return `${r.effects} ${r.effects === 1 ? "efeito" : "efeitos"} (${what}) nos trechos íntimos`;
   }
   return null;
+}
+
+const QWEN_REASON: Record<string, string> = { blurred: "borrada", blocked: "bloqueada", error: "erro" };
+
+/** "Imagem refeita no Qwen: bloqueada" a partir dos `fallbackReason` das imagens (só borrada/bloqueada/erro contam). */
+function qwenRedoneText(reasons: unknown[]): string | null {
+  const labels = reasons.filter((x): x is string => typeof x === "string" && x in QWEN_REASON).map((x) => QWEN_REASON[x]);
+  if (!labels.length) return null;
+  const uniq = [...new Set(labels)].join("/");
+  return `${labels.length === 1 ? "Imagem refeita" : `${labels.length} imagens refeitas`} no Qwen: ${uniq}.`;
 }
 
 const trechos = (n: number) => `${n} ${n === 1 ? "trecho" : "trechos"}`;

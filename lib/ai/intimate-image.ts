@@ -1,18 +1,23 @@
 import "server-only";
 import { EDIT_MODEL_MAX_INPUT_IMAGES, withPoseReference } from "@/lib/ai/act-reference";
 import { imageCostUsd } from "@/lib/ai/estimate";
-import { editImagesDetailed, generateImagesDetailed, veniceModels, VeniceBlurredError, type VeniceImage } from "@/lib/venice/client";
-import { buildIntimateEditPrompt, buildIntimatePrompt, INTIMATE_MIN_VISUAL_AGE, INTIMATE_NEGATIVE_PROMPT, type IntimateSubject } from "@/lib/venice/intimate-prompt";
+import { SCENE_IMAGE_RESOLUTION } from "@/lib/ai/models";
+import { failureKind, type ImageFailureKind } from "@/lib/ai/image-failure";
+import { editImagesDetailed, generateImageOnce, veniceModels, type VeniceImage } from "@/lib/venice/client";
+import { buildIntimateEditPrompt, buildIntimatePrompt, intimateEditPromptLimit, INTIMATE_MIN_VISUAL_AGE, INTIMATE_NEGATIVE_PROMPT, type IntimateSubject } from "@/lib/venice/intimate-prompt";
 
 // Imagem de cena de sexo (cena principal da geração e imagens íntimas do modo ouvir): UMA função para os dois.
-//  1. Com avatar de todos os participantes (máx. 2): Qwen Edit Uncensored a partir dos avatares (Flux), safe_mode
-//     desligado, prompt curto (buildIntimateEditPrompt, ≤ 1500 caracteres).
-//     Regra de idade (decisão do PO, mais segura): o Qwen parte do ROSTO do avatar, e o "21 anos" do prompt é só texto.
-//     Se QUALQUER participante tiver menos de 21 anos, ou idade desconhecida/nula (não confiável), o Qwen NÃO é usado:
-//     vai direto ao Seedream, que gera do zero com a idade mínima 21 no texto (fallbackReason "age").
-//  2. Sem avatar, com erro, recusa (422), limite/saldo, ou borrada duas vezes: Seedream gerando do zero, como antes
-//     (buildIntimatePrompt, safe_mode desligado, rejectBlurred).
-// O custo devolvido soma o que a Venice cobrou nas duas tentativas.
+// Ordem decidida em dez/2026 (tudo em 1K, safe_mode desligado, UMA tentativa por modelo):
+//  1. Seedream, o mais barato para o número de imagens base (pickCheapestSeedream):
+//     - com avatar de todos os participantes (máx. 2) e TODOS com idade conhecida ≥ 21: EDIÇÃO a partir dos avatares
+//       (+ referência de pose do ato, se houver), prompt curto (buildIntimateEditPrompt). 2 avatares: seedream-v5-5-edit;
+//       2 avatares + referência: seedream-v4-edit.
+//       Regra de idade (decisão do PO, mais segura): a edição parte do ROSTO do avatar, e o "21 anos" do prompt é só
+//       texto. Se QUALQUER participante tiver menos de 21 anos, ou idade desconhecida/nula, o avatar NÃO é usado.
+//     - sem avatar ou pela idade: GERA DO ZERO (seedream-v5-5) com o prompt completo (idade mínima 21 no texto).
+//  2. Borrada (x-venice-is-blurred), bloqueada (x-venice-is-content-violation, 422 ou sem imagem) ou erro: Qwen Image 3
+//     Pro, editando dos MESMOS avatares (qwen-image-3-pro-edit) ou gerando do zero (qwen-image-3-pro), como no passo 1.
+//  3. Falhou também: IntimateImageError com o custo somado (as borradas/bloqueadas cobradas entram).
 
 export type IntimateImageRequest = {
   /** Descrição visual do momento (passa pelos sanitizadores nos dois prompts). */
@@ -20,40 +25,58 @@ export type IntimateImageRequest = {
   /** Descrição em inglês da posição (poseDescription); vazia = só a cena. */
   pose?: string;
   setting?: string;
-  /** Participantes da cena (aparência e idade). O Qwen usa os 2 primeiros; o Seedream, todos. */
+  /** Participantes da cena (aparência e idade). A edição usa os 2 primeiros; o prompt do zero, todos. */
   subjects: IntimateSubject[];
   /**
    * Avatares (base64) dos participantes, na mesma ordem de `subjects`, só dos 2 primeiros. null/menos que o
-   * necessário = vai direto ao Seedream.
+   * necessário = gera do zero.
    */
   avatars: string[] | null;
   /** "wide" = 16:9 (cena principal); "square" = 1:1 (modo ouvir). */
   format: "wide" | "square";
   /**
-   * Imagem de referência de pose do ato (base64), já sorteada. Só vai ao Qwen, depois dos avatares (mesmo limite de
-   * imagens do /image/multi-edit: 2 avatares + 1 referência = 3); o Seedream (sem edição) a ignora.
+   * Imagem de referência de pose do ato (base64), já sorteada. Só vai na edição, depois dos avatares (2 avatares +
+   * 1 referência = 3, o limite do qwen-image-3-pro-edit); gerando do zero ela é ignorada.
    */
   poseReference?: string | null;
-  /** Modelos (padrão: os do ambiente). */
+  /** Modelos fixos (padrão: o Seedream mais barato e o Qwen Image 3 Pro, ou os do ambiente). Para testes/ajustes. */
   editModel?: string;
+  generateModel?: string;
+  fallbackEditModel?: string;
   fallbackModel?: string;
 };
+
+/**
+ * Por que a imagem não saiu da 1ª opção ideal (Seedream editando a partir dos avatares):
+ *  - "no_avatar" / "age": gerada do zero (falta avatar / participante < 21 ou de idade desconhecida);
+ *  - "blurred" / "blocked" / "error": o Seedream veio borrado, bloqueado pela moderação ou deu erro, e o Qwen gerou.
+ */
+export type IntimateFallbackReason = "no_avatar" | "age" | ImageFailureKind;
 
 export type IntimateImageResult = {
   image: VeniceImage;
   /** Modelo que gerou a imagem. */
   model: string;
-  /** true = o Qwen não deu e o Seedream gerou do zero. */
+  /** "edit" = a partir dos avatares; "generate" = do zero. */
+  mode: "edit" | "generate";
+  /** true = não saiu do Seedream editando a partir dos avatares (gerada do zero e/ou pelo Qwen). */
   fallback: boolean;
-  /** Por que o Qwen não foi usado (sem avatar, erro, borrada…); só quando `fallback`. Texto curto, sem dado técnico. */
-  fallbackReason?: "no_avatar" | "error" | "blurred" | "age";
-  /** A referência de pose foi enviada ao modelo que gerou a imagem (só no Qwen). */
+  /**
+   * Motivo do `fallback` (só quando `fallback`): o Qwen gerou → "blurred" | "blocked" | "error" (o que houve com o
+   * Seedream); o Seedream gerou do zero → "no_avatar" | "age".
+   */
+  fallbackReason?: IntimateFallbackReason;
+  /** Gerada do zero: por quê ("no_avatar" | "age"); só quando `mode` = "generate". */
+  scratchReason?: "no_avatar" | "age";
+  /** O Qwen Image 3 Pro (2ª opção) gerou a imagem. */
+  usedFallbackModel: boolean;
+  /** A referência de pose foi enviada ao modelo que gerou a imagem (só na edição). */
   poseReferenceUsed: boolean;
-  /** US$ cobrados pela Venice (Qwen + Seedream se houve fallback). */
+  /** US$ cobrados pela Venice (Seedream + Qwen se houve fallback). */
   costUsd: number;
 };
 
-/** Falha das duas tentativas: leva o que já foi gasto (as borradas também custam). */
+/** Falha das duas tentativas: leva o que já foi gasto (as borradas/bloqueadas cobradas também). */
 export class IntimateImageError extends Error {
   constructor(
     message: string,
@@ -61,18 +84,21 @@ export class IntimateImageError extends Error {
     readonly blurred: boolean,
     /** Modelo da última tentativa. */
     readonly model: string,
+    /** O que houve na última tentativa. */
+    readonly kind: ImageFailureKind = blurred ? "blurred" : "error",
   ) {
     super(message);
     this.name = "IntimateImageError";
   }
 }
 
-/** Quantos avatares o Qwen recebe: os 2 primeiros participantes. */
+/** Quantos avatares a edição recebe: os 2 primeiros participantes. */
 export const INTIMATE_EDIT_MAX_IMAGES = 2;
 
 /**
- * O Qwen só pode usar o avatar quando TODOS os participantes têm idade conhecida e ≥ 21 (INTIMATE_MIN_VISUAL_AGE):
+ * O avatar só pode ser a base da cena quando TODOS os participantes têm idade conhecida e ≥ 21 (INTIMATE_MIN_VISUAL_AGE):
  * o avatar de uma personagem de 18 a 20 anos (ou de idade desconhecida) não pode ser a base de uma cena de sexo.
+ * (Nome histórico: valia para o Qwen Edit; hoje vale para qualquer edição a partir dos avatares.)
  */
 export function qwenAgeAllowed(subjects: readonly { age?: number | null }[]): boolean {
   return subjects.every((s) => {
@@ -81,63 +107,97 @@ export function qwenAgeAllowed(subjects: readonly { age?: number | null }[]): bo
   });
 }
 
+/** Alias com o nome atual. */
+export const avatarAgeAllowed = qwenAgeAllowed;
+
 export async function generateIntimateImage(req: IntimateImageRequest): Promise<IntimateImageResult> {
-  const editModel = req.editModel || veniceModels.intimateEdit();
-  const fallbackModel = req.fallbackModel || veniceModels.intimateImage();
   const aspect = req.format === "square" ? "1:1" : "16:9";
   const needed = Math.min(INTIMATE_EDIT_MAX_IMAGES, req.subjects.length);
   const avatars = req.avatars ? req.avatars.slice(0, needed) : [];
-
-  let editBilled = 0;
-  let fallbackReason: IntimateImageResult["fallbackReason"] = "no_avatar";
   const ageOk = qwenAgeAllowed(req.subjects);
-  if (!ageOk) fallbackReason = "age";
-  if (ageOk && needed > 0 && avatars.length === needed) {
-    try {
-      const withRef = withPoseReference(avatars, req.poseReference, EDIT_MODEL_MAX_INPUT_IMAGES);
-      const prompt = buildIntimateEditPrompt({ scene: req.scene, pose: req.pose, setting: req.setting, subjects: req.subjects, format: req.format, poseReference: withRef.referenceIndex !== null });
-      const edited = await editImagesDetailed({ model: editModel, prompt, images: withRef.images, aspect, safeMode: false, rejectBlurred: true });
-      const [image] = edited.images;
-      if (image) return { image, model: edited.model, fallback: false, poseReferenceUsed: withRef.referenceIndex !== null, costUsd: imageCostUsd(editModel, edited.billed) };
-      fallbackReason = "error";
-    } catch (e) {
-      if (e instanceof VeniceBlurredError) {
-        editBilled += e.billed;
-        fallbackReason = "blurred";
-      } else {
-        fallbackReason = "error";
-        // Detalhe técnico só no log do servidor; a geração segue pelo Seedream.
-        console.error("[intimate-image] edição falhou, usando o modelo de fallback:", e instanceof Error ? e.message : e);
-      }
-    }
-  }
-  const editCost = imageCostUsd(editModel, editBilled);
+  const canEdit = ageOk && needed > 0 && avatars.length === needed;
+  const scratchReason: IntimateImageResult["scratchReason"] = canEdit ? undefined : ageOk ? "no_avatar" : "age";
 
-  const prompt = buildIntimatePrompt({ scene: req.scene, pose: req.pose, setting: req.setting, subjects: req.subjects, format: req.format });
-  try {
-    const generated = await generateImagesDetailed(prompt, {
-      variants: 1,
-      aspect,
-      model: fallbackModel,
-      safeMode: false,
-      rejectBlurred: true,
-      negative: INTIMATE_NEGATIVE_PROMPT,
-    });
-    const [image] = generated.images;
-    const costUsd = editCost + imageCostUsd(fallbackModel, generated.billed);
-    if (!image) throw new IntimateImageError("A Venice não devolveu a imagem íntima.", costUsd, false, fallbackModel);
-    return { image, model: generated.model, fallback: true, fallbackReason, poseReferenceUsed: false, costUsd };
-  } catch (e) {
-    if (e instanceof IntimateImageError) throw e;
-    if (e instanceof VeniceBlurredError) {
-      throw new IntimateImageError(
-        `A imagem íntima veio borrada pela Venice duas vezes (modelo ${fallbackModel}).`,
-        editCost + imageCostUsd(fallbackModel, e.billed),
-        true,
-        fallbackModel,
-      );
-    }
-    // Erro sem imagem cobrada no fallback; o que o Qwen já gastou entra no custo.
-    throw new IntimateImageError(e instanceof Error ? e.message : "Erro inesperado.", editCost, false, fallbackModel);
+  // Uma tentativa num modelo: devolve a imagem ou o que deu errado (com o custo cobrado).
+  type Attempt = { ok: true; image: VeniceImage; model: string; costUsd: number } | { ok: false; kind: ImageFailureKind; model: string; costUsd: number; message: string };
+  let attempt: (model: string) => Promise<Attempt>;
+  let poseReferenceUsed = false;
+  let primary: string;
+  let secondary: string;
+
+  if (canEdit) {
+    const withRef = withPoseReference(avatars, req.poseReference, EDIT_MODEL_MAX_INPUT_IMAGES);
+    const images = withRef.images;
+    poseReferenceUsed = withRef.referenceIndex !== null;
+    primary = req.editModel || veniceModels.intimateEdit(images.length);
+    secondary = req.fallbackEditModel || veniceModels.imageFallbackEdit();
+    // Um prompt só para os dois modelos: cabe no menor limite (2000; 1500 se algum for o qwen-edit-uncensored).
+    const limit = Math.min(intimateEditPromptLimit(primary), intimateEditPromptLimit(secondary));
+    const prompt = buildIntimateEditPrompt({ scene: req.scene, pose: req.pose, setting: req.setting, subjects: req.subjects, format: req.format, poseReference: poseReferenceUsed }, limit);
+    attempt = async (model) => {
+      try {
+        const edited = await editImagesDetailed({ model, prompt, images, aspect, safeMode: false, rejectBlurred: true, attempts: 1, resolution: SCENE_IMAGE_RESOLUTION });
+        const [image] = edited.images;
+        const costUsd = imageCostUsd(model, edited.billed, images.length);
+        return image ? { ok: true, image, model, costUsd } : { ok: false, kind: "blocked", model, costUsd, message: "A Venice não devolveu a imagem íntima." };
+      } catch (e) {
+        const f = failureKind(e);
+        return { ok: false, kind: f.kind, model, costUsd: imageCostUsd(model, f.billed, images.length), message: f.message };
+      }
+    };
+  } else {
+    const prompt = buildIntimatePrompt({ scene: req.scene, pose: req.pose, setting: req.setting, subjects: req.subjects, format: req.format });
+    primary = req.generateModel || veniceModels.intimateImage();
+    secondary = req.fallbackModel || veniceModels.imageFallback();
+    attempt = async (model) => {
+      try {
+        const generated = await generateImageOnce(prompt, { aspect, model, safeMode: false, negative: INTIMATE_NEGATIVE_PROMPT, resolution: SCENE_IMAGE_RESOLUTION });
+        const [image] = generated.images;
+        const costUsd = imageCostUsd(model, generated.billed);
+        return image ? { ok: true, image, model, costUsd } : { ok: false, kind: "blocked", model, costUsd, message: "A Venice não devolveu a imagem íntima." };
+      } catch (e) {
+        const f = failureKind(e);
+        return { ok: false, kind: f.kind, model, costUsd: imageCostUsd(model, f.billed), message: f.message };
+      }
+    };
   }
+
+  const mode = canEdit ? "edit" : "generate";
+  const first = await attempt(primary);
+  if (first.ok) {
+    return {
+      image: first.image,
+      model: first.model,
+      mode,
+      fallback: !canEdit,
+      ...(scratchReason ? { fallbackReason: scratchReason, scratchReason } : {}),
+      usedFallbackModel: false,
+      poseReferenceUsed,
+      costUsd: first.costUsd,
+    };
+  }
+  // Detalhe técnico só no log do servidor; a geração segue pelo Qwen.
+  if (first.kind === "error") console.error(`[intimate-image] ${primary} falhou, usando ${secondary}:`, first.message);
+  const second = await attempt(secondary);
+  const costUsd = first.costUsd + second.costUsd;
+  if (second.ok) {
+    return {
+      image: second.image,
+      model: second.model,
+      mode,
+      fallback: true,
+      fallbackReason: first.kind,
+      ...(scratchReason ? { scratchReason } : {}),
+      usedFallbackModel: true,
+      poseReferenceUsed,
+      costUsd,
+    };
+  }
+  const message =
+    second.kind === "blurred"
+      ? `A imagem íntima veio borrada pela Venice (modelos ${primary} e ${secondary}).`
+      : second.kind === "blocked"
+        ? `A moderação da Venice bloqueou a imagem íntima (modelos ${primary} e ${secondary}).`
+        : second.message;
+  throw new IntimateImageError(message, costUsd, second.kind === "blurred", second.model, second.kind);
 }

@@ -1,0 +1,2393 @@
+{
+ "object": "list",
+ "type": "inpaint",
+ "data": [
+  {
+   "id": "firered-image-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "FireRed",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.04,
+      "diem": 0.04
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "5:4",
+      "4:3",
+      "3:2",
+      "16:9",
+      "21:9",
+      "4:5",
+      "3:4",
+      "2:3",
+      "9:16",
+      "9:21"
+     ],
+     "promptCharacterLimit": 1500,
+     "combineImages": true,
+     "singleImageAspectRatio": true
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "seedream-v5-5-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Seedream V5.5",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.0255,
+      "diem": 0.0255
+     },
+     "resolutions": {
+      "1K": {
+       "usd": 0.0255,
+       "diem": 0.0255
+      },
+      "1.5K": {
+       "usd": 0.034,
+       "diem": 0.034
+      },
+      "2K": {
+       "usd": 0.051,
+       "diem": 0.051
+      },
+      "4K": {
+       "usd": 0.102,
+       "diem": 0.102
+      }
+     },
+     "inputImages": {
+      "included": 0,
+      "additional": {
+       "usd": 0.010199235000000001,
+       "diem": 0.010199235000000001
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "3:2",
+      "16:9",
+      "21:9",
+      "9:16",
+      "2:3",
+      "3:4",
+      "4:3"
+     ],
+     "promptCharacterLimit": 10000,
+     "combineImages": true,
+     "maxInputImages": 10,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "1.5K",
+      "2K",
+      "4K"
+     ],
+     "supportsTransparentBackground": true
+    },
+    "uncensored": true,
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "qwen-edit-uncensored",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Qwen Edit Uncensored",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.04,
+      "diem": 0.04
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "5:4",
+      "4:3",
+      "3:2",
+      "16:9",
+      "21:9",
+      "4:5",
+      "3:4",
+      "2:3",
+      "9:16",
+      "9:21"
+     ],
+     "promptCharacterLimit": 1500,
+     "combineImages": true,
+     "singleImageAspectRatio": true
+    },
+    "uncensored": true,
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "grok-imagine-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Grok Imagine",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.03,
+      "diem": 0.03
+     },
+     "resolutions": {
+      "1K": {
+       "usd": 0.03,
+       "diem": 0.03
+      },
+      "2K": {
+       "usd": 0.04,
+       "diem": 0.04
+      }
+     },
+     "inputImages": {
+      "included": 0,
+      "additional": {
+       "usd": 0.0023000000000000004,
+       "diem": 0.0023000000000000004
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "4:3",
+      "3:2",
+      "16:9",
+      "2:1",
+      "19.5:9",
+      "20:9",
+      "3:4",
+      "2:3",
+      "9:16",
+      "1:2",
+      "9:19.5",
+      "9:20"
+     ],
+     "promptCharacterLimit": 7500,
+     "combineImages": true,
+     "maxInputImages": 5,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "2K"
+     ]
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "grok-imagine-image-2-0-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Grok Imagine 2.0",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.07,
+      "diem": 0.07
+     },
+     "resolutions": {
+      "1K": {
+       "usd": 0.07,
+       "diem": 0.07
+      },
+      "2K": {
+       "usd": 0.1,
+       "diem": 0.1
+      }
+     },
+     "inputImages": {
+      "included": 0,
+      "additional": {
+       "usd": 0.011500000000000002,
+       "diem": 0.011500000000000002
+      }
+     },
+     "quality": {
+      "1K": {
+       "low": {
+        "usd": 0.05,
+        "diem": 0.05
+       },
+       "medium": {
+        "usd": 0.07,
+        "diem": 0.07
+       }
+      },
+      "2K": {
+       "low": {
+        "usd": 0.07,
+        "diem": 0.07
+       },
+       "medium": {
+        "usd": 0.1,
+        "diem": 0.1
+       }
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "4:3",
+      "3:2",
+      "16:9",
+      "2:1",
+      "19.5:9",
+      "20:9",
+      "21:9",
+      "5:2",
+      "3:4",
+      "2:3",
+      "9:16",
+      "1:2",
+      "9:19.5",
+      "9:20"
+     ],
+     "promptCharacterLimit": 7500,
+     "combineImages": true,
+     "maxInputImages": 5,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "2K"
+     ],
+     "defaultQuality": "medium",
+     "qualities": [
+      "low",
+      "medium"
+     ]
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "krea-3-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Krea 3",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.07,
+      "diem": 0.07
+     },
+     "resolutions": {
+      "1K": {
+       "usd": 0.07,
+       "diem": 0.07
+      },
+      "2K": {
+       "usd": 0.1,
+       "diem": 0.1
+      },
+      "4K": {
+       "usd": 0.15,
+       "diem": 0.15
+      }
+     },
+     "inputImages": {
+      "included": 0,
+      "additional": {
+       "usd": 0.024999850000000004,
+       "diem": 0.024999850000000004
+      }
+     },
+     "quality": {
+      "1K": {
+       "medium": {
+        "usd": 0.04,
+        "diem": 0.04
+       },
+       "high": {
+        "usd": 0.07,
+        "diem": 0.07
+       }
+      },
+      "2K": {
+       "medium": {
+        "usd": 0.08,
+        "diem": 0.08
+       },
+       "high": {
+        "usd": 0.1,
+        "diem": 0.1
+       }
+      },
+      "4K": {
+       "medium": {
+        "usd": 0.13,
+        "diem": 0.13
+       },
+       "high": {
+        "usd": 0.15,
+        "diem": 0.15
+       }
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "3:2",
+      "16:9",
+      "21:9",
+      "9:16",
+      "2:3",
+      "3:4",
+      "4:5"
+     ],
+     "promptCharacterLimit": 10000,
+     "combineImages": true,
+     "maxInputImages": 8,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "2K",
+      "4K"
+     ],
+     "defaultQuality": "high",
+     "qualities": [
+      "medium",
+      "high"
+     ]
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "qwen-image-2-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Qwen Image 2",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.05,
+      "diem": 0.05
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "1:1",
+      "3:2",
+      "16:9",
+      "21:9",
+      "9:16",
+      "2:3",
+      "3:4",
+      "4:5"
+     ],
+     "promptCharacterLimit": 10000,
+     "combineImages": true,
+     "singleImageAspectRatio": true
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "qwen-image-2-pro-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Qwen Image 2 Pro",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.1,
+      "diem": 0.1
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "1:1",
+      "3:2",
+      "16:9",
+      "21:9",
+      "9:16",
+      "2:3",
+      "3:4",
+      "4:5"
+     ],
+     "promptCharacterLimit": 10000,
+     "combineImages": true,
+     "singleImageAspectRatio": true
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "wan-2-7-pro-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Wan 2.7 Pro",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.094,
+      "diem": 0.094
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto"
+     ],
+     "promptCharacterLimit": 5000,
+     "combineImages": true,
+     "maxInputImages": 9,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "2K"
+     ]
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "flux-2-max-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Flux 2 Max",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.12,
+      "diem": 0.12
+     },
+     "inputImages": {
+      "included": 1,
+      "additional": {
+       "usd": 0.0345,
+       "diem": 0.0345
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "3:2",
+      "16:9",
+      "21:9",
+      "9:16",
+      "2:3",
+      "3:4",
+      "4:5"
+     ],
+     "promptCharacterLimit": 3000,
+     "combineImages": true,
+     "maxInputImages": 8,
+     "singleImageAspectRatio": true
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "flux-3-image-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Flux 3",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.12,
+      "diem": 0.12
+     },
+     "resolutions": {
+      "1K": {
+       "usd": 0.12,
+       "diem": 0.12
+      },
+      "2K": {
+       "usd": 0.29,
+       "diem": 0.29
+      },
+      "4K": {
+       "usd": 0.98,
+       "diem": 0.98
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "3:2",
+      "16:9",
+      "21:9",
+      "9:16",
+      "2:3",
+      "3:4",
+      "4:5"
+     ],
+     "promptCharacterLimit": 32000,
+     "combineImages": true,
+     "maxInputImages": 10,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "2K",
+      "4K"
+     ]
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "flux-3-1-image-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Flux 3.1",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.04,
+      "diem": 0.04
+     },
+     "resolutions": {
+      "1K": {
+       "usd": 0.04,
+       "diem": 0.04
+      },
+      "2K": {
+       "usd": 0.07,
+       "diem": 0.07
+      },
+      "4K": {
+       "usd": 0.33,
+       "diem": 0.33
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "21:9",
+      "2:1",
+      "16:9",
+      "3:2",
+      "7:5",
+      "4:3",
+      "5:4",
+      "4:5",
+      "3:4",
+      "5:7",
+      "2:3",
+      "9:16",
+      "1:2"
+     ],
+     "promptCharacterLimit": 32000,
+     "combineImages": true,
+     "maxInputImages": 10,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "2K",
+      "4K"
+     ]
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "flux-3-1-image-fast-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Flux 3.1 Fast",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.02,
+      "diem": 0.02
+     },
+     "resolutions": {
+      "1K": {
+       "usd": 0.02,
+       "diem": 0.02
+      },
+      "2K": {
+       "usd": 0.05,
+       "diem": 0.05
+      },
+      "4K": {
+       "usd": 0.13,
+       "diem": 0.13
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "21:9",
+      "2:1",
+      "16:9",
+      "3:2",
+      "7:5",
+      "4:3",
+      "5:4",
+      "4:5",
+      "3:4",
+      "5:7",
+      "2:3",
+      "9:16",
+      "1:2"
+     ],
+     "promptCharacterLimit": 32000,
+     "combineImages": true,
+     "maxInputImages": 10,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "2K",
+      "4K"
+     ]
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "gpt-image-2-5-flare-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "GPT Image 2.5 Flare",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.08,
+      "diem": 0.08
+     },
+     "resolutions": {
+      "1K": {
+       "usd": 0.08,
+       "diem": 0.08
+      },
+      "2K": {
+       "usd": 0.15,
+       "diem": 0.15
+      },
+      "4K": {
+       "usd": 0.24,
+       "diem": 0.24
+      }
+     },
+     "inputImages": {
+      "included": 1,
+      "additional": {
+       "usd": 0.00966,
+       "diem": 0.00966
+      }
+     },
+     "quality": {
+      "1K": {
+       "high": {
+        "usd": 0.08,
+        "diem": 0.08
+       },
+       "low": {
+        "usd": 0.04,
+        "diem": 0.04
+       },
+       "medium": {
+        "usd": 0.04,
+        "diem": 0.04
+       }
+      },
+      "2K": {
+       "high": {
+        "usd": 0.15,
+        "diem": 0.15
+       },
+       "low": {
+        "usd": 0.04,
+        "diem": 0.04
+       },
+       "medium": {
+        "usd": 0.06,
+        "diem": 0.06
+       }
+      },
+      "4K": {
+       "high": {
+        "usd": 0.24,
+        "diem": 0.24
+       },
+       "low": {
+        "usd": 0.05,
+        "diem": 0.05
+       },
+       "medium": {
+        "usd": 0.08,
+        "diem": 0.08
+       }
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "5:4",
+      "4:3",
+      "3:2",
+      "16:9",
+      "21:9",
+      "4:5",
+      "3:4",
+      "2:3",
+      "9:16",
+      "9:21"
+     ],
+     "promptCharacterLimit": 10000,
+     "combineImages": true,
+     "maxInputImages": 16,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "2K",
+      "4K"
+     ],
+     "defaultQuality": "high",
+     "qualities": [
+      "low",
+      "medium",
+      "high"
+     ],
+     "supportsTransparentBackground": true
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "gpt-image-2-5-sunburst-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "GPT Image 2.5 Sunburst",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.08,
+      "diem": 0.08
+     },
+     "resolutions": {
+      "1K": {
+       "usd": 0.08,
+       "diem": 0.08
+      },
+      "2K": {
+       "usd": 0.15,
+       "diem": 0.15
+      },
+      "4K": {
+       "usd": 0.24,
+       "diem": 0.24
+      }
+     },
+     "inputImages": {
+      "included": 1,
+      "additional": {
+       "usd": 0.00966,
+       "diem": 0.00966
+      }
+     },
+     "quality": {
+      "1K": {
+       "high": {
+        "usd": 0.08,
+        "diem": 0.08
+       },
+       "low": {
+        "usd": 0.04,
+        "diem": 0.04
+       },
+       "medium": {
+        "usd": 0.04,
+        "diem": 0.04
+       }
+      },
+      "2K": {
+       "high": {
+        "usd": 0.15,
+        "diem": 0.15
+       },
+       "low": {
+        "usd": 0.04,
+        "diem": 0.04
+       },
+       "medium": {
+        "usd": 0.06,
+        "diem": 0.06
+       }
+      },
+      "4K": {
+       "high": {
+        "usd": 0.24,
+        "diem": 0.24
+       },
+       "low": {
+        "usd": 0.05,
+        "diem": 0.05
+       },
+       "medium": {
+        "usd": 0.08,
+        "diem": 0.08
+       }
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "5:4",
+      "4:3",
+      "3:2",
+      "16:9",
+      "21:9",
+      "4:5",
+      "3:4",
+      "2:3",
+      "9:16",
+      "9:21"
+     ],
+     "promptCharacterLimit": 10000,
+     "combineImages": true,
+     "maxInputImages": 16,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "2K",
+      "4K"
+     ],
+     "defaultQuality": "high",
+     "qualities": [
+      "low",
+      "medium",
+      "high"
+     ],
+     "supportsTransparentBackground": true
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "gpt-image-2-6-sunburst-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "GPT Image 2.6 Sunburst Edit",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.1,
+      "diem": 0.1
+     },
+     "resolutions": {
+      "1K": {
+       "usd": 0.1,
+       "diem": 0.1
+      },
+      "2K": {
+       "usd": 0.16,
+       "diem": 0.16
+      },
+      "4K": {
+       "usd": 0.25,
+       "diem": 0.25
+      }
+     },
+     "inputImages": {
+      "included": 1,
+      "additional": {
+       "usd": 0.010500000000000002,
+       "diem": 0.010500000000000002
+      }
+     },
+     "quality": {
+      "1K": {
+       "high": {
+        "usd": 0.1,
+        "diem": 0.1
+       },
+       "low": {
+        "usd": 0.06,
+        "diem": 0.06
+       },
+       "medium": {
+        "usd": 0.09,
+        "diem": 0.09
+       }
+      },
+      "2K": {
+       "high": {
+        "usd": 0.16,
+        "diem": 0.16
+       },
+       "low": {
+        "usd": 0.09,
+        "diem": 0.09
+       },
+       "medium": {
+        "usd": 0.14,
+        "diem": 0.14
+       }
+      },
+      "4K": {
+       "high": {
+        "usd": 0.25,
+        "diem": 0.25
+       },
+       "low": {
+        "usd": 0.13,
+        "diem": 0.13
+       },
+       "medium": {
+        "usd": 0.21,
+        "diem": 0.21
+       }
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "5:4",
+      "4:3",
+      "3:2",
+      "16:9",
+      "21:9",
+      "4:5",
+      "3:4",
+      "2:3",
+      "9:16",
+      "9:21"
+     ],
+     "promptCharacterLimit": 10000,
+     "combineImages": true,
+     "maxInputImages": 16,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "2K",
+      "4K"
+     ],
+     "defaultQuality": "high",
+     "qualities": [
+      "low",
+      "medium",
+      "high"
+     ],
+     "supportsTransparentBackground": true
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "gpt-image-2-6-flare-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "GPT Image 2.6 Flare Edit",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.1,
+      "diem": 0.1
+     },
+     "resolutions": {
+      "1K": {
+       "usd": 0.1,
+       "diem": 0.1
+      },
+      "2K": {
+       "usd": 0.16,
+       "diem": 0.16
+      },
+      "4K": {
+       "usd": 0.25,
+       "diem": 0.25
+      }
+     },
+     "inputImages": {
+      "included": 1,
+      "additional": {
+       "usd": 0.010500000000000002,
+       "diem": 0.010500000000000002
+      }
+     },
+     "quality": {
+      "1K": {
+       "high": {
+        "usd": 0.1,
+        "diem": 0.1
+       },
+       "low": {
+        "usd": 0.06,
+        "diem": 0.06
+       },
+       "medium": {
+        "usd": 0.09,
+        "diem": 0.09
+       }
+      },
+      "2K": {
+       "high": {
+        "usd": 0.16,
+        "diem": 0.16
+       },
+       "low": {
+        "usd": 0.09,
+        "diem": 0.09
+       },
+       "medium": {
+        "usd": 0.14,
+        "diem": 0.14
+       }
+      },
+      "4K": {
+       "high": {
+        "usd": 0.25,
+        "diem": 0.25
+       },
+       "low": {
+        "usd": 0.13,
+        "diem": 0.13
+       },
+       "medium": {
+        "usd": 0.21,
+        "diem": 0.21
+       }
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "5:4",
+      "4:3",
+      "3:2",
+      "16:9",
+      "21:9",
+      "4:5",
+      "3:4",
+      "2:3",
+      "9:16",
+      "9:21"
+     ],
+     "promptCharacterLimit": 10000,
+     "combineImages": true,
+     "maxInputImages": 16,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "2K",
+      "4K"
+     ],
+     "defaultQuality": "high",
+     "qualities": [
+      "low",
+      "medium",
+      "high"
+     ],
+     "supportsTransparentBackground": true
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "gpt-image-2-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "GPT Image 2",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.34,
+      "diem": 0.34
+     },
+     "resolutions": {
+      "1K": {
+       "usd": 0.34,
+       "diem": 0.34
+      },
+      "2K": {
+       "usd": 0.52,
+       "diem": 0.52
+      },
+      "4K": {
+       "usd": 0.84,
+       "diem": 0.84
+      }
+     },
+     "inputImages": {
+      "included": 1,
+      "additional": {
+       "usd": 0.009200000000000002,
+       "diem": 0.009200000000000002
+      }
+     },
+     "quality": {
+      "1K": {
+       "high": {
+        "usd": 0.34,
+        "diem": 0.34
+       },
+       "low": {
+        "usd": 0.03,
+        "diem": 0.03
+       },
+       "medium": {
+        "usd": 0.08,
+        "diem": 0.08
+       }
+      },
+      "2K": {
+       "high": {
+        "usd": 0.52,
+        "diem": 0.52
+       },
+       "low": {
+        "usd": 0.03,
+        "diem": 0.03
+       },
+       "medium": {
+        "usd": 0.14,
+        "diem": 0.14
+       }
+      },
+      "4K": {
+       "high": {
+        "usd": 0.84,
+        "diem": 0.84
+       },
+       "low": {
+        "usd": 0.04,
+        "diem": 0.04
+       },
+       "medium": {
+        "usd": 0.22,
+        "diem": 0.22
+       }
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "1:1",
+      "5:4",
+      "4:3",
+      "3:2",
+      "16:9",
+      "21:9",
+      "4:5",
+      "3:4",
+      "2:3",
+      "9:16",
+      "9:21"
+     ],
+     "promptCharacterLimit": 10000,
+     "combineImages": true,
+     "maxInputImages": 16,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "2K",
+      "4K"
+     ],
+     "defaultQuality": "high",
+     "qualities": [
+      "low",
+      "medium",
+      "high"
+     ]
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "gpt-image-1-5-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "GPT Image 1.5",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.31,
+      "diem": 0.31
+     },
+     "inputImages": {
+      "included": 1,
+      "additional": {
+       "usd": 0.028060000000000005,
+       "diem": 0.028060000000000005
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "3:2",
+      "2:3"
+     ],
+     "promptCharacterLimit": 5000,
+     "combineImages": true,
+     "maxInputImages": 10,
+     "singleImageAspectRatio": true,
+     "supportsTransparentBackground": true
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "ideogram-v4-5-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Ideogram V4.5",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.26,
+      "diem": 0.26
+     },
+     "resolutions": {
+      "1K": {
+       "usd": 0.26,
+       "diem": 0.26
+      },
+      "2K": {
+       "usd": 0.26,
+       "diem": 0.26
+      }
+     },
+     "quality": {
+      "1K": {
+       "high": {
+        "usd": 0.26,
+        "diem": 0.26
+       },
+       "low": {
+        "usd": 0.04,
+        "diem": 0.04
+       },
+       "medium": {
+        "usd": 0.07,
+        "diem": 0.07
+       }
+      },
+      "2K": {
+       "high": {
+        "usd": 0.26,
+        "diem": 0.26
+       },
+       "low": {
+        "usd": 0.04,
+        "diem": 0.04
+       },
+       "medium": {
+        "usd": 0.07,
+        "diem": 0.07
+       }
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "3:2",
+      "16:9",
+      "9:16",
+      "2:3",
+      "3:4",
+      "4:5"
+     ],
+     "promptCharacterLimit": 10000,
+     "combineImages": true,
+     "maxInputImages": 5,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "2K"
+     ],
+     "defaultQuality": "high",
+     "qualities": [
+      "low",
+      "medium",
+      "high"
+     ]
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "ideogram-v4-6-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Ideogram V4.6",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.28,
+      "diem": 0.28
+     },
+     "resolutions": {
+      "1K": {
+       "usd": 0.28,
+       "diem": 0.28
+      },
+      "2K": {
+       "usd": 0.28,
+       "diem": 0.28
+      },
+      "4K": {
+       "usd": 0.75,
+       "diem": 0.75
+      }
+     },
+     "quality": {
+      "1K": {
+       "high": {
+        "usd": 0.28,
+        "diem": 0.28
+       },
+       "low": {
+        "usd": 0.04,
+        "diem": 0.04
+       },
+       "medium": {
+        "usd": 0.08,
+        "diem": 0.08
+       }
+      },
+      "2K": {
+       "high": {
+        "usd": 0.28,
+        "diem": 0.28
+       },
+       "low": {
+        "usd": 0.04,
+        "diem": 0.04
+       },
+       "medium": {
+        "usd": 0.08,
+        "diem": 0.08
+       }
+      },
+      "4K": {
+       "high": {
+        "usd": 0.75,
+        "diem": 0.75
+       },
+       "low": {
+        "usd": 0.08,
+        "diem": 0.08
+       },
+       "medium": {
+        "usd": 0.25,
+        "diem": 0.25
+       }
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "3:2",
+      "16:9",
+      "9:16",
+      "2:3",
+      "3:4",
+      "4:5"
+     ],
+     "promptCharacterLimit": 10000,
+     "combineImages": true,
+     "maxInputImages": 5,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "2K",
+      "4K"
+     ],
+     "defaultQuality": "high",
+     "qualities": [
+      "low",
+      "medium",
+      "high"
+     ]
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "nano-banana-2-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Nano Banana 2",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.1,
+      "diem": 0.1
+     },
+     "resolutions": {
+      "1K": {
+       "usd": 0.1,
+       "diem": 0.1
+      },
+      "2K": {
+       "usd": 0.14,
+       "diem": 0.14
+      },
+      "4K": {
+       "usd": 0.19,
+       "diem": 0.19
+      }
+     },
+     "inputImages": {
+      "included": 1,
+      "additional": {
+       "usd": 0.000644,
+       "diem": 0.000644
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "5:4",
+      "4:3",
+      "3:2",
+      "16:9",
+      "21:9",
+      "4:1",
+      "8:1",
+      "4:5",
+      "3:4",
+      "2:3",
+      "9:16",
+      "1:4",
+      "1:8"
+     ],
+     "promptCharacterLimit": 32768,
+     "combineImages": true,
+     "maxInputImages": 14,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "2K",
+      "4K"
+     ]
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "nano-banana-2-1-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Nano Banana 2.1",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.1,
+      "diem": 0.1
+     },
+     "resolutions": {
+      "1K": {
+       "usd": 0.1,
+       "diem": 0.1
+      },
+      "2K": {
+       "usd": 0.14,
+       "diem": 0.14
+      },
+      "4K": {
+       "usd": 0.19,
+       "diem": 0.19
+      }
+     },
+     "inputImages": {
+      "included": 1,
+      "additional": {
+       "usd": 0.0019320000000000003,
+       "diem": 0.0019320000000000003
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "5:4",
+      "4:3",
+      "3:2",
+      "16:9",
+      "21:9",
+      "4:1",
+      "8:1",
+      "4:5",
+      "3:4",
+      "2:3",
+      "9:16",
+      "1:4",
+      "1:8"
+     ],
+     "promptCharacterLimit": 32768,
+     "combineImages": true,
+     "maxInputImages": 14,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "2K",
+      "4K"
+     ]
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "nano-banana-pro-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Nano Banana Pro",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.18,
+      "diem": 0.18
+     },
+     "resolutions": {
+      "1K": {
+       "usd": 0.18,
+       "diem": 0.18
+      },
+      "2K": {
+       "usd": 0.23,
+       "diem": 0.23
+      },
+      "4K": {
+       "usd": 0.35,
+       "diem": 0.35
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "5:4",
+      "4:3",
+      "3:2",
+      "16:9",
+      "21:9",
+      "4:1",
+      "8:1",
+      "4:5",
+      "3:4",
+      "2:3",
+      "9:16",
+      "1:4",
+      "1:8"
+     ],
+     "promptCharacterLimit": 32768,
+     "combineImages": true,
+     "maxInputImages": 14,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "2K",
+      "4K"
+     ]
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "nano-banana-2-lite-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Nano Banana 2 Lite",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.06,
+      "diem": 0.06
+     },
+     "inputImages": {
+      "included": 1,
+      "additional": {
+       "usd": 0.000322,
+       "diem": 0.000322
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "5:4",
+      "4:3",
+      "3:2",
+      "16:9",
+      "21:9",
+      "4:1",
+      "8:1",
+      "4:5",
+      "3:4",
+      "2:3",
+      "9:16",
+      "1:4",
+      "1:8"
+     ],
+     "promptCharacterLimit": 10000,
+     "combineImages": true,
+     "maxInputImages": 14,
+     "singleImageAspectRatio": true
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "luma-uni-1-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Luma Uni-1",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.06,
+      "diem": 0.06
+     },
+     "inputImages": {
+      "included": 1,
+      "additional": {
+       "usd": 0.0034500000000000004,
+       "diem": 0.0034500000000000004
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "3:2",
+      "16:9",
+      "21:9",
+      "9:16",
+      "2:3",
+      "3:4",
+      "4:3",
+      "4:5"
+     ],
+     "promptCharacterLimit": 6000,
+     "combineImages": true,
+     "maxInputImages": 9,
+     "singleImageAspectRatio": false
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "luma-uni-1-max-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Luma Uni-1 Max",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.13,
+      "diem": 0.13
+     },
+     "inputImages": {
+      "included": 1,
+      "additional": {
+       "usd": 0.0034500000000000004,
+       "diem": 0.0034500000000000004
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "3:2",
+      "16:9",
+      "21:9",
+      "9:16",
+      "2:3",
+      "3:4",
+      "4:3",
+      "4:5"
+     ],
+     "promptCharacterLimit": 6000,
+     "combineImages": true,
+     "maxInputImages": 9,
+     "singleImageAspectRatio": false
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "minimax-h3-image-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "MiniMax H3 Image",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.06,
+      "diem": 0.06
+     },
+     "resolutions": {
+      "1K": {
+       "usd": 0.06,
+       "diem": 0.06
+      },
+      "2K": {
+       "usd": 0.06,
+       "diem": 0.06
+      },
+      "4K": {
+       "usd": 0.12,
+       "diem": 0.12
+      }
+     },
+     "inputImages": {
+      "included": 1,
+      "additional": {
+       "usd": 0.019374050000000004,
+       "diem": 0.019374050000000004
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "5:4",
+      "4:3",
+      "3:2",
+      "16:9",
+      "21:9",
+      "4:5",
+      "3:4",
+      "2:3",
+      "9:16",
+      "9:21"
+     ],
+     "promptCharacterLimit": 10000,
+     "combineImages": true,
+     "maxInputImages": 16,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "2K",
+      "4K"
+     ]
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "muse-image-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Muse Image",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.02,
+      "diem": 0.02
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "3:2",
+      "16:9",
+      "21:9",
+      "9:16",
+      "2:3",
+      "3:4"
+     ],
+     "promptCharacterLimit": 10000,
+     "combineImages": true,
+     "maxInputImages": 10,
+     "singleImageAspectRatio": true
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "seedream-v5-lite-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Seedream V5 Lite",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.05,
+      "diem": 0.05
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "3:2",
+      "16:9",
+      "9:16",
+      "2:3",
+      "3:4",
+      "4:5",
+      "4:3"
+     ],
+     "promptCharacterLimit": 10000,
+     "combineImages": true,
+     "maxInputImages": 14,
+     "singleImageAspectRatio": true
+    },
+    "uncensored": true,
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "seedream-v5-pro-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Seedream V5 Pro",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.06,
+      "diem": 0.06
+     },
+     "resolutions": {
+      "1K": {
+       "usd": 0.06,
+       "diem": 0.06
+      },
+      "2K": {
+       "usd": 0.11,
+       "diem": 0.11
+      }
+     },
+     "inputImages": {
+      "included": 1,
+      "additional": {
+       "usd": 0.0034500000000000004,
+       "diem": 0.0034500000000000004
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "5:4",
+      "4:3",
+      "3:2",
+      "16:9",
+      "21:9",
+      "4:5",
+      "3:4",
+      "2:3",
+      "9:16",
+      "9:21"
+     ],
+     "promptCharacterLimit": 10000,
+     "combineImages": true,
+     "maxInputImages": 10,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "2K"
+     ]
+    },
+    "uncensored": true,
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "seedream-v4-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Seedream V4.5",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.05,
+      "diem": 0.05
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "3:2",
+      "16:9",
+      "9:16",
+      "2:3",
+      "3:4",
+      "4:5"
+     ],
+     "promptCharacterLimit": 10000,
+     "combineImages": true,
+     "maxInputImages": 14,
+     "singleImageAspectRatio": true
+    },
+    "uncensored": true,
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "qwen-image-3-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Qwen Image 3",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.04,
+      "diem": 0.04
+     },
+     "resolutions": {
+      "1K": {
+       "usd": 0.04,
+       "diem": 0.04
+      },
+      "2K": {
+       "usd": 0.04,
+       "diem": 0.04
+      }
+     },
+     "inputImages": {
+      "included": 0,
+      "additional": {
+       "usd": 0.0034500000000000004,
+       "diem": 0.0034500000000000004
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "3:2",
+      "16:9",
+      "21:9",
+      "9:16",
+      "2:3",
+      "3:4",
+      "4:5"
+     ],
+     "promptCharacterLimit": 10000,
+     "combineImages": true,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "2K"
+     ]
+    },
+    "uncensored": true,
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "qwen-image-3-pro-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Qwen Image 3 Pro",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.05,
+      "diem": 0.05
+     },
+     "resolutions": {
+      "1K": {
+       "usd": 0.05,
+       "diem": 0.05
+      },
+      "2K": {
+       "usd": 0.09,
+       "diem": 0.09
+      }
+     },
+     "inputImages": {
+      "included": 0,
+      "additional": {
+       "usd": 0.0034500000000000004,
+       "diem": 0.0034500000000000004
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "3:2",
+      "16:9",
+      "21:9",
+      "9:16",
+      "2:3",
+      "3:4",
+      "4:5"
+     ],
+     "promptCharacterLimit": 10000,
+     "combineImages": true,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "2K"
+     ]
+    },
+    "uncensored": true,
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "qwen-image-2-1-turbo-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Qwen Image 2.1 Turbo",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.02,
+      "diem": 0.02
+     },
+     "resolutions": {
+      "1K": {
+       "usd": 0.02,
+       "diem": 0.02
+      },
+      "2K": {
+       "usd": 0.02,
+       "diem": 0.02
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "3:2",
+      "16:9",
+      "21:9",
+      "9:16",
+      "2:3",
+      "3:4",
+      "4:5"
+     ],
+     "promptCharacterLimit": 10000,
+     "combineImages": true,
+     "maxInputImages": 10,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "2K"
+     ]
+    },
+    "uncensored": true,
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "qwen-image-2-1-pro-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Qwen Image 2.1 Pro",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.05,
+      "diem": 0.05
+     },
+     "resolutions": {
+      "1K": {
+       "usd": 0.05,
+       "diem": 0.05
+      },
+      "2K": {
+       "usd": 0.05,
+       "diem": 0.05
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "3:2",
+      "16:9",
+      "21:9",
+      "9:16",
+      "2:3",
+      "3:4",
+      "4:5"
+     ],
+     "promptCharacterLimit": 10000,
+     "combineImages": true,
+     "maxInputImages": 10,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "2K"
+     ]
+    },
+    "uncensored": true,
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "kling-v4-image-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "Kling Image 4.0",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.08,
+      "diem": 0.08
+     },
+     "resolutions": {
+      "2K": {
+       "usd": 0.08,
+       "diem": 0.08
+      },
+      "4K": {
+       "usd": 0.12,
+       "diem": 0.12
+      }
+     },
+     "inputImages": {
+      "included": 0,
+      "additional": {
+       "usd": 0.0036800000000000005,
+       "diem": 0.0036800000000000005
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "auto",
+      "1:1",
+      "16:9",
+      "9:16",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "21:9"
+     ],
+     "promptCharacterLimit": 32768,
+     "combineImages": true,
+     "maxInputImages": 10,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "2K",
+     "resolutions": [
+      "2K",
+      "4K"
+     ]
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "mai-image-2-7-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "MAI Image 2.7",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.06,
+      "diem": 0.06
+     },
+     "resolutions": {
+      "1K": {
+       "usd": 0.06,
+       "diem": 0.06
+      },
+      "2K": {
+       "usd": 0.18,
+       "diem": 0.18
+      }
+     },
+     "inputImages": {
+      "included": 1,
+      "additional": {
+       "usd": 0.009430000000000003,
+       "diem": 0.009430000000000003
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "1:1",
+      "16:9",
+      "9:16",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3"
+     ],
+     "promptCharacterLimit": 32000,
+     "combineImages": true,
+     "maxInputImages": 5,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "2K"
+     ],
+     "supportsTransparentBackground": true
+    },
+    "offline": false,
+    "traits": []
+   }
+  },
+  {
+   "id": "mai-image-2-7-flash-edit",
+   "type": "inpaint",
+   "object": "model",
+   "model_spec": {
+    "name": "MAI Image 2.7 Flash",
+    "pricing": {
+     "inpaint": {
+      "usd": 0.02,
+      "diem": 0.02
+     },
+     "resolutions": {
+      "1K": {
+       "usd": 0.02,
+       "diem": 0.02
+      },
+      "2K": {
+       "usd": 0.06,
+       "diem": 0.06
+      }
+     },
+     "inputImages": {
+      "included": 1,
+      "additional": {
+       "usd": 0.00299,
+       "diem": 0.00299
+      }
+     }
+    },
+    "constraints": {
+     "aspectRatios": [
+      "1:1",
+      "16:9",
+      "9:16",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3"
+     ],
+     "promptCharacterLimit": 32000,
+     "combineImages": true,
+     "maxInputImages": 5,
+     "singleImageAspectRatio": true,
+     "defaultResolution": "1K",
+     "resolutions": [
+      "1K",
+      "2K"
+     ],
+     "supportsTransparentBackground": true
+    },
+    "offline": false,
+    "traits": []
+   }
+  }
+ ]
+}

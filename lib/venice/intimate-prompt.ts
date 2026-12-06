@@ -91,10 +91,10 @@ export function sanitizeIntimateField(value: string): string {
 /** Idade mínima na descrição visual (mesmo que a personagem tenha 18–20 no texto). */
 export const INTIMATE_MIN_VISUAL_AGE = 21;
 
-function describe(s: IntimateSubject) {
+function describe(s: IntimateSubject, visualMax = Number.POSITIVE_INFINITY) {
   const age = Math.max(INTIMATE_MIN_VISUAL_AGE, Math.round(Number(s.age) || 30));
   const decade = age >= 40 ? "in their forties or older" : age >= 30 ? "in their thirties" : "in their twenties";
-  const visual = sanitizeIntimateField(s.visual ?? "");
+  const visual = clip(sanitizeIntimateField(s.visual ?? ""), visualMax);
   return `${s.name}: a clearly adult person, ${age} years old (${decade}), adult body${visual ? `, ${visual}` : ""}`;
 }
 
@@ -111,37 +111,80 @@ export type IntimatePromptInput = {
   /** "square" = imagem 1:1 do modo ouvir (as MESMAS regras; só muda o enquadramento). Padrão: horizontal. */
   format?: "wide" | "square";
   /**
-   * Só no prompt de edição (Qwen): uma imagem de referência de pose vai junto dos avatares (a última imagem base).
+   * Só no prompt de edição (a partir dos avatares): uma imagem de referência de pose vai junto dos avatares (a última imagem base).
    * O texto manda copiar APENAS a posição dos corpos; identidade, roupa, cenário e estilo seguem os avatares e o prompt.
    */
   poseReference?: boolean;
 };
 
-export function buildIntimatePrompt(input: IntimatePromptInput): string {
+/**
+ * Prompt completo da imagem íntima gerada do zero (Seedream e, se falhar, Qwen Image 3 Pro). `maxChars` = limite do
+ * modelo (promptCharacterLimit; Seedream e Qwen Image 3: 10000): o estilo e as regras NUNCA são cortados; o que sobra vai, nesta ordem de
+ * prioridade, para o lugar, a posição, a cena e a aparência. Sem limite (padrão), nada é cortado.
+ */
+export function buildIntimatePrompt(input: IntimatePromptInput, maxChars = Number.POSITIVE_INFINITY): string {
   const setting = input.setting ? sanitizeIntimateField(input.setting) : "";
-  const pose = input.pose ? sanitizeIntimateScene(input.pose) : "";
-  return [
-    input.format === "square"
-      ? "Square composition, balanced centered frame, the whole couple in view."
-      : "Horizontal cinematic composition, wide frame, the whole couple in view.",
-    input.style ?? INTIMATE_ART_STYLE,
-    INTIMATE_RULES,
-    input.subjects.length ? `Characters (keep their appearance consistent): ${input.subjects.map(describe).join("; ")}.` : "",
-    setting ? `Setting: ${setting}.` : "",
-    pose ? `Pose of the couple: ${pose}.` : "",
-    `Moment: ${sanitizeIntimateScene(input.scene) || "the nude couple entwined in bed by candlelight, foreheads touching, a hand resting on a bare hip, fingers in the other's hair, sheets around them"}`,
-  ]
-    .filter(Boolean)
-    .join("\n");
+  const poseFull = input.pose ? sanitizeIntimateScene(input.pose) : "";
+  const scene =
+    sanitizeIntimateScene(input.scene) ||
+    "the nude couple entwined in bed by candlelight, foreheads touching, a hand resting on a bare hip, fingers in the other's hair, sheets around them";
+  const build = (b: { visual: number; setting: number; pose: number; scene: number }) => {
+    const place = clip(setting, b.setting);
+    const pose = clip(poseFull, b.pose);
+    const moment = clip(scene, b.scene);
+    return [
+      input.format === "square"
+        ? "Square composition, balanced centered frame, the whole couple in view."
+        : "Horizontal cinematic composition, wide frame, the whole couple in view.",
+      input.style ?? INTIMATE_ART_STYLE,
+      INTIMATE_RULES,
+      input.subjects.length ? `Characters (keep their appearance consistent): ${input.subjects.map((s) => describe(s, b.visual)).join("; ")}.` : "",
+      place ? `Setting: ${place}.` : "",
+      pose ? `Pose of the couple: ${pose}.` : "",
+      moment ? `Moment: ${moment}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  };
+  const all = Number.POSITIVE_INFINITY;
+  const full = build({ visual: all, setting: all, pose: all, scene: all });
+  if (full.length <= maxChars) return full;
+  // Aperta o que é flexível até caber; estilo, regras e idades ficam intactos.
+  for (const b of [
+    { visual: 200, setting: 400, pose: 300, scene: 600 },
+    { visual: 140, setting: 300, pose: 260, scene: 380 },
+    { visual: 100, setting: 220, pose: 200, scene: 240 },
+    { visual: 60, setting: 160, pose: 160, scene: 140 },
+    { visual: 0, setting: 120, pose: 120, scene: 60 },
+    { visual: 0, setting: 80, pose: 0, scene: 0 },
+  ]) {
+    const prompt = build(b);
+    if (prompt.length <= maxChars) return prompt;
+  }
+  return build({ visual: 0, setting: 0, pose: 0, scene: 0 });
 }
 
-// --- Prompt curto do Qwen Edit Uncensored (parte dos avatares) -------------------------------------------------------
+// --- Prompt curto da edição a partir dos avatares (Seedream edit / Qwen Image 3 Pro Edit) -------------------------------------------------------
 
-/** Limite do prompt do qwen-edit-uncensored (promptCharacterLimit); as regras abaixo NUNCA são cortadas para caber. */
+/**
+ * Limite do prompt de edição: o menor dos modelos (qwen-edit-uncensored, 1500; os Seedream e o Qwen Image 3 aceitam
+ * 10000). Prompt curto também funciona melhor na edição. As regras abaixo NUNCA são cortadas para caber.
+ */
 export const INTIMATE_EDIT_PROMPT_MAX = 1500;
 
 /**
- * As mesmas regras inegociáveis de INTIMATE_RULES, condensadas para caber no limite do Qwen: só adultos (21+),
+ * Limite do prompt de edição na GERAÇÃO (Seedream edit e Qwen Image 3 Pro Edit aceitam 10000): um pouco mais de folga
+ * para o ambiente, a posição e a cena; continua curto, que funciona melhor na edição.
+ */
+export const INTIMATE_GENERATION_EDIT_PROMPT_MAX = 2000;
+
+/** Limite do prompt de edição para o modelo: o qwen-edit-uncensored aceita só 1500 (promptCharacterLimit). */
+export function intimateEditPromptLimit(model: string): number {
+  return /qwen-edit-uncensored/.test(model) ? INTIMATE_EDIT_PROMPT_MAX : INTIMATE_GENERATION_EDIT_PROMPT_MAX;
+}
+
+/**
+ * As mesmas regras inegociáveis de INTIMATE_RULES, condensadas para caber no limite da edição: só adultos (21+),
  * consentimento e afeto, sem violência/amarras/coerção, sem pessoas reais, casal inteiro em quadro, sem close
  * genital, sem penetração em primeiro plano, sem fluidos. A nudez continua permitida (arte erótica pintada).
  */
@@ -163,7 +206,21 @@ export function poseReferenceSentence(index: number): string {
   return `Image ${index} is a pose reference only (a drawing or mannequin): copy ONLY how the bodies are arranged and positioned. Never copy its faces, bodies, skin, hair, clothing, background or style; identities come from the portraits.`;
 }
 
-const EDIT_STYLE = "Fine-art erotic illustration, watercolor and ink on textured paper, loose expressive brushstrokes, ink splatters, warm candlelight, sensual and romantic, painterly, never photographic.";
+// Sem "on textured paper"/"fading into white": na edição isso virava personagens recortadas sobre papel branco.
+const EDIT_STYLE = "Erotic fine-art watercolor and ink painting, loose brushstrokes, warm candlelight, sensual, painterly, never photographic.";
+
+/**
+ * Os avatares (imagens base da edição) são retratos sobre fundo liso/estúdio; sem isto o modelo devolvia o casal sobre
+ * fundo branco, sem o cenário. A frase do ambiente vai logo depois da apresentação das imagens e nunca sai do prompt.
+ */
+export const INTIMATE_EDIT_BACKGROUND =
+  "Put them INSIDE this place, replacing the portraits' plain, white or studio background with a full detailed environment filling the frame:";
+
+/** O /image/edit e o /image/multi-edit não aceitam negative_prompt (swagger, dez/2026): vai no texto. */
+export const INTIMATE_EDIT_BACKGROUND_AVOID = "Never a plain, white, blank or studio background.";
+
+/** Ambiente quando a história não tem `setting` e a cena não diz onde é. */
+const DEFAULT_EDIT_ENVIRONMENT = "an intimate candlelit bedroom with a bed, rumpled sheets, pillows, furniture and warm lamps";
 
 /** Corta em fim de palavra, com reticências só se cortou. */
 function clip(text: string, max: number): string {
@@ -175,12 +232,15 @@ function clip(text: string, max: number): string {
 }
 
 /**
- * Prompt da imagem íntima para o Qwen Edit Uncensored (imagens base = avatares dos participantes, na ordem de
- * `subjects`). No máximo INTIMATE_EDIT_PROMPT_MAX caracteres: as regras e a instrução de manter os rostos nunca
- * são cortadas; o que sobra de espaço vai, nesta ordem de prioridade, para a posição, as personagens, o lugar e a
- * cena. Mesmos sanitizadores do prompt completo (sanitizeIntimateScene/Field, idade mínima 21).
+ * Prompt da imagem íntima por edição (Seedream edit; Qwen Image 3 Pro Edit se falhar; imagens base = avatares dos
+ * participantes, na ordem de `subjects`). No máximo `maxChars` caracteres (padrão INTIMATE_GENERATION_EDIT_PROMPT_MAX,
+ * 2000; 1500 para o qwen-edit-uncensored, ver intimateEditPromptLimit): as regras e a instrução de manter os rostos nunca
+ * são cortadas. O AMBIENTE (lugar, luz, objetos de `setting`; vazio = o lugar da cena) vem logo no início, mandando
+ * trocar o fundo liso dos retratos pelo cenário completo, e nunca some (só encurta até um mínimo); o resto do espaço
+ * vai, nesta ordem de prioridade, para a posição, a cena e a aparência. Mesmos sanitizadores do prompt completo
+ * (sanitizeIntimateScene/Field, idade mínima 21).
  */
-export function buildIntimateEditPrompt(input: IntimatePromptInput): string {
+export function buildIntimateEditPrompt(input: IntimatePromptInput, maxChars: number = INTIMATE_GENERATION_EDIT_PROMPT_MAX): string {
   const wide = input.format !== "square";
   const subjects = input.subjects.slice(0, 2).map((s) => ({ ...s, name: clip(s.name.trim(), 40) }));
   const names = subjects.map((s) => s.name);
@@ -191,21 +251,28 @@ export function buildIntimateEditPrompt(input: IntimatePromptInput): string {
         ? `Using the adult in the input image (${names[0]}) as the character, draw the scene.`
         : "Draw the adult couple together.";
   const refLine = input.poseReference && subjects.length ? poseReferenceSentence(subjects.length + 1) : "";
-  const head = [intro, refLine, EDIT_STYLE, wide ? "Horizontal cinematic wide frame." : "Square centered frame.", "Completely nude adult bodies painted in the same loose style."].filter(Boolean).join(" ");
-  const tail = [INTIMATE_EDIT_RULES, INTIMATE_EDIT_AVOID, "Keep their faces, hair and body types exactly as in the input images."].join(" ");
+  const tail = [INTIMATE_EDIT_RULES, INTIMATE_EDIT_AVOID, INTIMATE_EDIT_BACKGROUND_AVOID, "Keep their faces, hair and body types exactly as in the input images."].join(" ");
 
   const poseFull = input.pose ? sanitizeIntimateScene(input.pose) : "";
   const setting = input.setting ? sanitizeIntimateField(input.setting) : "";
   const fallbackMoment = "the nude couple entwined in bed by candlelight, foreheads touching, a hand on a bare hip";
-  const scene = sanitizeIntimateScene(input.scene) || fallbackMoment;
+  const sanitizedScene = sanitizeIntimateScene(input.scene);
+  const scene = sanitizedScene || fallbackMoment;
+  // Sem lugar útil na história: o ambiente sai da própria cena (onde o momento acontece) ou, sem ela, um quarto.
+  const hasSetting = /\p{L}{3,}/u.test(setting);
+  const environment = (max: number) =>
+    hasSetting ? clip(setting, max) : sanitizedScene ? clip(`the place where this moment happens, fully furnished and lit: ${sanitizedScene}`, max) : clip(DEFAULT_EDIT_ENVIRONMENT, max);
 
-  const lines = (budget: { visual: number; setting: number; scene: number; pose?: number }) => {
-    const pose = clip(poseFull, budget.pose ?? 260);
+  const lines = (budget: { env: number; visual: number; scene: number; pose: number }) => {
+    const pose = clip(poseFull, budget.pose);
+    const env = environment(budget.env);
+    const head = [intro, env ? `${INTIMATE_EDIT_BACKGROUND} ${env}.` : "", refLine, EDIT_STYLE, wide ? "Horizontal cinematic wide frame." : "Square centered frame.", "Completely nude adult bodies."]
+      .filter(Boolean)
+      .join(" ");
     return [
       head,
       pose ? `Pose: ${pose}.` : "",
       subjects.length ? `${subjects.map((s) => `${s.name}: ${describeShort(s, budget.visual)}`).join("; ")}.` : "",
-      setting && clip(setting, budget.setting) ? `Setting: ${clip(setting, budget.setting)}.` : "",
       budget.scene > 0 ? `Moment: ${clip(scene, budget.scene)}` : "",
       tail,
     ]
@@ -213,21 +280,24 @@ export function buildIntimateEditPrompt(input: IntimatePromptInput): string {
       .join("\n");
   };
 
-  // Vai apertando o que é flexível (cena, lugar, aparência) até caber; as regras ficam intactas.
+  // Vai apertando o que é flexível (aparência, cena; a posição por último) até caber; o ambiente só encurta, e as regras ficam.
   for (const b of [
-    { visual: 140, setting: 140, scene: 380 },
-    { visual: 100, setting: 90, scene: 260 },
-    { visual: 70, setting: 50, scene: 160 },
-    { visual: 40, setting: 0, scene: 90 },
-    { visual: 0, setting: 0, scene: 40 },
-    { visual: 0, setting: 0, scene: 0, pose: 160 },
-    { visual: 0, setting: 0, scene: 0, pose: 80 },
+    { env: 260, visual: 140, scene: 380, pose: 260 },
+    { env: 220, visual: 100, scene: 260, pose: 260 },
+    { env: 180, visual: 70, scene: 160, pose: 260 },
+    { env: 160, visual: 40, scene: 90, pose: 260 },
+    { env: 140, visual: 0, scene: 40, pose: 260 },
+    { env: 120, visual: 0, scene: 0, pose: 260 },
+    { env: 120, visual: 0, scene: 0, pose: 160 },
+    { env: 100, visual: 0, scene: 0, pose: 120 },
+    { env: 70, visual: 0, scene: 0, pose: 80 },
+    { env: 70, visual: 0, scene: 0, pose: 0 },
   ]) {
     const prompt = lines(b);
-    if (prompt.length <= INTIMATE_EDIT_PROMPT_MAX) return prompt;
+    if (prompt.length <= maxChars) return prompt;
   }
-  // Sem lugar, aparência, cena nem posição: só cabeça, nomes (no máximo 40) e regras: sempre cabe.
-  return lines({ visual: 0, setting: 0, scene: 0, pose: 0 });
+  // Só cabeça (com o ambiente mínimo), nomes (no máximo 40) e regras.
+  return lines({ env: 40, visual: 0, scene: 0, pose: 0 });
 }
 
 /** Pessoa em uma linha curta: idade clara (mínimo 21) e a aparência cortada no limite. */

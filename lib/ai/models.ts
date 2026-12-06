@@ -20,23 +20,44 @@ export function isAllowedTextModel(id: string, envModel: string) {
   return textModelOptions(envModel).some((o) => o.id === id);
 }
 
-// Imagens: divisão por tipo (decisão de produto, dez/2026).
-//  - Capa e avatares: flux-2-pro (VENICE_IMAGE_MODEL).
-//  - Imagem de cena (cena principal da geração e cenas NÃO íntimas do modo ouvir): flux-2-pro, com
-//    safe_mode desligado e rejectBlurred (borrada duas vezes = o passo falha de forma recuperável).
-//    Troca por VENICE_SCENE_IMAGE_MODEL.
-export const DEFAULT_SCENE_IMAGE_MODEL = "flux-2-pro";
+// Imagens: divisão por tipo (decisão de produto, dez/2026; preços de GET /models, resolução 1K).
+//  - Capa e avatares: flux-2-pro (VENICE_IMAGE_MODEL). É o ÚNICO uso do Flux (ele não é "uncensored" na Venice).
+//  - Todas as outras (imagem de cena, cenas não íntimas do modo ouvir e as íntimas): Seedream, o MAIS BARATO para o
+//    número de imagens base, decidido por imagem na hora da chamada (pickCheapestSeedream em lib/ai/estimate.ts).
+//    Borrada, bloqueada pela moderação ou erro: Qwen Image 3 Pro (uncensored). Ordem em lib/ai/intimate-image.ts e
+//    lib/ai/scene-image.ts.
 
-//  - Cena de sexo (imagem íntima da cena principal e as íntimas do modo ouvir): tenta primeiro o Qwen Edit
-//    Uncensored (US$ 0,04, safe_mode desligado), que parte dos AVATARES das personagens (Flux) como imagens
-//    base; sem avatar, erro, recusa (422) ou borrada duas vezes, cai no Seedream V4.5 gerando do zero.
-//    Troca por VENICE_INTIMATE_EDIT_MODEL. Prompt de até 1500 caracteres (promptCharacterLimit do modelo).
-export const DEFAULT_INTIMATE_EDIT_MODEL = "qwen-edit-uncensored";
+/** Seedream que gera do zero (sem imagem base), candidatos da escolha pelo preço. */
+export const SEEDREAM_GENERATE_MODELS = ["seedream-v5-5", "seedream-v4"] as const;
+/** Seedream que edita a partir de imagens base (avatares + referência de pose), candidatos da escolha pelo preço. */
+export const SEEDREAM_EDIT_MODELS = ["seedream-v5-5-edit", "seedream-v4-edit"] as const;
 
-// Fallback da imagem íntima (gera do zero): Seedream V4.5 (GET /models?type=image: "served uncensored",
-// US$ 0,05) testado em dez/2026: pintura editorial no mesmo acabamento das capas, nudez parcial sem explícito,
-// não veio borrada. Troca por VENICE_INTIMATE_IMAGE_MODEL (ex.: chroma, US$ 0,01, mais fotográfico).
-export const DEFAULT_INTIMATE_IMAGE_MODEL = "seedream-v4";
+/**
+ * Imagem de cena (cena principal e cenas NÃO íntimas do modo ouvir): gera do zero; sem imagem base o mais barato é
+ * sempre o seedream-v5-5 (US$ 0,0255 em 1K). VENICE_SCENE_IMAGE_MODEL fixa outro modelo.
+ */
+export const DEFAULT_SCENE_IMAGE_MODEL = "seedream-v5-5";
 
-/** Limite de caracteres do prompt do Qwen Edit Uncensored (promptCharacterLimit em GET /models?type=inpaint). */
+/**
+ * Cena de sexo a partir dos avatares: o Seedream de edição mais barato para o número de imagens base (2 avatares =
+ * seedream-v5-5-edit, US$ 0,0459; 2 avatares + referência de pose = seedream-v4-edit, US$ 0,05). Este é o padrão
+ * mostrado/estimado (3 imagens base, o pior caso). VENICE_INTIMATE_EDIT_MODEL fixa outro modelo.
+ */
+export const DEFAULT_INTIMATE_EDIT_MODEL = "seedream-v4-edit";
+
+/** Cena de sexo gerada do zero (sem avatar, ou participante com menos de 21 anos): seedream-v5-5. Troca por VENICE_INTIMATE_IMAGE_MODEL. */
+export const DEFAULT_INTIMATE_IMAGE_MODEL = "seedream-v5-5";
+
+/** 2ª opção (Seedream borrada, bloqueada ou com erro), gerando do zero: Qwen Image 3 Pro (uncensored, US$ 0,05 em 1K). */
+export const DEFAULT_IMAGE_FALLBACK_MODEL = "qwen-image-3-pro";
+/** 2ª opção a partir dos avatares: Qwen Image 3 Pro Edit (US$ 0,05 + 0,00345 por imagem base; aceita até 3 imagens). */
+export const DEFAULT_IMAGE_FALLBACK_EDIT_MODEL = "qwen-image-3-pro-edit";
+
+/** O antigo padrão das íntimas (até dez/2026). Continua selecionável no "Editar imagem". */
+export const LEGACY_INTIMATE_EDIT_MODEL = "qwen-edit-uncensored";
+
+/** Resolução pedida às imagens de cena e íntimas (campo `resolution` da Venice). */
+export const SCENE_IMAGE_RESOLUTION = "1K";
+
+/** Limite de caracteres do prompt de edição da cena de sexo (o menor dos modelos: qwen-edit-uncensored, 1500). */
 export const INTIMATE_EDIT_PROMPT_LIMIT = 1500;

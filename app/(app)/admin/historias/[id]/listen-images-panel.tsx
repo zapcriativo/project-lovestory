@@ -357,6 +357,15 @@ function EditImageDialog({
   const blocked = noModel || (image.intimate && !model?.uncensored);
   // Recriar do zero só existe com modelo de várias imagens (os avatares viram a base).
   const canRecreate = !!model?.multiImage;
+  // Custo aproximado: preço base + preço por imagem base extra × imagens enviadas (atual + até 2 avatares; com
+  // referência de pose, 2 avatares + referência; recriar usa só avatares). Sem o campo, só o preço base.
+  const sentImages = model?.multiImage ? 3 : 1;
+  const fmtUsd = (n: number) => n.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 3 });
+  const costText = model?.priceUsd
+    ? model.pricePerInputImageUsd
+      ? `custo ~US$ ${fmtUsd(model.priceUsd + model.pricePerInputImageUsd * sentImages)}, com até ${sentImages} imagens base`
+      : `custo ~US$ ${fmtUsd(model.priceUsd)}`
+    : "custo conforme o modelo";
 
   useEffect(() => {
     ref.current?.showModal();
@@ -473,7 +482,7 @@ function EditImageDialog({
         </label>
 
         <p className="text-xs text-muted">
-          A imagem atual será substituída ({model?.priceUsd ? `custo ~US$ ${model.priceUsd.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 3 })}` : "custo conforme o modelo"}).
+          A imagem atual será substituída ({costText}).
         </p>
 
         <div aria-live="polite">{error && <FormMessage error={error} />}</div>

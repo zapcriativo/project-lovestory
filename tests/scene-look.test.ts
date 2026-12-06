@@ -3,7 +3,7 @@ import { buildSceneLook, cleanLookField, namesInPassage, resolvePresent } from "
 import { matchAvatarPaths } from "@/lib/ai/cast";
 import { sceneImagePrompt, partPrompt, partSchema, listenMomentsPrompt, listenMomentsSchema, biblePrompt, type Bible, type GenerationSettings } from "@/lib/ai/prompts";
 import { normalizeListenMoments } from "@/lib/ai/listen";
-import { sanitizeIntimateScene, INTIMATE_EDIT_AVOID, INTIMATE_EDIT_RULES, buildIntimateEditPrompt, INTIMATE_EDIT_PROMPT_MAX } from "@/lib/venice/intimate-prompt";
+import { sanitizeIntimateScene, INTIMATE_EDIT_AVOID, INTIMATE_EDIT_RULES, buildIntimateEditPrompt, INTIMATE_GENERATION_EDIT_PROMPT_MAX } from "@/lib/venice/intimate-prompt";
 import { INTIMATE_POSES } from "@/lib/ai/poses";
 
 const cast = [
@@ -161,19 +161,20 @@ describe("prompt do Qwen Edit: regras repostas e negative no texto, dentro de 15
     { name: "Helena", age: 32, visual: "long wavy dark auburn hair, warm olive skin, soft curves, green eyes" },
     { name: "Rafael", age: 35, visual: "short dark hair, light stubble, athletic build" },
   ];
-  it("traz 'no one asleep, drunk or unconscious', traços adultos e o 'Avoid:'; nunca passa de 1500", () => {
+  it("traz 'no one asleep, drunk or unconscious', traços adultos e o 'Avoid:'; nunca passa do limite (2000 na geração; 1500 no qwen-edit-uncensored)", () => {
     expect(INTIMATE_EDIT_RULES).toMatch(/no one asleep, drunk or unconscious/);
     expect(INTIMATE_EDIT_RULES).toMatch(/clearly adult face and body/);
     expect(INTIMATE_EDIT_AVOID).toMatch(/^Avoid: minors/);
     const long = "very long description ".repeat(80);
     for (const pose of ["", ...INTIMATE_POSES.map((p) => p.description), long]) {
       const prompt = buildIntimateEditPrompt({ scene: long, pose, setting: long, subjects: [{ ...couple[0], visual: long }, { ...couple[1], visual: long }] });
-      expect(prompt.length).toBeLessThanOrEqual(INTIMATE_EDIT_PROMPT_MAX);
+      expect(prompt.length).toBeLessThanOrEqual(INTIMATE_GENERATION_EDIT_PROMPT_MAX);
       expect(prompt).toContain(INTIMATE_EDIT_RULES);
       expect(prompt).toContain(INTIMATE_EDIT_AVOID);
     }
     const normal = buildIntimateEditPrompt({ scene: "a slow kiss", pose: INTIMATE_POSES[0].description, setting: "Paraty", subjects: couple });
-    expect(normal.length).toBeLessThanOrEqual(1500);
+    expect(normal.length).toBeLessThanOrEqual(INTIMATE_GENERATION_EDIT_PROMPT_MAX);
+    expect(buildIntimateEditPrompt({ scene: "a slow kiss", pose: INTIMATE_POSES[0].description, setting: "Paraty", subjects: couple }, 1500).length).toBeLessThanOrEqual(1500);
     expect(normal).toContain("Helena: a clearly adult person");
   });
 });
@@ -215,7 +216,7 @@ describe("prompt do Qwen Edit: sem linha vazia", () => {
       setting: "a colonial inn in Paraty",
       subjects: [{ name: "Helena ".repeat(6), age: 33, visual: long }, { name: "Rafael ".repeat(6), age: 36, visual: long }],
     });
-    expect(prompt.length).toBeLessThanOrEqual(INTIMATE_EDIT_PROMPT_MAX);
+    expect(prompt.length).toBeLessThanOrEqual(INTIMATE_GENERATION_EDIT_PROMPT_MAX);
     expect(prompt).not.toMatch(/Setting: \.|Moment: ?\n|Setting: ?\n/);
     for (const line of prompt.split("\n")) expect(line.trim().length).toBeGreaterThan(0);
     // sem lugar na entrada: também sem a linha

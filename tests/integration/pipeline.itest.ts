@@ -334,13 +334,14 @@ describe("pipeline de ponta a ponta com a Venice falsa", () => {
     expect(plan.images.every((i, k, arr) => k === 0 || arr[k - 1].paragraph <= i.paragraph)).toBe(true);
   });
 
-  it("as imagens íntimas saíram do Qwen (edição a partir dos avatares, /image/multi-edit), com poses diferentes e o modelo registrado", async () => {
+  it("as imagens íntimas saíram do Seedream (edição a partir dos avatares, /image/multi-edit), com poses diferentes e o modelo registrado", async () => {
     expect(veniceCalls).toContain("/image/multi-edit");
     const [step] = await svc((tx) => tx.select().from(schema.generation_steps).where(and(eq(schema.generation_steps.job_id, jobId), eq(schema.generation_steps.kind, "intimate_image"))));
     const result = step.result as { images: { asset_id: string; model: string; fallback: boolean; pose: string }[]; model: string; models: string[]; fallbacks: number };
     expect(result.images).toHaveLength(3); // uma por ato
-    expect(result.models).toEqual(["qwen-edit-uncensored", "qwen-edit-uncensored", "qwen-edit-uncensored"]);
-    expect(result.model).toBe("qwen-edit-uncensored");
+    // Seedream de edição mais barato: 2 avatares = seedream-v5-5-edit; 2 avatares + referência de pose = seedream-v4-edit.
+    for (const m of result.models) expect(m).toMatch(/^seedream-v(5-5|4)-edit$/);
+    expect(result.model).toBe(result.models[0]);
     expect(result.fallbacks).toBe(0);
     expect(new Set(result.images.map((i) => i.pose)).size).toBe(3); // posições diferentes
     expect(result.images.map((i) => (i as { act?: string }).act)).toEqual(["oral_69", "de_quatro", "em_pe"]);
@@ -702,7 +703,7 @@ describe("pipeline de ponta a ponta com a Venice falsa", () => {
     if (txCheckAvailable) expect(heldTransactions).toEqual([]);
   }, 120_000);
 
-  it("Qwen borrado duas vezes: cai no Seedream, registra o modelo e o custo soma as duas tentativas", async () => {
+  it("Seedream borrado/bloqueado/recusado: cai no Qwen Image 3 Pro Edit, registra o modelo e o custo soma as duas tentativas", async () => {
     const settings = { targetMinutes: 5, parts: 1, wordsPerPart: 750, intensity: "media" as const, images: true, narration: false, ambient: false, textModel: "mock", acts: ["missionario"] }; // 1 ato = 1 imagem íntima
     const intimateOf = async (id: string) => {
       const [step] = await svc((tx) => tx.select().from(schema.generation_steps).where(and(eq(schema.generation_steps.job_id, id), eq(schema.generation_steps.kind, "intimate_image"))));
@@ -713,35 +714,51 @@ describe("pipeline de ponta a ponta com a Venice falsa", () => {
     const normal = await pipeline.createGenerationJob({ theme: `Qwen normal ${RUN}`, context: "", userId: adminId, settings });
     expect((await drive(normal.jobId)).out).toEqual({ state: "done" });
     const a = await intimateOf(normal.jobId);
-    expect(a.result).toMatchObject({ models: ["qwen-edit-uncensored"], fallbacks: 0 });
+    const seedream = a.result.models[0];
+    expect(seedream).toMatch(/^seedream-v(5-5|4)-edit$/);
+    expect(a.result).toMatchObject({ fallbacks: 0 });
+    // imagens base desta edição: 2 avatares (+ 1 referência de pose, se o ato tiver): v5-5-edit = 2, v4-edit = 3
+    const inputImages = seedream === "seedream-v5-5-edit" ? 2 : 3;
+    const qwenCost = 0.05 + inputImages * 0.00345;
 
-    await mockBlur("edit:2"); // a 1ª edição vem borrada nas duas tentativas
-    const blurred = await pipeline.createGenerationJob({ theme: `Qwen borrado ${RUN}`, context: "", userId: adminId, settings });
+    await mockBlur(`blur@${seedream}:1`); // a edição no Seedream vem borrada: vai ao Qwen
+    const blurred = await pipeline.createGenerationJob({ theme: `Seedream borrado ${RUN}`, context: "", userId: adminId, settings });
     expect((await drive(blurred.jobId)).out).toEqual({ state: "done" });
     const b = await intimateOf(blurred.jobId);
-    expect(b.result).toMatchObject({ models: ["seedream-v4"], fallbacks: 1 });
-    // custo: 2 × Qwen (as borradas também cobram) + Seedream no lugar de 1 × Qwen → +US$ 0,09
-    expect(b.cost - a.cost).toBeCloseTo(2 * 0.04 + 0.05 - 0.04, 5);
+    expect(b.result).toMatchObject({ models: ["qwen-image-3-pro-edit"], fallbacks: 1, images: [{ fallbackReason: "blurred" }] });
+    // custo: Seedream (a borrada também cobra) + Qwen → + o preço do Qwen
+    expect(b.cost - a.cost).toBeCloseTo(qwenCost, 5);
     const [asset] = await svc((tx) => tx.select().from(schema.story_assets).where(eq(schema.story_assets.id, b.result.images[0].asset_id)));
-    expect(asset.path).toMatch(/intima-.+\.webp$/);
+    expect(asset.path).toMatch(/intima-.+\.png$/);
 
-    await mockBlur("edit422:1"); // recusa de política no Qwen: também cai no Seedream
-    const refused = await pipeline.createGenerationJob({ theme: `Qwen recusado ${RUN}`, context: "", userId: adminId, settings });
+    await mockBlur(`block@${seedream}:1`); // imagem tarjada (x-venice-is-content-violation): cobrada, vai ao Qwen
+    const blocked = await pipeline.createGenerationJob({ theme: `Seedream bloqueado ${RUN}`, context: "", userId: adminId, settings });
+    expect((await drive(blocked.jobId)).out).toEqual({ state: "done" });
+    const c = await intimateOf(blocked.jobId);
+    expect(c.result).toMatchObject({ models: ["qwen-image-3-pro-edit"], fallbacks: 1, images: [{ fallbackReason: "blocked" }] });
+    expect(c.cost - a.cost).toBeCloseTo(qwenCost, 5);
+
+    await mockBlur("edit422:1"); // recusa de política (422, não cobrada): também cai no Qwen
+    const refused = await pipeline.createGenerationJob({ theme: `Seedream recusado ${RUN}`, context: "", userId: adminId, settings });
     expect((await drive(refused.jobId)).out).toEqual({ state: "done" });
-    expect((await intimateOf(refused.jobId)).result).toMatchObject({ models: ["seedream-v4"], fallbacks: 1 });
+    expect((await intimateOf(refused.jobId)).result).toMatchObject({ models: ["qwen-image-3-pro-edit"], fallbacks: 1, images: [{ fallbackReason: "blocked" }] });
+
+    await mockBlur(`error@${seedream}:1,error@qwen-image-3-pro-edit:1`); // os dois com erro: o passo falha
+    const broken = await pipeline.createGenerationJob({ theme: `Seedream e Qwen com erro ${RUN}`, context: "", userId: adminId, settings });
+    expect((await drive(broken.jobId)).out.state).toBe("failed");
     await mockBlur("");
   }, 180_000);
 
-  it("participante com 19 anos: o Qwen NÃO é usado (rosto do avatar), vai direto ao Seedream com fallbackReason 'age'", async () => {
+  it("participante com 19 anos: o avatar NÃO é usado (nenhuma edição), gera do zero no seedream-v5-5 com fallbackReason 'age'", async () => {
     const settings = { targetMinutes: 5, parts: 1, wordsPerPart: 750, intensity: "media" as const, images: true, narration: false, ambient: false, textModel: "mock", acts: ["missionario"] }; // 1 ato = 1 imagem íntima
     await mockBlur("");
     const editsBefore = veniceCalls.filter((c) => /\/image\/(multi-)?edit/.test(c)).length;
     const young = await pipeline.createGenerationJob({ theme: `Idade menor de 21 (idade19) ${RUN}`, context: "", userId: adminId, settings });
     expect((await drive(young.jobId)).out).toEqual({ state: "done" });
-    expect(veniceCalls.filter((c) => /\/image\/(multi-)?edit/.test(c)).length).toBe(editsBefore); // nenhuma chamada ao Qwen
+    expect(veniceCalls.filter((c) => /\/image\/(multi-)?edit/.test(c)).length).toBe(editsBefore); // nenhuma edição a partir do avatar
     const [step] = await svc((tx) => tx.select().from(schema.generation_steps).where(and(eq(schema.generation_steps.job_id, young.jobId), eq(schema.generation_steps.kind, "intimate_image"))));
     const result = step.result as { models: string[]; fallbacks: number; images: { fallback: boolean; fallbackReason?: string }[] };
-    expect(result).toMatchObject({ models: ["seedream-v4"], fallbacks: 1 });
+    expect(result).toMatchObject({ models: ["seedream-v5-5"], fallbacks: 1 });
     expect(result.images[0]).toMatchObject({ fallback: true, fallbackReason: "age" });
   }, 180_000);
 

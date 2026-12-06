@@ -351,14 +351,15 @@ describe("contrato do leitor (listen)", () => {
 });
 
 describe("custo das imagens do modo ouvir", () => {
-  it("texto dos momentos + cena no modelo de cena + íntimas no modelo de edição (Qwen)", () => {
+  it("texto dos momentos + cena no modelo de cena + íntimas no modelo de edição", () => {
     expect(listenImagesCostUsd({ count: 0 })).toBe(0);
     // 7 novas, 4 íntimas: 3 × 0,03 (cena, flux-2-pro) + 4 × 0,04 (íntima, qwen-edit-uncensored) + 0,01; a capa (image) não entra
     expect(listenImagesCostUsd({ count: 7, intimateCount: 4 }, { image: "flux-2-pro", sceneImage: "flux-2-pro", intimateEdit: "qwen-edit-uncensored" })).toBeCloseTo(0.26, 5);
     expect(listenImagesCostUsd({ count: 3, intimateCount: 9 }, { image: "flux-2-pro", sceneImage: "flux-2-pro", intimateEdit: "qwen-edit-uncensored" })).toBeCloseTo(0.13, 5);
-    // O fallback (seedream-v4) não entra na estimativa; sem sceneImage/intimateEdit: padrões flux-2-pro e qwen-edit-uncensored
-    expect(listenImagesCostUsd({ count: 3, intimateCount: 1 }, { image: "flux-2-pro", intimateImage: "seedream-v4" })).toBeCloseTo(0.01 + 2 * 0.03 + 0.04, 5);
-    expect(listenImagesCostUsd({ count: 3, intimateCount: 0 }, { image: "flux-2-pro" })).toBeCloseTo(0.1, 5);
+    // A geração do zero não entra na estimativa; sem sceneImage/intimateEdit: padrões seedream-v5-5 (0,0255) e o Seedream
+    // de edição mais barato para 2 avatares + referência (seedream-v4-edit, 0,05)
+    expect(listenImagesCostUsd({ count: 3, intimateCount: 1 }, { image: "flux-2-pro", intimateImage: "seedream-v4" })).toBeCloseTo(0.01 + 2 * 0.0255 + 0.05, 5);
+    expect(listenImagesCostUsd({ count: 3, intimateCount: 0 }, { image: "flux-2-pro" })).toBeCloseTo(0.01 + 3 * 0.0255, 5);
     // modelo de cena trocado por env: usa o preço dele
     expect(listenImagesCostUsd({ count: 3, intimateCount: 0 }, { sceneImage: "seedream-v4" })).toBeCloseTo(0.16, 5);
   });

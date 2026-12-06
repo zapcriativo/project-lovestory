@@ -70,9 +70,9 @@ describe("estimateCostUsd", () => {
     const withImages = estimateCostUsd({ minutes: 15, images: true, narration: false, ambient: false }, models);
     // cena 0,05 (seedream-v4, trocado de propósito) + 2 avatares × 0,03 (flux-2-pro) + imagens do modo ouvir (sem narração = 0)
     expect(withImages - base).toBeCloseTo(0.05 + DEFAULT_NEW_CHARACTERS * 0.03, 5);
-    // sem sceneImage informado, assume o padrão flux-2-pro (US$ 0,03)
-    const flux = estimateCostUsd({ minutes: 15, images: true, narration: false, ambient: false }, { image: "flux-2-pro" });
-    expect(flux - base).toBeCloseTo(0.03 + DEFAULT_NEW_CHARACTERS * 0.03, 5);
+    // sem sceneImage informado, assume o padrão seedream-v5-5 (US$ 0,0255); flux-2-pro só na capa e nos avatares
+    const seedream = estimateCostUsd({ minutes: 15, images: true, narration: false, ambient: false }, { image: "flux-2-pro" });
+    expect(seedream - base).toBeCloseTo(0.0255 + DEFAULT_NEW_CHARACTERS * 0.03, 5);
   });
 });
 

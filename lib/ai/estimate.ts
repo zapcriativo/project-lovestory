@@ -2,7 +2,7 @@
 // É só uma referência para o admin; o valor real depende do modelo e do tamanho do texto.
 import { wordsForMinutes } from "@/lib/story-text";
 import { planParts } from "@/lib/ai/length";
-import { DEFAULT_INTIMATE_EDIT_MODEL, DEFAULT_SCENE_IMAGE_MODEL } from "@/lib/ai/models";
+import { DEFAULT_SCENE_IMAGE_MODEL, SEEDREAM_EDIT_MODELS, SEEDREAM_GENERATE_MODELS } from "@/lib/ai/models";
 import { DEFAULT_MUSIC_MODEL, DEFAULT_MUSIC_SECONDS, musicCostUsd } from "@/lib/ai/music";
 import { listenImagesNeeded } from "@/lib/ai/listen";
 import { DEFAULT_ACTS_COUNT, MAX_ACTS } from "@/lib/ai/acts";
@@ -44,19 +44,80 @@ export function intimateImageCount(intensity: string | undefined, acts?: number)
   return Math.max(1, Math.min(MAX_ACTS, n));
 }
 
-/** US$ por imagem (resolução padrão). */
+/** US$ por imagem (1K / resolução padrão), GET /models?type=image e ?type=inpaint (dez/2026). */
 const IMAGE_PRICES: Record<string, number> = {
   "qwen-image": 0.03,
   "flux-2-pro": 0.03,
   "z-image-turbo": 0.01,
   "seedream-v4": 0.05,
-  "qwen-edit-uncensored": 0.04,
+  "seedream-v5-5": 0.0255,
+  "seedream-v5-lite": 0.05,
+  "seedream-v5-pro": 0.06,
+  "qwen-image-3": 0.04,
+  "qwen-image-3-pro": 0.05,
+  "qwen-image-2-1-turbo": 0.02,
+  "qwen-image-2-1-pro": 0.05,
   "flux-2-max": 0.09,
   "nano-banana-2": 0.1,
   chroma: 0.01,
   "lustify-v8": 0.01,
   "venice-sd35": 0.01,
+  // Edição (pricing.inpaint.usd): preço base; as imagens base extras estão em EDIT_INPUT_IMAGE_PRICES.
+  "qwen-edit-uncensored": 0.04,
+  "seedream-v4-edit": 0.05,
+  "seedream-v5-5-edit": 0.0255,
+  "seedream-v5-lite-edit": 0.05,
+  "seedream-v5-pro-edit": 0.06,
+  "qwen-image-3-edit": 0.04,
+  "qwen-image-3-pro-edit": 0.05,
+  "qwen-image-2-1-turbo-edit": 0.02,
+  "qwen-image-2-1-pro-edit": 0.05,
 };
+
+/**
+ * Edição cobrada também por imagem base (pricing.inputImages da Venice): `included` imagens vêm no preço base e cada
+ * uma a mais custa `usd`. Modelos fora da lista: preço fixo.
+ */
+const EDIT_INPUT_IMAGE_PRICES: Record<string, { included: number; usd: number }> = {
+  "seedream-v5-5-edit": { included: 0, usd: 0.010199235 },
+  "seedream-v5-pro-edit": { included: 1, usd: 0.00345 },
+  "qwen-image-3-edit": { included: 0, usd: 0.00345 },
+  "qwen-image-3-pro-edit": { included: 0, usd: 0.00345 },
+};
+
+/** Máximo de imagens base por modelo de edição (constraints.maxInputImages; ausente = 3 na Venice). */
+const EDIT_MAX_INPUT_IMAGES: Record<string, number> = {
+  "seedream-v5-5-edit": 10,
+  "seedream-v4-edit": 14,
+};
+
+/** US$ de UMA imagem do modelo com `inputImages` imagens base (0 = gerada do zero). Desconhecido: chuta para cima. */
+export function imageUnitCostUsd(model: string | undefined, inputImages = 0) {
+  const base = IMAGE_PRICES[model ?? ""] ?? 0.05;
+  const extra = EDIT_INPUT_IMAGE_PRICES[model ?? ""];
+  return extra ? base + extra.usd * Math.max(0, Math.round(inputImages) - extra.included) : base;
+}
+
+/**
+ * O Seedream mais barato para `inputImages` imagens base (decisão de produto, dez/2026), puro e testado:
+ *  - 0 (gera do zero): seedream-v5-5 (0,0255) × seedream-v4 (0,05) → v5-5;
+ *  - com imagens base: seedream-v5-5-edit (0,0255 + 0,0102 por imagem) × seedream-v4-edit (0,05 fixo):
+ *    1 ou 2 imagens → v5-5-edit (0,0357 / 0,0459); 3 ou mais → v4-edit (v5-5-edit custaria 0,0561).
+ * Empate: o primeiro da lista (o mais novo). Modelo que não aceita tantas imagens base fica de fora.
+ */
+export function pickCheapestSeedream(inputImages: number): string {
+  const n = Math.max(0, Math.round(Number.isFinite(inputImages) ? inputImages : 0));
+  const candidates: readonly string[] = n === 0 ? SEEDREAM_GENERATE_MODELS : SEEDREAM_EDIT_MODELS.filter((m) => (EDIT_MAX_INPUT_IMAGES[m] ?? 3) >= n);
+  let best = candidates[0] ?? (n === 0 ? SEEDREAM_GENERATE_MODELS[0] : SEEDREAM_EDIT_MODELS[1]);
+  for (const m of candidates) if (imageUnitCostUsd(m, n) < imageUnitCostUsd(best, n) - 1e-9) best = m;
+  return best;
+}
+
+/**
+ * Imagens base que a estimativa assume na imagem íntima: 2 avatares + 1 referência de pose (o pior caso; sem
+ * referência sai mais barato).
+ */
+export const ESTIMATE_INTIMATE_INPUT_IMAGES = 3;
 
 /** US$ por 1M caracteres narrados. */
 export const TTS_PRICES: Record<string, number> = {
@@ -97,9 +158,12 @@ export function ambientPlanMaxCostUsd(seconds: number, segments: number = AMBIEN
   return PRICES.ambientPlan + ambientCostUsd(seconds) * Math.max(1, Math.min(AMBIENT_MAX_SEGMENTS, Math.round(segments)));
 }
 
-/** US$ de `count` imagens no modelo (desconhecido: chuta para cima). */
-export function imageCostUsd(model: string | undefined, count = 1) {
-  return (IMAGE_PRICES[model ?? ""] ?? 0.05) * Math.max(0, count);
+/**
+ * US$ de `count` imagens no modelo (desconhecido: chuta para cima). `inputImages` = imagens base de cada edição (os
+ * modelos cobrados por imagem base, ex. seedream-v5-5-edit, somam o extra; 0 = gerada do zero).
+ */
+export function imageCostUsd(model: string | undefined, count = 1, inputImages = 0) {
+  return imageUnitCostUsd(model, inputImages) * Math.max(0, count);
 }
 
 /** Personagens novas que a estimativa assume quando não se sabe quantas a IA vai criar (avatares). */
@@ -108,15 +172,18 @@ export const DEFAULT_NEW_CHARACTERS = 2;
 export type EstimateModels = {
   /** Capa e avatares (padrão: preço desconhecido, chute alto). */
   image?: string;
-  /** Imagem de cena e do modo ouvir (padrão: flux-2-pro). */
+  /** Imagem de cena e do modo ouvir (padrão: seedream-v5-5, US$ 0,0255). */
   sceneImage?: string;
   tts?: string;
   /**
-   * Imagem íntima de FALLBACK (seedream-v4, US$ 0,05, só gera do zero quando o Qwen não dá). A estimativa não usa:
-   * conta o caso normal, o Qwen (`intimateEdit`). O fallback só entra no custo executado.
+   * Imagem íntima gerada do zero (sem avatar / idade; padrão seedream-v5-5). A estimativa não usa: conta o caso normal,
+   * a edição a partir dos avatares (`intimateEdit`). O Qwen (2ª opção) só entra no custo executado.
    */
   intimateImage?: string;
-  /** Imagem íntima a partir dos avatares (padrão: qwen-edit-uncensored, US$ 0,04): é o que a estimativa conta. */
+  /**
+   * Imagem íntima a partir dos avatares: é o que a estimativa conta, com ESTIMATE_INTIMATE_INPUT_IMAGES imagens base.
+   * Padrão: o Seedream mais barato para elas (pickCheapestSeedream, hoje seedream-v4-edit, US$ 0,05).
+   */
   intimateEdit?: string;
   /** Música da cena (padrão: sonilo-v1-1-music). */
   music?: string;
@@ -140,15 +207,19 @@ export function expectedIntimateListenImages(intensity: string | undefined, coun
   return Math.min(Math.max(0, count), Math.round(Math.max(0, count) * share));
 }
 
-/** Preço esperado de uma imagem íntima: o modelo de edição (Qwen). O fallback (Seedream) só aparece no custo real. */
+/**
+ * Preço esperado de `count` imagens íntimas: edição a partir dos avatares (2 avatares + referência de pose), no modelo
+ * escolhido ou no Seedream mais barato para isso. O Qwen (2ª opção) só aparece no custo real.
+ */
 function intimateUnitCost(models: EstimateModels, count: number) {
-  return imageCostUsd(models.intimateEdit ?? DEFAULT_INTIMATE_EDIT_MODEL, count);
+  const n = ESTIMATE_INTIMATE_INPUT_IMAGES;
+  return imageCostUsd(models.intimateEdit ?? pickCheapestSeedream(n), count, n);
 }
 
 /**
  * Custo das imagens novas do modo ouvir (1:1): a chamada de texto dos momentos + `count` imagens, das quais
- * `intimateCount` no modelo de edição da imagem íntima (Qwen, US$ 0,04) e o resto no modelo de cena (flux-2-pro,
- * US$ 0,03 cada). `count` 0 = 0.
+ * `intimateCount` no modelo de edição da imagem íntima (Seedream a partir dos avatares, ~US$ 0,05) e o resto no modelo de
+ * cena (seedream-v5-5, US$ 0,0255 cada). `count` 0 = 0.
  */
 export function listenImagesCostUsd(o: { count: number; intimateCount?: number }, models: EstimateModels = {}) {
   if (!(o.count > 0)) return 0;
@@ -231,7 +302,7 @@ export function newStoryListenImagesCount(o: { minutes: number; intensity?: stri
 }
 
 /**
- * Custo das imagens extras do modo ouvir de uma história NOVA (newStoryListenImagesCount). Todas são de cena (flux):
+ * Custo das imagens extras do modo ouvir de uma história NOVA (newStoryListenImagesCount). Todas são de cena (Seedream):
  * na média/intensa cada ato já tem a sua imagem íntima, então as extras não repetem a cena de sexo; na leve não há
  * imagem íntima no modo ouvir.
  */

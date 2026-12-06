@@ -45,8 +45,13 @@ export default async function GeneratePage() {
         />
         <p className="text-xs text-muted">
           Outros modelos: capa e avatares <code>{veniceModels.image()}</code> · imagem de cena <code>{veniceModels.sceneImage()}</code> · cena de sexo{" "}
-          <code>{veniceModels.intimateEdit()}</code> (alternativa sem avatar: <code>{veniceModels.intimateImage()}</code>) · voz <code>{veniceModels.tts()}</code> (
+          <code>{veniceModels.intimateEdit()}</code> · voz <code>{veniceModels.tts()}</code> (
           {veniceModels.ttsVoice()}) · som <code>{veniceModels.sfx()}</code>. Troque no .env.local.
+        </p>
+        <p className="text-xs text-muted">
+          Imagens íntimas: partem dos avatares com o Seedream de edição mais barato (<code>seedream-v5-5-edit</code>; <code>seedream-v4-edit</code> quando há
+          pose de referência). Sem avatar, ou com alguém com menos de 21 anos, a imagem é gerada do zero no <code>seedream-v5-5</code>. Se vier borrada,
+          bloqueada ou com erro, refazemos no <code>qwen-image-3-pro</code>.
         </p>
       </div>
 

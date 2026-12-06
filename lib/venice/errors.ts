@@ -8,6 +8,8 @@ export class VeniceError extends Error {
     readonly status: number,
     /** Quanto esperar antes de tentar de novo, quando a Venice diz (Retry-After / reset do limite). */
     readonly retryAfterMs?: number,
+    /** Corpo da resposta de erro (cortado), para quem precisa ler um campo (ex.: `credits_refunded` do 422). */
+    readonly body?: string,
   ) {
     super(message);
     this.name = "VeniceError";
@@ -26,6 +28,22 @@ export class VeniceBlurredError extends VeniceError {
   ) {
     super(message, 200);
     this.name = "VeniceBlurredError";
+  }
+}
+
+/**
+ * A moderação da Venice BLOQUEOU a imagem (diferente de borrada): recusa de política (HTTP 422, ContentViolationError),
+ * imagem devolvida tarjada com `x-venice-is-content-violation: true`, ou resposta sem imagens (variantes omitidas,
+ * `content_policy_violation_count`). Status 422 para quem só olha o VeniceError. `billed` = imagens cobradas (a Venice
+ * cobra quando gerou e depois recusou: `credits_refunded: false`, e a imagem tarjada também conta).
+ */
+export class VeniceBlockedError extends VeniceError {
+  constructor(
+    message = "A moderação da Venice bloqueou a imagem.",
+    readonly billed = 0,
+  ) {
+    super(message, 422);
+    this.name = "VeniceBlockedError";
   }
 }
 

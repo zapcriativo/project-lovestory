@@ -1,7 +1,11 @@
 // Mock local da API da Venice para testar a geração sem gastar créditos.
 // Uso: node scripts/mock-venice.mjs  (porta 4555)
 // e no .env.local: VENICE_API_KEY=mock  VENICE_BASE_URL=http://127.0.0.1:4555/api/v1
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
+
+// Amostra REAL de GET /models?type=inpaint (dez/2026, só os campos usados): o "Editar imagem" lista daqui.
+const INPAINT_MODELS = JSON.parse(readFileSync(new URL("./fixtures/venice-inpaint-models.json", import.meta.url), "utf8"));
 
 const PORT = Number(process.env.MOCK_VENICE_PORT || 4555);
 // WEBP 1x1 válido.
@@ -62,6 +66,9 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 // MOCK_VENICE_BLUR="intimate:1,avatar:1,scene:1,edit:1" → a 1ª imagem íntima gerada do zero (safe_mode false), o 1º avatar,
 // a 1ª cena e a 1ª imagem de /image/edit ou /image/multi-edit (Qwen) vêm borrados.
 // "edit422:N" → as N primeiras chamadas de edição respondem 422 (recusa de política).
+// Por MODELO (geração e edição): "blur@<modelo>:N" (borrada), "block@<modelo>:N" (200 com x-venice-is-content-violation:
+// true, imagem tarjada), "refuse@<modelo>:N" (422) e "error@<modelo>:N" (500). Ex.: "blur@seedream-v5-5-edit:1" faz a
+// 1ª edição no Seedream vir borrada e a imagem cair no qwen-image-3-pro-edit.
 // Use 99 para "sempre". Vazio = nunca. Dá para trocar em tempo de execução: POST /__mock/blur com {"spec":"scene:2"}.
 const parseBlur = (spec) =>
   Object.fromEntries(
@@ -72,6 +79,17 @@ const parseBlur = (spec) =>
       .map(([k, n]) => [k, Number(n || 1)]),
   );
 let blurLeft = parseBlur(process.env.MOCK_VENICE_BLUR);
+/** Consome 1 da regra `key` (se houver) e diz se ela vale para esta chamada. */
+const take = (key) => {
+  if ((blurLeft[key] ?? 0) <= 0) return false;
+  blurLeft[key]--;
+  return true;
+};
+/** Simulação por modelo: "error" (500), "refuse" (422), "block" (violação) ou "blur"; null = normal. */
+function modelOutcome(model) {
+  for (const k of ["error", "refuse", "block", "blur"]) if (take(`${k}@${model}`)) return k;
+  return null;
+}
 // Limite de requisições do TTS (como a Venice: janela de 60 s, 429 + cabeçalhos x-ratelimit-*).
 // MOCK_VENICE_TTS_RPM=10 node scripts/mock-venice.mjs  → 10 pedidos por minuto. 0/vazio = sem limite.
 const TTS_RPM = Number(process.env.MOCK_VENICE_TTS_RPM || 0);
@@ -171,14 +189,8 @@ createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && path.startsWith("/models")) {
-    // Listagem de modelos de edição (GET /models?type=inpaint) para a escolha de modelo do "Editar imagem".
-    return json(res, {
-      data: [
-        { id: "qwen-edit-uncensored", type: "inpaint", model_spec: { name: "Qwen Edit Uncensored", pricing: { generation: { usd: 0.04 } }, traits: ["uncensored"] } },
-        { id: "nano-banana-2-edit", type: "inpaint", model_spec: { name: "Nano Banana 2 Edit", pricing: { generation: { usd: 0.1 } }, constraints: { maxImages: 3 } } },
-        { id: "single-edit-demo", type: "inpaint", model_spec: { name: "Edição simples (demo)", constraints: { maxImages: 1 } } },
-      ],
-    });
+    // Listagem de modelos de edição (GET /models?type=inpaint) para a escolha de modelo do "Editar imagem": amostra real.
+    return json(res, INPAINT_MODELS);
   }
   if (path === "/chat/completions") {
     const prompt = body.messages.map((m) => m.content).join("\n");
@@ -302,6 +314,14 @@ createServer(async (req, res) => {
     return json(res, { choices: [{ message: { content: "```json\n" + JSON.stringify(content) + "\n```" }, finish_reason: "stop" }], cost: { usd: 0.004 } });
   }
   if (path === "/image/generate") {
+    const forced = modelOutcome(body.model);
+    if (forced === "error") return json(res, { error: "mock: erro interno" }, 500);
+    if (forced === "refuse") return json(res, { error: "content policy", credits_refunded: true }, 422);
+    if (forced) {
+      console.log(`  image model=${body.model} ${forced} (simulado) resolution=${body.resolution ?? "-"}`);
+      res.writeHead(200, { "content-type": "application/json", "x-venice-is-blurred": String(forced === "blur"), "x-venice-is-content-violation": String(forced === "block") });
+      return res.end(JSON.stringify({ id: "img", images: [WEBP] }));
+    }
     // Cenas usam safe_mode false, como as íntimas: distingue pelo prompt (sceneImagePrompt).
     const isScenePrompt = /editorial illustration for a romance story/i.test(body.prompt ?? "");
     const kind = isScenePrompt ? "scene" : body.safe_mode === false ? "intimate" : /profile portrait/i.test(body.prompt ?? "") ? "avatar" : "other";
@@ -311,7 +331,7 @@ createServer(async (req, res) => {
       blurred = blurLeft.sceneok <= 0;
       if (!blurred) blurLeft.sceneok--;
     }
-    console.log(`  image kind=${kind} model=${body.model} safe_mode=${body.safe_mode} aspect=${body.aspect_ratio ?? `${body.width}x${body.height}`} blurred=${blurred}`);
+    console.log(`  image kind=${kind} model=${body.model} safe_mode=${body.safe_mode} aspect=${body.aspect_ratio ?? `${body.width}x${body.height}`} resolution=${body.resolution ?? "-"} blurred=${blurred}`);
     res.writeHead(200, { "content-type": "application/json", "x-venice-is-blurred": String(blurred), "x-venice-is-content-violation": "false" });
     return res.end(JSON.stringify({ id: "img", images: Array.from({ length: body.variants ?? 1 }, () => WEBP) }));
   }
@@ -326,6 +346,18 @@ createServer(async (req, res) => {
     if (!model) return bad("model is required");
     if (!Array.isArray(images) || !images.length || images.some((i) => typeof i !== "string" || !i)) return bad("image(s) must be base64 strings");
     if (/qwen-edit/.test(model) && String(body.prompt ?? "").length > 1500) return bad(`prompt exceeds ${1500} characters`);
+    // Máximo de imagens base por modelo (constraints.maxInputImages da amostra real; ausente = 3, como a Venice).
+    const spec = INPAINT_MODELS.data.find((m) => m.id === model)?.model_spec;
+    const maxImages = spec?.constraints?.maxInputImages ?? (spec?.constraints?.combineImages === false ? 1 : 3);
+    if (images.length > maxImages) return bad(`${model} accepts at most ${maxImages} images`);
+    const forced = modelOutcome(model);
+    if (forced === "error") return json(res, { error: "mock: erro interno" }, 500);
+    if (forced === "refuse") return json(res, { error: "content policy", credits_refunded: true }, 422);
+    if (forced) {
+      console.log(`  image kind=edit model=${model} ${forced} (simulado) imagens=${images.length}`);
+      res.writeHead(200, { "content-type": "image/png", "x-venice-is-blurred": String(forced === "blur"), "x-venice-is-content-violation": String(forced === "block") });
+      return res.end(PNG);
+    }
     if ((blurLeft.edit422 ?? 0) > 0) {
       blurLeft.edit422--;
       console.log(`  edit 422 (recusa simulada) imagens=${images.length}`);
@@ -336,7 +368,7 @@ createServer(async (req, res) => {
     const adminEdit = /^(Edit the input image|Create the scene)/.test(String(body.prompt ?? ""));
     const blurred = adminEdit && body.safe_mode !== false ? false : body.safe_mode !== false || (blurLeft.edit ?? 0) > 0;
     if (body.safe_mode === false && blurred) blurLeft.edit--;
-    console.log(`  image kind=edit model=${model} imagens=${images.length} safe_mode=${body.safe_mode} aspect=${body.aspect_ratio} prompt=${String(body.prompt).length} blurred=${blurred}`);
+    console.log(`  image kind=edit model=${model} imagens=${images.length} safe_mode=${body.safe_mode} aspect=${body.aspect_ratio} resolution=${body.resolution ?? "-"} prompt=${String(body.prompt).length} blurred=${blurred}`);
     res.writeHead(200, { "content-type": "image/png", "x-venice-is-blurred": String(blurred), "x-venice-is-content-violation": "false" });
     return res.end(PNG);
   }

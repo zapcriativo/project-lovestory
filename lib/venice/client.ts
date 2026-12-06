@@ -1,12 +1,13 @@
 import "server-only";
 import { COVER_NEGATIVE_PROMPT } from "@/lib/venice/cover-prompt";
-import { DEFAULT_INTIMATE_EDIT_MODEL, DEFAULT_INTIMATE_IMAGE_MODEL, DEFAULT_SCENE_IMAGE_MODEL, DEFAULT_TEXT_MODEL } from "@/lib/ai/models";
+import { DEFAULT_IMAGE_FALLBACK_EDIT_MODEL, DEFAULT_IMAGE_FALLBACK_MODEL, DEFAULT_TEXT_MODEL } from "@/lib/ai/models";
+import { ESTIMATE_INTIMATE_INPUT_IMAGES, pickCheapestSeedream } from "@/lib/ai/estimate";
 import { DEFAULT_TTS_MODEL, defaultNarratorVoice, isMultiVoiceModel, ttsLanguageFor } from "@/lib/ai/voices";
-import { VeniceAudioFailedError, VeniceBlurredError, VeniceError } from "@/lib/venice/errors";
+import { VeniceAudioFailedError, VeniceBlockedError, VeniceBlurredError, VeniceError } from "@/lib/venice/errors";
 import { readRateLimit, retryAfterMs, type RateLimitState } from "@/lib/venice/rate-limit";
 import { DEFAULT_MUSIC_MODEL, DEFAULT_MUSIC_SECONDS, musicSpec } from "@/lib/ai/music";
 
-export { DEFAULT_TTS_MODEL, isMultiVoiceModel, VeniceAudioFailedError, VeniceBlurredError, VeniceError };
+export { DEFAULT_TTS_MODEL, isMultiVoiceModel, VeniceAudioFailedError, VeniceBlockedError, VeniceBlurredError, VeniceError };
 export type { RateLimitState };
 
 // Cliente da API da Venice: texto, imagem, voz e áudio (fila assíncrona).
@@ -16,16 +17,19 @@ const BASE = process.env.VENICE_BASE_URL || "https://api.venice.ai/api/v1";
 
 export const veniceModels = {
   text: () => process.env.VENICE_TEXT_MODEL || DEFAULT_TEXT_MODEL,
-  // Capa e avatares (flux-2-pro).
+  // Capa e avatares (flux-2-pro): o único uso do Flux.
   image: () => process.env.VENICE_IMAGE_MODEL || "flux-2-pro",
-  // Imagem de cena (principal e cenas NÃO íntimas do modo ouvir): flux-2-pro, safe_mode desligado + rejectBlurred.
-  sceneImage: () => process.env.VENICE_SCENE_IMAGE_MODEL || DEFAULT_SCENE_IMAGE_MODEL,
-  // Cena de sexo, 1ª opção: edição a partir dos avatares das personagens (qwen-edit-uncensored, US$ 0,04, safe_mode
-  // desligado; /image/edit com 1 imagem, /image/multi-edit com 2).
-  intimateEdit: () => process.env.VENICE_INTIMATE_EDIT_MODEL || DEFAULT_INTIMATE_EDIT_MODEL,
-  // Cena de sexo, fallback (sem avatar ou se o edit falhar): gera do zero com safe_mode desligado; precisa de modelo
-  // que aceite nudez artística. Seedream V4.5 ("served uncensored", US$ 0,05) mantém o acabamento de pintura das capas.
-  intimateImage: () => process.env.VENICE_INTIMATE_IMAGE_MODEL || DEFAULT_INTIMATE_IMAGE_MODEL,
+  // Imagem de cena (principal e cenas NÃO íntimas do modo ouvir), gerada do zero: o Seedream mais barato (seedream-v5-5,
+  // 1K, safe_mode desligado); borrada/bloqueada/erro → imageFallback(). VENICE_SCENE_IMAGE_MODEL fixa outro.
+  sceneImage: () => process.env.VENICE_SCENE_IMAGE_MODEL || pickCheapestSeedream(0),
+  // Cena de sexo a partir dos avatares (+ referência de pose): o Seedream de edição mais barato para `inputImages`
+  // imagens base (pickCheapestSeedream). VENICE_INTIMATE_EDIT_MODEL fixa outro. Ordem completa em lib/ai/intimate-image.ts.
+  intimateEdit: (inputImages: number = ESTIMATE_INTIMATE_INPUT_IMAGES) => process.env.VENICE_INTIMATE_EDIT_MODEL || pickCheapestSeedream(inputImages),
+  // Cena de sexo gerada do zero (sem avatar ou participante < 21 anos): seedream-v5-5. VENICE_INTIMATE_IMAGE_MODEL fixa outro.
+  intimateImage: () => process.env.VENICE_INTIMATE_IMAGE_MODEL || pickCheapestSeedream(0),
+  // 2ª opção quando o Seedream vem borrado, bloqueado ou com erro (uncensored): gera do zero / a partir dos avatares.
+  imageFallback: () => process.env.VENICE_IMAGE_FALLBACK_MODEL || DEFAULT_IMAGE_FALLBACK_MODEL,
+  imageFallbackEdit: () => process.env.VENICE_IMAGE_FALLBACK_EDIT_MODEL || DEFAULT_IMAGE_FALLBACK_EDIT_MODEL,
   // xAI TTS v1 (US$ 18,75 por 1M caracteres): 26 vozes e pausas `[pause]`/`[long-pause]`, uma voz por
   // personagem. MiniMax Speech-02 HD (US$ 125) também tem vozes por personagem; Kokoro (US$ 3,50), uma só.
   // Vozes por modelo: lib/ai/voices.ts.
@@ -76,7 +80,7 @@ async function venice(path: string, body: unknown, timeoutMs = 120_000): Promise
     const detail = await res.text().catch(() => "");
     // 429/503: a Venice diz quando a janela do limite recomeça (Retry-After ou x-ratelimit-reset-*).
     const wait = res.status === 429 || res.status === 503 ? retryAfterMs(res.headers) : undefined;
-    throw new VeniceError(friendly(res.status, detail), res.status, wait);
+    throw new VeniceError(friendly(res.status, detail), res.status, wait, detail.slice(0, 2000));
   }
   return res;
 }
@@ -104,9 +108,34 @@ function usesAspectRatio(model: string) {
   return /qwen|nano-banana|gpt-image|grok|flux|seedream/i.test(model);
 }
 
+/**
+ * Modelos que aceitam o campo `resolution` ("1K", "2K"…: constraints.resolutions em GET /models). Nos outros o campo
+ * fica de fora (eles têm uma resolução só). Swagger: /image/generate, /image/edit e /image/multi-edit têm `resolution`.
+ */
+export function supportsResolution(model: string) {
+  return /^(seedream-v5-5|seedream-v5-pro|qwen-image-3|qwen-image-3-pro|qwen-image-2-1-turbo|qwen-image-2-1-pro|krea-2-turbo|grok-imagine-image-2-0)(-edit)?$/.test(model);
+}
+
 /** A Venice marca com `x-venice-is-blurred: true` a imagem coberta pelo filtro de conteúdo adulto. */
 export function isBlurredResponse(headers: Headers) {
   return (headers.get("x-venice-is-blurred") ?? "").trim().toLowerCase() === "true";
+}
+
+/**
+ * A Venice marca com `x-venice-is-content-violation: true` a imagem que a moderação tarjou (não cumpre os termos):
+ * veio "imagem", mas é inútil. Conta como bloqueio (swagger de /image/generate, /image/edit e /image/multi-edit).
+ */
+export function isContentViolationResponse(headers: Headers) {
+  return (headers.get("x-venice-is-content-violation") ?? "").trim().toLowerCase() === "true";
+}
+
+/** 422 da Venice com `credits_refunded: false`: a imagem foi gerada e depois recusada, e foi cobrada. */
+function refusalWasCharged(e: VeniceError) {
+  try {
+    return (JSON.parse(e.body ?? "") as { credits_refunded?: unknown }).credits_refunded === false;
+  } catch {
+    return false;
+  }
 }
 
 export type ImageOptions = {
@@ -122,6 +151,8 @@ export type ImageOptions = {
    * (Sem isto, a imagem borrada é aceita como antes.)
    */
   rejectBlurred?: boolean;
+  /** Resolução ("1K"…), só enviada aos modelos que aceitam (supportsResolution). */
+  resolution?: string;
 };
 
 /** Imagens geradas + quantas gerações a Venice cobrou (tentativas que devolveram imagem, inclusive borradas). */
@@ -151,20 +182,10 @@ export async function generateImages(prompt: string, opts: ImageOptions = {}): P
 
 export async function generateImagesDetailed(
   prompt: string,
-  { variants = 1, aspect = "3:4", negative = COVER_NEGATIVE_PROMPT, model: chosen, safeMode = true, rejectBlurred = false }: ImageOptions = {},
+  { variants = 1, aspect = "3:4", negative = COVER_NEGATIVE_PROMPT, model: chosen, safeMode = true, rejectBlurred = false, resolution }: ImageOptions = {},
 ): Promise<GeneratedImages> {
   const model = chosen || veniceModels.image();
-  const body: Record<string, unknown> = {
-    model,
-    prompt,
-    negative_prompt: negative,
-    format: "webp",
-    variants,
-    safe_mode: safeMode,
-    hide_watermark: true,
-  };
-  if (usesAspectRatio(model)) body.aspect_ratio = aspect;
-  else Object.assign(body, fitSize(SIZES[aspect], maxSide(model)));
+  const body = generateBody(model, prompt, { negative, variants, safeMode, aspect, resolution });
 
   // A moderação avalia a imagem gerada: uma recusa (422) ou resposta sem imagens
   // costuma passar na tentativa seguinte. Tenta até 3 vezes antes de desistir.
@@ -179,6 +200,11 @@ export async function generateImagesDetailed(
       const images = (json.images ?? []).map((b64) => ({ base64: b64.replace(/^data:image\/\w+;base64,/, ""), mime: "image/webp" }));
       if (images.length) {
         billed += images.length;
+        if (isContentViolationResponse(res.headers)) {
+          // Imagem tarjada pela moderação: inútil, como uma recusa (422); tenta de novo como antes.
+          lastError = new VeniceError("A moderação da Venice bloqueou a imagem.", 422);
+          continue;
+        }
         if (rejectBlurred && isBlurredResponse(res.headers)) {
           blurred++;
           lastError = new VeniceBlurredError();
@@ -197,6 +223,43 @@ export async function generateImagesDetailed(
   throw lastError;
 }
 
+function generateBody(model: string, prompt: string, o: { negative: string; variants: number; safeMode: boolean; aspect: keyof typeof SIZES; resolution?: string }) {
+  const body: Record<string, unknown> = { model, prompt, negative_prompt: o.negative, format: "webp", variants: o.variants, safe_mode: o.safeMode, hide_watermark: true };
+  if (usesAspectRatio(model)) body.aspect_ratio = o.aspect;
+  else Object.assign(body, fitSize(SIZES[o.aspect], maxSide(model)));
+  if (o.resolution && supportsResolution(model)) body.resolution = o.resolution;
+  return body;
+}
+
+/**
+ * UMA tentativa de gerar 1 imagem do zero, sem refazer nada: é a 1ª opção da imagem de cena e da cena de sexo gerada do
+ * zero (lib/ai/scene-image.ts, lib/ai/intimate-image.ts), que no primeiro sinal de filtro passa para o Qwen. Falhas:
+ *  - borrada (`x-venice-is-blurred`): VeniceBlurredError (billed 1);
+ *  - bloqueada: VeniceBlockedError — HTTP 422 (recusa de política; billed 1 se `credits_refunded: false`), imagem
+ *    tarjada (`x-venice-is-content-violation: true`, billed 1) ou resposta sem imagens (billed 0);
+ *  - erro técnico (rede, 5xx, 429, saldo, chave): VeniceError como sempre.
+ */
+export async function generateImageOnce(
+  prompt: string,
+  { aspect = "1:1", negative = COVER_NEGATIVE_PROMPT, model: chosen, safeMode = false, resolution }: Omit<ImageOptions, "variants" | "rejectBlurred"> = {},
+): Promise<GeneratedImages> {
+  const model = chosen || veniceModels.sceneImage();
+  const body = generateBody(model, prompt, { negative, variants: 1, safeMode, aspect, resolution });
+  let res: Response;
+  try {
+    res = await venice("/image/generate", body);
+  } catch (e) {
+    if (e instanceof VeniceError && e.status === 422) throw new VeniceBlockedError(e.message, refusalWasCharged(e) ? 1 : 0);
+    throw e;
+  }
+  const json = (await res.json().catch(() => ({}))) as { images?: string[] };
+  const images = (json.images ?? []).map((b64) => ({ base64: b64.replace(/^data:image\/\w+;base64,/, ""), mime: "image/webp" }));
+  if (!images.length) throw new VeniceBlockedError("A Venice não devolveu a imagem (bloqueio de conteúdo).", 0);
+  if (isContentViolationResponse(res.headers)) throw new VeniceBlockedError(undefined, images.length);
+  if (isBlurredResponse(res.headers)) throw new VeniceBlurredError("A Venice devolveu a imagem borrada pelo filtro de conteúdo adulto.", images.length);
+  return { images, billed: images.length, model };
+}
+
 export type EditImageOptions = {
   /** Modelo de edição (padrão: veniceModels.intimateEdit()). */
   model?: string;
@@ -206,15 +269,20 @@ export type EditImageOptions = {
   aspect?: "16:9" | "1:1" | "3:4";
   /** Safe Venice borra nudez; o padrão aqui é desligado (só a imagem íntima edita). */
   safeMode?: boolean;
-  /** Borrada: tenta de novo UMA vez e, se vier borrada de novo, lança VeniceBlurredError (padrão: sim). */
+  /** Borrada: tenta de novo (até `attempts` vezes no total) e, se vier borrada de novo, lança VeniceBlurredError (padrão: sim). */
   rejectBlurred?: boolean;
+  /** Tentativas quando vem borrada (padrão 2; 1 = sem refazer, para quem tem o próprio fallback). */
+  attempts?: number;
+  /** Resolução ("1K"…), só enviada aos modelos que aceitam (supportsResolution). */
+  resolution?: string;
 };
 
 /**
  * Edita/compõe imagens a partir de imagens base (avatares) com o prompt: a resposta da Venice é BINÁRIA (a própria
  * imagem, content-type image/png ou webp), não JSON. `x-venice-is-blurred` marca o borrão do filtro de conteúdo
- * (`rejectBlurred`: refaz uma vez; borrada de novo, VeniceBlurredError com `billed`). Recusa de política (422), 429,
- * saldo etc. saem como VeniceError (mensagem amigável); quem chama decide o fallback.
+ * (`rejectBlurred`: refaz até `attempts`; borrada de novo, VeniceBlurredError com `billed`). Bloqueio da moderação
+ * (HTTP 422, `x-venice-is-content-violation: true` ou resposta sem imagem): VeniceBlockedError (status 422, com
+ * `billed`). 429, saldo etc. saem como VeniceError (mensagem amigável); quem chama decide o fallback.
  * Campos por rota (swagger): /image/edit usa `model` e `image`; /image/multi-edit usa `modelId` e `images`.
  */
 export async function editImagesDetailed({
@@ -224,10 +292,13 @@ export async function editImagesDetailed({
   aspect = "16:9",
   safeMode = false,
   rejectBlurred = true,
+  attempts = 2,
+  resolution,
 }: EditImageOptions): Promise<GeneratedImages> {
-  const model = chosen || veniceModels.intimateEdit();
+  const model = chosen || veniceModels.intimateEdit(images.length);
   if (!images.length) throw new VeniceError("Nenhuma imagem base para editar.", 400);
-  const common = { prompt, safe_mode: safeMode, aspect_ratio: aspect };
+  const common: Record<string, unknown> = { prompt, safe_mode: safeMode, aspect_ratio: aspect };
+  if (resolution && supportsResolution(model)) common.resolution = resolution;
   const strip = (b64: string) => b64.replace(/^data:image\/\w+;base64,/, "");
   const [path, body] =
     images.length === 1
@@ -236,8 +307,15 @@ export async function editImagesDetailed({
 
   let billed = 0;
   let blurred = 0;
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    const res = await venice(path, body, 180_000);
+  const tries = Math.max(1, Math.round(attempts));
+  for (let attempt = 1; attempt <= tries; attempt++) {
+    let res: Response;
+    try {
+      res = await venice(path, body, 180_000);
+    } catch (e) {
+      if (e instanceof VeniceError && e.status === 422) throw new VeniceBlockedError(e.message, billed + (refusalWasCharged(e) ? 1 : 0));
+      throw e;
+    }
     const type = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
     let base64: string;
     let mime = type.startsWith("image/") ? type : "image/png";
@@ -245,23 +323,25 @@ export async function editImagesDetailed({
       // Resposta em JSON (formato de /image/generate): primeira imagem em base64.
       const json = (await res.json().catch(() => ({}))) as { images?: string[] };
       const first = json.images?.[0];
-      if (!first) throw new VeniceError("A Venice não devolveu a imagem editada (provável bloqueio de conteúdo).", 422);
+      if (!first) throw new VeniceBlockedError("A Venice não devolveu a imagem editada (provável bloqueio de conteúdo).", billed);
       base64 = strip(first);
       mime = "image/webp";
     } else {
       const bytes = Buffer.from(await res.arrayBuffer());
-      if (!bytes.length) throw new VeniceError("A Venice devolveu uma imagem vazia.", 422);
+      if (!bytes.length) throw new VeniceBlockedError("A Venice devolveu uma imagem vazia.", billed);
       base64 = bytes.toString("base64");
     }
     billed++;
+    // Imagem tarjada pela moderação: inútil; não adianta refazer, quem chama decide o fallback.
+    if (isContentViolationResponse(res.headers)) throw new VeniceBlockedError(undefined, billed);
     if (rejectBlurred && isBlurredResponse(res.headers)) {
       blurred++;
-      if (blurred >= 2) break;
+      if (blurred >= tries) break;
       continue;
     }
     return { images: [{ base64, mime }], billed, model };
   }
-  throw new VeniceBlurredError(undefined, billed);
+  throw new VeniceBlurredError(tries === 1 ? "A Venice devolveu a imagem borrada pelo filtro de conteúdo adulto." : undefined, billed);
 }
 
 /** Capas 3:4 (mantido para o painel de capa do admin). */

@@ -325,14 +325,17 @@ describe("custo extra", () => {
     expect(intimateImageCount("intensa", 0)).toBe(4); // sem atos escolhidos: o padrão (4 sorteados)
     expect(intimateImageCount("outra")).toBe(0);
     expect(hasIntimateMedia("leve")).toBe(true);
-    // qwen-edit-uncensored (padrão, o caso esperado) = US$ 0,04 por imagem; análise = US$ 0,008.
-    expect(intimateCostUsd({ intensity: "leve", images: true, narration: true })).toBeCloseTo(0.048, 5);
-    expect(intimateCostUsd({ intensity: "media", images: true, narration: true })).toBeCloseTo(0.168, 5);
-    expect(intimateCostUsd({ intensity: "intensa", images: true, narration: true })).toBeCloseTo(0.168, 5);
-    expect(intimateCostUsd({ intensity: "intensa", images: true, narration: true, acts: 6 })).toBeCloseTo(0.248, 5);
-    expect(intimateCostUsd({ intensity: "media", images: true, narration: true, acts: 2 })).toBeCloseTo(0.088, 5);
-    // O fallback (seedream-v4, US$ 0,05) NÃO entra na estimativa: só no custo executado.
-    expect(intimateCostUsd({ intensity: "intensa", images: true, narration: true }, { intimateImage: "seedream-v4" })).toBeCloseTo(0.168, 5);
+    // Padrão (o caso esperado): Seedream editando a partir de 2 avatares + referência de pose = seedream-v4-edit,
+    // US$ 0,05 por imagem (pickCheapestSeedream(3)); análise = US$ 0,008.
+    expect(intimateCostUsd({ intensity: "leve", images: true, narration: true })).toBeCloseTo(0.058, 5);
+    expect(intimateCostUsd({ intensity: "media", images: true, narration: true })).toBeCloseTo(0.208, 5);
+    expect(intimateCostUsd({ intensity: "intensa", images: true, narration: true })).toBeCloseTo(0.208, 5);
+    expect(intimateCostUsd({ intensity: "intensa", images: true, narration: true, acts: 6 })).toBeCloseTo(0.308, 5);
+    expect(intimateCostUsd({ intensity: "media", images: true, narration: true, acts: 2 })).toBeCloseTo(0.108, 5);
+    // A geração do zero e o Qwen (2ª opção) NÃO entram na estimativa: só no custo executado.
+    expect(intimateCostUsd({ intensity: "intensa", images: true, narration: true }, { intimateImage: "seedream-v4" })).toBeCloseTo(0.208, 5);
+    // modelo de edição fixo cobrado por imagem base: 3 imagens base (2 avatares + referência)
+    expect(intimateCostUsd({ intensity: "leve", images: true, narration: true }, { intimateEdit: "seedream-v5-5-edit" })).toBeCloseTo(0.008 + 0.0255 + 3 * 0.010199235, 5);
     expect(intimateCostUsd({ intensity: "intensa", images: true, narration: true, acts: 2 }, { intimateEdit: "chroma" })).toBeCloseTo(0.028, 5);
     // Sem imagens: só a análise (para os efeitos da narração); sem imagens nem narração: nada.
     expect(intimateCostUsd({ intensity: "leve", images: false, narration: true })).toBeCloseTo(0.008, 5);
@@ -341,8 +344,8 @@ describe("custo extra", () => {
     // Sem narração (com ela, as imagens do modo ouvir completam ~1 por minuto: o total de imagens não muda com a intensidade).
     const base = { minutes: 10, images: true, narration: false, ambient: false };
     expect(estimateCostUsd({ ...base, intensity: "intensa" })).toBeCloseTo(estimateCostUsd({ ...base, intensity: "media" }), 5);
-    expect(estimateCostUsd({ ...base, intensity: "media" }) - estimateCostUsd({ ...base, intensity: "leve" })).toBeCloseTo(0.12, 5);
-    expect(estimateCostUsd({ ...base, intensity: "intensa", acts: 6 }) - estimateCostUsd({ ...base, intensity: "intensa", acts: 4 })).toBeCloseTo(0.08, 5);
+    expect(estimateCostUsd({ ...base, intensity: "media" }) - estimateCostUsd({ ...base, intensity: "leve" })).toBeCloseTo(0.15, 5);
+    expect(estimateCostUsd({ ...base, intensity: "intensa", acts: 6 }) - estimateCostUsd({ ...base, intensity: "intensa", acts: 4 })).toBeCloseTo(0.1, 5);
   });
 
   it("intensa acima de 10 min é estimada como 10 min (o teto dela)", () => {
