@@ -44,7 +44,7 @@ const inputSchema = z.object({ storyId: z.uuid(), assetId: z.uuid() });
  * `recreate` (opcional): não usa a imagem atual (escura/vazia/corrompida), recria a cena só dos avatares e do contexto.
  * Manda ao /image/multi-edit: imagem atual primeiro, depois os avatares das personagens presentes no trecho (parágrafo
  * da imagem e vizinhos; sem ninguém citado, protagonistas), no máximo EDIT_MAX_IMAGES imagens; personagem sem avatar
- * entra só por nome/descrição no prompt. O contexto do trecho vai também nas íntimas, sempre por sanitizeIntimateScene.
+ * entra só por nome/descrição no prompt. O trecho só escolhe quem aparece; o texto dele não vai no prompt (só a instrução, sanitizada).
  * Imagem íntima de um ato com imagens de referência de pose (`/admin` "Atos"): a ação acha o ato da imagem
  * (`findIntimateImageAct`: ato gravado na geração, ou a pose da imagem → ato da cena), sorteia UMA referência e a manda
  * depois dos avatares, com o texto "pose reference only" (copiar só a posição dos corpos). A Venice aceita no máximo
@@ -154,7 +154,6 @@ export async function editListenImage(storyId: string, assetId: string, instruct
       prompt: buildEditImagePrompt({
         instruction: checked.instruction,
         intimate: image.intimate,
-        contextText: image.contextText,
         people: promptPeople,
         currentImage: useCurrent,
         avatarsAttached: avatarPeople.length > 0,

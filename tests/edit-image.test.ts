@@ -21,17 +21,16 @@ describe("checkEditInstruction", () => {
 
 describe("buildEditImagePrompt", () => {
   const tail = /over 21/;
-  it("comum: instrução, contexto e regras fixas", () => {
-    const p = buildEditImagePrompt({ instruction: "vestido vermelho", intimate: false, contextText: "Ela entrou no bar de vestido preto." });
+  it("comum: instrução e regras fixas", () => {
+    const p = buildEditImagePrompt({ instruction: "vestido vermelho", intimate: false });
     expect(p).toContain("vestido vermelho");
-    expect(p).toContain("Ela entrou no bar");
+    expect(p).not.toMatch(/passage/i);
     expect(p).toMatch(tail);
     expect(p).toContain("no nudity");
   });
-  it("íntima: o contexto entra, mas sanitizado (texto explícito nunca vai); mantém as regras de imagem íntima", () => {
-    const p = buildEditImagePrompt({ instruction: "luz mais quente", intimate: true, contextText: "Ela chupou ele devagar no quarto de hotel." });
-    expect(p).not.toMatch(/chup/i);
-    expect(p).toContain("quarto de hotel");
+  it("íntima: só a instrução vai, com as regras de imagem íntima", () => {
+    const p = buildEditImagePrompt({ instruction: "luz mais quente", intimate: true });
+    expect(p).toContain("luz mais quente");
     expect(p).toMatch(tail);
     expect(p).toContain("no genital close-up");
     expect(p).toContain("no penetration in the foreground");
@@ -43,7 +42,7 @@ describe("buildEditImagePrompt", () => {
     expect(p).toContain("luz quente");
   });
   it("nunca passa do limite e nunca corta as regras", () => {
-    const p = buildEditImagePrompt({ instruction: "x ".repeat(250), intimate: false, contextText: "palavra ".repeat(200) });
+    const p = buildEditImagePrompt({ instruction: "x ".repeat(250), intimate: false });
     expect(p.length).toBeLessThanOrEqual(INTIMATE_EDIT_PROMPT_MAX);
     expect(p).toContain("no nudity");
     expect(p).toContain("Avoid: minors");
@@ -101,7 +100,6 @@ describe("edição com avatares e contexto", () => {
     const p = buildEditImagePrompt({
       instruction: "vestido vermelho",
       intimate: false,
-      contextText: "Ana e Beto jantam num terraço.",
       people: [ana, { ...beto, age: 19 }],
       currentImage: true,
       avatarsAttached: true,
@@ -111,7 +109,6 @@ describe("edição com avatares e contexto", () => {
     expect(p).toContain("Exactly 2 people appear");
     expect(p).toContain("long dark hair");
     expect(p).toMatch(/dark, empty or corrupted/);
-    expect(p).toContain("terraço");
     expect(p).not.toMatch(/19 years old/);
     expect(p).toContain("21 years old");
   });
@@ -123,7 +120,7 @@ describe("edição com avatares e contexto", () => {
   });
   it("íntima com pessoas: regras fixas e limite de caracteres mesmo com tudo grande", () => {
     const big: EditPerson = { ...ana, visual: "v ".repeat(300) };
-    const p = buildEditImagePrompt({ instruction: "y ".repeat(250), intimate: true, contextText: "palavra ".repeat(300), people: [big, { ...big, name: "Outra" }], avatarsAttached: true });
+    const p = buildEditImagePrompt({ instruction: "y ".repeat(250), intimate: true, people: [big, { ...big, name: "Outra" }], avatarsAttached: true });
     expect(p.length).toBeLessThanOrEqual(INTIMATE_EDIT_PROMPT_MAX);
     expect(p).toContain("no genital close-up");
     expect(p).toContain("no penetration in the foreground");

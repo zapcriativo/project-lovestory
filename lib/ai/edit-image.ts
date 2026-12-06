@@ -115,8 +115,6 @@ export function editAgeAllowed(people: readonly { age: number | null }[]): boole
 export type EditPromptInput = {
   instruction: string;
   intimate: boolean;
-  /** Trecho que a imagem ilustra. Sempre passa por sanitizeIntimateScene (o texto explícito nunca vai para o prompt de imagem). */
-  contextText?: string;
   /** Pessoas da imagem (já filtradas por pickPresentPeople). Vazio: edição só com a imagem atual, como antes. */
   people?: EditPerson[];
   /** A imagem atual vai como imagem 1 (false: estava escura/corrompida e foi descartada, ou o modelo só aceita uma). */
@@ -152,7 +150,6 @@ export function buildEditImagePrompt(input: EditPromptInput): string {
     ? "the same fine-art erotic watercolor and ink style, square 1:1 frame"
     : "the same illustration style, square 1:1 frame";
   const tail = input.intimate ? [INTIMATE_EDIT_RULES, INTIMATE_EDIT_AVOID] : [COMMON_EDIT_RULES, COMMON_EDIT_AVOID];
-  const context = input.contextText ? sanitizeIntimateScene(input.contextText) : "";
 
   const headFor = (visual: number): string => {
     if (!people.length) {
@@ -167,24 +164,24 @@ export function buildEditImagePrompt(input: EditPromptInput): string {
     const parts = [
       current
         ? "Edit the input images. Image 1 is the current picture to edit; if it is dark, empty or corrupted, ignore it and redraw the whole scene from scratch."
-        : "Create the scene from the input images and the description below.",
+        : "Create the scene from the input images and the change requested below.",
       input.intimate && input.poseReferenceImage ? poseReferenceSentence(input.poseReferenceImage) : "",
       refs.length ? `Portraits of the characters: ${refs.join(", ")}. Keep each person's face, hair and body exactly as in their portrait.` : "",
       `Exactly ${people.length} ${people.length === 1 ? "person appears" : "people appear"}, all clearly adult: ${people.map((p) => personLine(p, visual)).join("; ")}.`,
-      "Place, clothing and action come from the passage below and from the change requested.",
+      current ? "Keep place, clothing and action as in image 1, except for what the change requests." : "",
       `Keep ${style}. Apply only this change:`,
     ];
     return parts.filter(Boolean).join(" ");
   };
 
-  const build = (ctx: number, visual: number) =>
-    [headFor(visual), instruction, ctx > 0 && context ? `Story passage the image illustrates (for context only): ${clip(context, ctx)}` : "", ...tail].filter(Boolean).join("\n");
-  for (const [ctx, visual] of [[320, 120], [220, 80], [120, 40], [60, 0], [0, 0]]) {
-    const prompt = build(ctx, visual);
+  // O trecho da história não vai no prompt: só a mudança pedida, as personagens e as regras.
+  const build = (visual: number) => [headFor(visual), instruction, ...tail].filter(Boolean).join("\n");
+  for (const visual of [120, 80, 40, 0]) {
+    const prompt = build(visual);
     if (prompt.length <= INTIMATE_EDIT_PROMPT_MAX) return prompt;
   }
   // Instrução ainda grande demais com as regras: corta a instrução, nunca as regras.
-  const fixed = build(0, 0).length - instruction.length;
+  const fixed = build(0).length - instruction.length;
   return [headFor(0), clip(instruction, Math.max(40, INTIMATE_EDIT_PROMPT_MAX - fixed - 4)), ...tail].join("\n");
 }
 

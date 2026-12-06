@@ -93,7 +93,7 @@ describe("prompt da edição de imagem íntima com referência", () => {
   });
 
   it("cabe no limite mesmo com instrução e contexto longos", () => {
-    const prompt = buildEditImagePrompt({ instruction: "mais luz de vela ".repeat(40), intimate: true, contextText: "texto ".repeat(300), people, currentImage: false, avatarsAttached: true, poseReferenceImage: 3 });
+    const prompt = buildEditImagePrompt({ instruction: "mais luz de vela ".repeat(40), intimate: true, people, currentImage: false, avatarsAttached: true, poseReferenceImage: 3 });
     expect(prompt.length).toBeLessThanOrEqual(INTIMATE_GENERATION_EDIT_PROMPT_MAX);
     expect(prompt).toContain("Image 3 is a pose reference only");
   });
