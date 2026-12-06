@@ -35,7 +35,7 @@ const now = sql`now()`;
 
 // --- Enums -------------------------------------------------------------------------------
 export const age_verification_status = pgEnum("age_verification_status", ["pending", "self_declared", "verified", "rejected"]);
-export const asset_kind = pgEnum("asset_kind", ["image", "audio", "ambient", "intimate_image", "music", "listen_image"]);
+export const asset_kind = pgEnum("asset_kind", ["image", "audio", "ambient", "intimate_image", "music", "listen_image", "ambient_scene"]);
 export const character_kind = pgEnum("character_kind", ["individual", "couple"]);
 export const generation_status = pgEnum("generation_status", ["running", "paused", "done", "failed", "canceled"]);
 export const generation_step_kind = pgEnum("generation_step_kind", [
@@ -53,6 +53,7 @@ export const generation_step_kind = pgEnum("generation_step_kind", [
   "intimate_image",
   "music",
   "listen_images",
+  "ambient_plan",
 ]);
 export const generation_step_status = pgEnum("generation_step_status", ["pending", "running", "waiting", "done", "failed", "skipped"]);
 export const story_status = pgEnum("story_status", ["draft", "published"]);
@@ -141,6 +142,7 @@ export const story_contents = pgTable("story_contents", {
   updated_at: tstz("updated_at").default(now).notNull(),
   main_scene: jsonb("main_scene"),
   listen_plan: jsonb("listen_plan"),
+  ambient_plan: jsonb("ambient_plan"),
 });
 
 export const story_assets = pgTable("story_assets", {

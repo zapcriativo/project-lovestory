@@ -6,9 +6,11 @@ import { formatDuration } from "@/lib/format";
 import { cx, Icon } from "@/components/ui";
 import { redirectIfSessionExpired } from "@/components/session-expired";
 import { SceneMusic } from "@/components/scene-music";
+import { AmbientTracks, pickTrackByParagraph, pickTrackBySeconds } from "@/components/ambient-tracks";
 import { ListenMode } from "@/components/listen-mode";
 import type { ListenReading } from "@/lib/ai/listen";
 import type { ReaderMainScene } from "@/lib/ai/intimate";
+import type { ReaderAmbientTrack } from "@/lib/ai/ambient";
 
 // Preferência da leitora: o som ambiente vem LIGADO por padrão e ela pode desligar.
 // Fica salva no aparelho e vale para as próximas histórias.
@@ -50,12 +52,20 @@ const MUSIC_FADE_ESTIMATED = 6;
 const MUSIC_QUICK_IN = 1.2;
 const MUSIC_QUICK_OUT = 0.8;
 
+/** Crossfade (s) entre trechos do ambiente quando a troca é natural; `estimated` usa MUSIC_FADE_ESTIMATED. */
+const AMBIENT_CROSSFADE = 3;
+/** Linha da tela (fração da altura) que decide o trecho do ambiente quando só se lê. */
+const READING_LINE = 0.45;
+
 /**
  * Narração da história (com retomada e salvamento de `audioSeconds`) + som ambiente + música da cena.
  * Com narração, o ambiente toca junto (e pausa junto) enquanto estiver ligado. Sem narração, o botão liga/desliga o ambiente.
  * A música da cena segue o mesmo liga/desliga e só toca dentro da cena principal: pelo tempo da narração
  * (`mainScene.startSeconds`–`endSeconds`) quando ela está tocando, ou pela rolagem do texto (parágrafos) quando
  * não há segundos ou quando só se lê com o ambiente ligado.
+ * Ambiente por trecho (`ambientTracks`): uma faixa por trecho da história, com crossfade entre elas. Ouvindo, o trecho
+ * vem do tempo da narração; só lendo, do parágrafo na linha de leitura (rolagem). Sem trechos, vale a faixa única
+ * `ambientSrc` em loop, como sempre.
  * Quando o player sai da tela tocando, aparece uma barra fixa com play/pausa.
  */
 export function StoryAudio({
@@ -64,6 +74,7 @@ export function StoryAudio({
   narrationSrc,
   narrationSeconds,
   ambientSrc,
+  ambientTracks = null,
   musicSrc = null,
   mainScene = null,
   listen = null,
@@ -76,7 +87,10 @@ export function StoryAudio({
   narrationSrc: string | null;
   /** Duração conhecida (do banco), para mostrar antes de o áudio carregar. */
   narrationSeconds: number | null;
+  /** Faixa única do ambiente (histórias antigas e upload manual). Com ela, `ambientTracks` não é usado. */
   ambientSrc: string | null;
+  /** Ambiente por trecho (só com acesso completo). null/vazio = sem plano: vale `ambientSrc`. */
+  ambientTracks?: ReaderAmbientTrack[] | null;
   /** Música instrumental da cena principal (só com acesso completo). Sem ela ou sem `mainScene`, nada muda. */
   musicSrc?: string | null;
   mainScene?: ReaderMainScene | null;
@@ -95,6 +109,13 @@ export function StoryAudio({
   const [manual, setManual] = useState(false);
   const preferAmbient = useSyncExternalStore(subscribe, readPref, serverPref);
 
+  // --- Ambiente por trecho ---
+  const tracks = !ambientSrc && ambientTracks?.length ? ambientTracks : null;
+  const hasTracks = tracks !== null;
+  const hasAmbient = Boolean(ambientSrc) || hasTracks;
+  const tracksRef = useRef<AmbientTracks | null>(null);
+  const readingTrackRef = useRef(0); // trecho do parágrafo na linha de leitura
+
   // --- Música da cena ---
   const hasMusic = Boolean(musicSrc && mainScene);
   const sceneFrom = mainScene?.startParagraph ?? null;
@@ -110,6 +131,8 @@ export function StoryAudio({
     () => () => {
       musicRef.current?.dispose();
       musicRef.current = null;
+      tracksRef.current?.dispose();
+      tracksRef.current = null;
     },
     [],
   );
@@ -138,14 +161,42 @@ export function StoryAudio({
     [narrationSrc, sceneFrom, sceneStart, sceneEnd, sceneEstimated, soundActive],
   );
 
+  /** Trecho do ambiente que deve soar: pelo tempo da narração (tocando ou pausada) ou, sem tempo, pelo parágrafo em tela. */
+  const pickTrack = useCallback((): number | null => {
+    if (!tracks) return null;
+    const timed = narrationSrc ? pickTrackBySeconds(tracks, timeRef.current) : null;
+    return timed ?? Math.min(readingTrackRef.current, tracks.length - 1);
+  }, [tracks, narrationSrc]);
+
+  /** Liga/desliga e troca o trecho do ambiente. `quick`: veio de pausa/play/pulo/liga-desliga (rampa curta). */
+  const applyTracks = useCallback(
+    (quick: boolean) => {
+      const at = tracksRef.current; // só existe depois do primeiro gesto que ligou o som
+      if (!at || !tracks) return;
+      const volume = soundActive() ? (narrationSrc ? VOLUME_WITH_NARRATION : VOLUME_ALONE) : 0;
+      const seconds = quick ? (volume > 0 ? MUSIC_QUICK_IN : MUSIC_QUICK_OUT) : tracks.some((t) => t.estimated) ? MUSIC_FADE_ESTIMATED : AMBIENT_CROSSFADE;
+      at.setActive(pickTrack(), volume, seconds);
+    },
+    [tracks, narrationSrc, soundActive, pickTrack],
+  );
+
   // Tudo em handlers de clique/eventos de mídia: o navegador só libera áudio depois de um gesto da pessoa.
   const applyAmbient = useCallback(() => {
     const want = soundActive();
     const audio = ambientRef.current;
-    if (audio) {
+    if (audio && ambientSrc) {
       audio.volume = narrationSrc ? VOLUME_WITH_NARRATION : VOLUME_ALONE;
       if (want) audio.play().catch(() => {});
       else audio.pause();
+    }
+    if (want && tracks) {
+      // Ainda dentro do gesto: cria o AudioContext único das faixas (o <audio data-ambient> só serve de plano B).
+      tracksRef.current ??= new AmbientTracks(
+        tracks.map((t) => t.url),
+        () => ambientRef.current,
+      );
+      tracksRef.current.unlock();
+      if (process.env.NODE_ENV !== "production") (window as unknown as { __ambientTracks?: AmbientTracks }).__ambientTracks = tracksRef.current;
     }
     if (want && hasMusic && musicSrc) {
       // Ainda dentro do gesto (clique no play ou no botão): libera o Web Audio e baixa a faixa.
@@ -153,7 +204,8 @@ export function StoryAudio({
       musicRef.current.unlock();
     }
     applyMusic(true);
-  }, [narrationSrc, soundActive, hasMusic, musicSrc, applyMusic]);
+    applyTracks(true);
+  }, [narrationSrc, ambientSrc, soundActive, tracks, hasMusic, musicSrc, applyMusic, applyTracks]);
 
   const onNarrationPlaying = useCallback(
     (playing: boolean) => {
@@ -167,9 +219,53 @@ export function StoryAudio({
     (seconds: number, jumped: boolean) => {
       timeRef.current = seconds;
       applyMusic(jumped);
+      applyTracks(jumped);
     },
-    [applyMusic],
+    [applyMusic, applyTracks],
   );
+
+  // Só lendo: o trecho do ambiente é o do parágrafo que cruza a linha de leitura (45% da tela). A cada rolagem
+  // (1 por quadro) acha, por busca binária (os parágrafos estão em ordem na página), o último parágrafo cujo topo
+  // já passou da linha. Com narração e segundos nos trechos, o tempo da narração é quem manda (ver pickTrack).
+  useEffect(() => {
+    if (!tracks || tracks.length < 2) return;
+    const body = document.querySelector("[data-reader-body]");
+    const nodes = Array.from(body?.querySelectorAll<HTMLElement>("[data-paragraph]") ?? []).map((el) => ({ n: Number(el.dataset.paragraph), el }));
+    if (!nodes.length) return;
+    const check = () => {
+      const line = window.innerHeight * READING_LINE;
+      let lo = 0;
+      let hi = nodes.length - 1;
+      let found = 0;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (nodes[mid].el.getBoundingClientRect().top <= line) {
+          found = mid;
+          lo = mid + 1;
+        } else hi = mid - 1;
+      }
+      const index = pickTrackByParagraph(tracks, nodes[found].n);
+      if (index === readingTrackRef.current) return;
+      readingTrackRef.current = index;
+      applyTracks(false);
+    };
+    let frame = 0;
+    const onScroll = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        check();
+      });
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
+    check();
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, [tracks, applyTracks]);
 
   // Só lendo: a música entra quando o primeiro parágrafo da cena chega à área de leitura e sai quando a
   // leitora passa do último (ou volta para antes da cena). Linha de entrada a 60% da tela; de saída, a 30%.
@@ -224,7 +320,7 @@ export function StoryAudio({
 
   const ambientOn = narrationSrc ? preferAmbient : manual;
   // O mesmo botão liga/desliga o ambiente e a música da cena.
-  const sound = ambientSrc
+  const sound = hasAmbient
     ? hasMusic
       ? { name: "Som ambiente e música", on: "ligados", off: "desligados" }
       : { name: "Som ambiente", on: "ligado", off: "desligado" }
@@ -235,8 +331,8 @@ export function StoryAudio({
       ? `${sound.name} ${sound.off}`
       : `Ligar ${sound.name.charAt(0).toLowerCase()}${sound.name.slice(1)}`;
   const soundHint = ambientOn
-    ? ambientSrc
-      ? `Toca baixinho junto com a narração.${hasMusic ? " A música entra só na cena principal." : ""}`
+    ? hasAmbient
+      ? `${hasTracks ? "Toca baixinho junto com a narração e muda conforme a história avança." : "Toca baixinho junto com a narração."}${hasMusic ? " A música entra só na cena principal." : ""}`
       : "Entra baixinho só na cena principal."
     : "A narração toca sem fundo.";
 
@@ -251,14 +347,16 @@ export function StoryAudio({
           startAt={startAt}
           autoPlay={autoPlay}
           onPlayingChange={onNarrationPlaying}
-          onTimeChange={hasMusic ? onNarrationTime : undefined}
+          onTimeChange={hasMusic || hasTracks ? onNarrationTime : undefined}
           listenImages={listen?.images.length ? listen.images : null}
           subtitle={subtitle}
-          sound={ambientSrc || hasMusic ? { label: soundLabel, on: ambientOn, toggle: toggleAmbient } : null}
+          sound={hasAmbient || hasMusic ? { label: soundLabel, on: ambientOn, toggle: toggleAmbient } : null}
         />
       )}
       {ambientSrc && <audio ref={ambientRef} src={ambientSrc} loop preload="none" data-ambient />}
-      {(ambientSrc || hasMusic) && (
+      {/* Com trechos o <audio> não tem src: só entra como plano B (sem Web Audio/CORS), trocando de faixa por corte seco. */}
+      {hasTracks && <audio ref={ambientRef} loop preload="none" data-ambient />}
+      {(hasAmbient || hasMusic) && (
         <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
@@ -269,7 +367,7 @@ export function StoryAudio({
               ambientOn ? "border-rose bg-rose/15 text-rose" : "border-line text-muted hover:border-rose/60 hover:text-cream",
             )}
           >
-            <Icon name={ambientSrc ? "sparkle" : "music"} className="size-4" />
+            <Icon name={hasAmbient ? "sparkle" : "music"} className="size-4" />
             {soundLabel}
           </button>
           {narrationSrc && <span className="text-xs text-muted">{soundHint}</span>}

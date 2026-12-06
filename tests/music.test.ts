@@ -42,7 +42,7 @@ describe("música da cena", () => {
     const base = { minutes: 10, images: false, narration: false, intensity: "intensa" };
     const withAmbient = estimateCostUsd({ ...base, ambient: true, ambientSeconds: 20 });
     const without = estimateCostUsd({ ...base, ambient: false });
-    // ambiente (0,046) + música (0,259) + análise da cena (0,008, agora também quando só há ambiente)
-    expect(withAmbient - without).toBeCloseTo(0.046 + 0.25875 + 0.008, 4);
+    // ambiente por trecho no pior caso (análise 0,008 + 5 × 0,046) + música (0,259) + análise da cena (0,008, também quando só há ambiente)
+    expect(withAmbient - without).toBeCloseTo(0.008 + 5 * 0.046 + 0.25875 + 0.008, 4);
   });
 });

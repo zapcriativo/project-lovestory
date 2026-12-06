@@ -29,6 +29,17 @@ export class VeniceBlurredError extends VeniceError {
   }
 }
 
+/**
+ * A fila de áudio da Venice respondeu que ESTE pedido falhou (status FAILED/ERROR): o `queue_id` não volta mais, só
+ * enfileirando de novo. Diferente de falha de rede/HTTP, em que o mesmo `queue_id` ainda pode ser consultado.
+ */
+export class VeniceAudioFailedError extends VeniceError {
+  constructor(detail: string) {
+    super(`Falha ao gerar áudio: ${detail}`, 200);
+    this.name = "VeniceAudioFailedError";
+  }
+}
+
 /** Falha passageira (rede, tempo esgotado, limite de requisições, erro do servidor): vale tentar de novo. */
 export function isTransientVeniceError(e: unknown): e is VeniceError {
   return e instanceof VeniceError && (e.status === 0 || e.status === 429 || e.status >= 500);

@@ -11,29 +11,21 @@
 // Agora, se o download/decodificação falhar, a faixa toca num <audio> comum em loop, com a rampa de volume feita
 // por timer. No iPhone o `volume` do elemento não funciona; ali o plano B não liga (melhor sem música que alta).
 //
+// O motor de faixa em loop com crossfade de emenda mora em `loop-track.ts` (compartilhado com o ambiente por trecho).
+//
 // Regras do navegador: o AudioContext só pode começar dentro de um gesto (toque/clique). `unlock()` deve ser
 // chamado no handler do clique que liga o som (play da narração, botão do ambiente); depois disso, ligar e
 // desligar a música por código (tempo da narração, rolagem) funciona, inclusive no iOS.
 
-/** Tempo de crossfade (s) entre o fim da faixa e o recomeço dela. */
-const LOOP_CROSSFADE = 3;
-
-type Voice = { src: AudioBufferSourceNode; gain: GainNode; when: number; offset: number; next: number; cancelled: boolean };
-
-type WebkitWindow = Window & { webkitAudioContext?: typeof AudioContext };
+import { createAudioContext, LoopTrack, rampGain } from "@/components/loop-track";
 
 export class SceneMusic {
   private ctx: AudioContext | null = null;
-  private out: GainNode | null = null;
-  private buffer: AudioBuffer | null = null;
-  private loading = false;
+  private track: LoopTrack | null = null;
   private failed = false;
-  private voices: Voice[] = [];
   /** Volume pedido agora (0 = desligada) e a duração da rampa até ele. */
   private target = 0;
   private rampSeconds = 1;
-  /** Posição na faixa (s) para retomar depois de uma pausa. */
-  private offset = 0;
   private rewindOnStop = false;
   private stopTimer: ReturnType<typeof setTimeout> | null = null;
   /** Plano B: <audio> comum (sem Web Audio) e o timer da rampa de volume dele. */
@@ -46,15 +38,13 @@ export class SceneMusic {
   unlock() {
     if (this.failed || typeof window === "undefined") return;
     if (!this.ctx) {
-      const AC = window.AudioContext ?? (window as WebkitWindow).webkitAudioContext;
-      if (!AC) {
+      const ctx = createAudioContext();
+      if (!ctx) {
         this.failed = true; // sem Web Audio: segue sem música (o resto do áudio continua igual)
         return;
       }
-      this.ctx = new AC();
-      this.out = this.ctx.createGain();
-      this.out.gain.value = 0;
-      this.out.connect(this.ctx.destination);
+      this.ctx = ctx;
+      this.track = new LoopTrack(ctx, ctx.destination, this.url);
     }
     if (this.ctx.state !== "running") this.ctx.resume().catch(() => {});
     this.load();
@@ -68,9 +58,9 @@ export class SceneMusic {
   set(volume: number, seconds: number, { rewind = false }: { rewind?: boolean } = {}) {
     if (volume === 0) {
       this.rewindOnStop = this.rewindOnStop || rewind;
-      if (this.rewindOnStop && (this.el ? this.el.paused : this.voices.length === 0)) {
+      if (this.rewindOnStop && (this.el ? this.el.paused : !this.track?.playing)) {
         if (this.el) this.el.currentTime = 0;
-        this.offset = 0; // já estava parada
+        if (this.track) this.track.offset = 0; // já estava parada
         this.rewindOnStop = false;
       }
     } else this.rewindOnStop = false;
@@ -90,35 +80,22 @@ export class SceneMusic {
       this.el.load();
       this.el = null;
     }
-    this.stopVoices();
+    this.track?.dispose();
+    this.track = null;
     this.ctx?.close().catch(() => {});
     this.ctx = null;
-    this.out = null;
   }
 
   private load() {
-    if (this.buffer || this.el || this.loading || !this.ctx) return;
-    this.loading = true;
-    const ctx = this.ctx;
-    // Sem credenciais: a URL assinada do S3 já autoriza. Mas o bucket precisa devolver CORS para este `fetch`;
-    // sem ele cai no plano B (<audio> comum), que não precisa.
-    fetch(this.url)
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.arrayBuffer();
-      })
-      .then((data) => ctx.decodeAudioData(data))
-      .then((buffer) => {
-        this.buffer = buffer;
-        this.apply(); // pode ter sido pedida enquanto baixava
-      })
-      .catch(() => {
+    const track = this.track;
+    if (!track || track.buffer || this.el) return;
+    track.load(
+      () => this.apply(), // pode ter sido pedida enquanto baixava
+      () => {
         // Sem CORS no bucket, URL expirada, rede ou formato que o Web Audio não decodifica: tenta o plano B.
         if (!this.useElement()) this.failed = true; // a leitura segue sem música
-      })
-      .finally(() => {
-        this.loading = false;
-      });
+      },
+    );
   }
 
   /** Liga o plano B (<audio> comum). false se o navegador não deixa controlar o volume do elemento (iPhone). */
@@ -170,24 +147,16 @@ export class SceneMusic {
 
   private apply() {
     if (this.el) return this.applyElement();
-    const { ctx, out, buffer } = this;
-    if (!ctx || !out || !buffer || this.failed) return;
+    const { ctx, track } = this;
+    if (!ctx || !track?.buffer || this.failed) return;
     if (this.target > 0 && ctx.state !== "running") ctx.resume().catch(() => {});
     if (this.stopTimer) {
       clearTimeout(this.stopTimer);
       this.stopTimer = null;
     }
-    const now = ctx.currentTime;
-    const gain = out.gain;
-    // Congela no valor de agora (mesmo no meio de outra rampa) e rampa a partir dele: nunca salta de volume.
-    // O setValueAtTime explícito ancora a rampa em "agora" (sem ele, a primeira rampa partiria do início do
-    // AudioContext e o volume pularia).
-    if (typeof gain.cancelAndHoldAtTime === "function") gain.cancelAndHoldAtTime(now);
-    else gain.cancelScheduledValues(now);
-    gain.setValueAtTime(gain.value, now);
-    if (this.target > 0 && this.voices.length === 0) this.start(this.offset);
-    gain.linearRampToValueAtTime(this.target, now + this.rampSeconds);
-    if (this.target === 0 && this.voices.length > 0) {
+    rampGain(ctx, track.out.gain, this.target, this.rampSeconds);
+    if (this.target > 0 && !track.playing) track.start();
+    if (this.target === 0 && track.playing) {
       // Para as fontes só depois da rampa terminar (guarda a posição para retomar).
       this.stopTimer = setTimeout(() => {
         this.stopTimer = null;
@@ -196,64 +165,8 @@ export class SceneMusic {
     }
   }
 
-  /** Começa a tocar em `offset` e já agenda a próxima volta (crossfade), sempre uma à frente. */
-  private start(offset: number) {
-    const ctx = this.ctx!;
-    const duration = this.buffer!.duration;
-    const xf = this.crossfade();
-    const from = offset > 0 && offset < duration - xf * 2 ? offset : 0;
-    const first = this.schedule(ctx.currentTime + 0.03, from, false);
-    this.schedule(first.next, 0, true);
-  }
-
-  private crossfade() {
-    return Math.min(LOOP_CROSSFADE, this.buffer!.duration / 4);
-  }
-
-  private schedule(when: number, offset: number, fadeIn: boolean): Voice {
-    const ctx = this.ctx!;
-    const buffer = this.buffer!;
-    const xf = this.crossfade();
-    const src = ctx.createBufferSource();
-    src.buffer = buffer;
-    const gain = ctx.createGain();
-    src.connect(gain);
-    gain.connect(this.out!);
-    const next = when + (buffer.duration - offset) - xf;
-    gain.gain.setValueAtTime(fadeIn ? 0 : 1, when);
-    if (fadeIn) gain.gain.linearRampToValueAtTime(1, when + xf);
-    gain.gain.setValueAtTime(1, next);
-    gain.gain.linearRampToValueAtTime(0, next + xf);
-    src.start(when, offset);
-    src.stop(next + xf + 0.05);
-    const voice: Voice = { src, gain, when, offset, next, cancelled: false };
-    src.onended = () => {
-      src.disconnect();
-      gain.disconnect();
-      this.voices = this.voices.filter((v) => v !== voice);
-      // Terminou uma volta sozinha: agenda a seguinte depois da que já está tocando.
-      const last = this.voices.at(-1);
-      if (!voice.cancelled && last && this.voices.length < 2) this.schedule(last.next, 0, true);
-    };
-    this.voices.push(voice);
-    return voice;
-  }
-
   private stopVoices() {
-    const ctx = this.ctx;
-    if (ctx && this.buffer && this.voices.length) {
-      const now = ctx.currentTime;
-      const playing = this.voices.filter((v) => v.when <= now).at(-1);
-      this.offset = playing ? (now - playing.when + playing.offset) % this.buffer.duration : 0;
-    }
-    if (this.rewindOnStop) this.offset = 0;
+    this.track?.stop(this.rewindOnStop);
     this.rewindOnStop = false;
-    for (const v of this.voices) {
-      v.cancelled = true;
-      try {
-        v.src.stop();
-      } catch {}
-    }
-    this.voices = [];
   }
 }

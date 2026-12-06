@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { and, asc, eq, gt, inArray, lt } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, lt, sql } from "drizzle-orm";
 import { requireAdmin } from "@/lib/data";
 import { pgErrorCode, withViewer, type Tx } from "@/lib/db/client";
 import { monthly_free_stories, stories, story_assets, story_characters, story_contents, story_tags, tags as tagsTable } from "@/lib/db/schema";
@@ -301,7 +301,7 @@ export async function unsetFreeMonth(windowId: string): Promise<AdminResult<{ ac
     await withViewer(viewer.id, (tx) =>
       action === "deleted"
         ? tx.delete(monthly_free_stories).where(eq(monthly_free_stories.id, id.data))
-        : tx.update(monthly_free_stories).set({ ends_at: now.toISOString() }).where(eq(monthly_free_stories.id, id.data)),
+        : tx.update(monthly_free_stories).set({ ends_at: sql`now()` }).where(eq(monthly_free_stories.id, id.data)),
     );
   } catch {
     return { ok: false, error: "Não foi possível desmarcar." };
@@ -382,12 +382,19 @@ export async function uploadStoryAsset(_prev: FormState, formData: FormData): Pr
   }
 
   if (purpose === "ambient") {
+    // Ambiente manual = faixa única: sai o anterior E o ambiente por trecho (plano e faixas), para não misturar.
     const olds = await withViewer(viewer.id, (tx) =>
-      tx.select({ id: story_assets.id, path: story_assets.path }).from(story_assets).where(and(eq(story_assets.story_id, storyId), eq(story_assets.kind, "ambient"))),
+      tx
+        .select({ id: story_assets.id, path: story_assets.path })
+        .from(story_assets)
+        .where(and(eq(story_assets.story_id, storyId), inArray(story_assets.kind, ["ambient", "ambient_scene"]))),
     );
     if (olds.length) {
       await media.remove(olds.map((o) => o.path));
-      await withViewer(viewer.id, (tx) => tx.delete(story_assets).where(inArray(story_assets.id, olds.map((o) => o.id))));
+      await withViewer(viewer.id, async (tx) => {
+        await tx.update(story_contents).set({ ambient_plan: null }).where(eq(story_contents.story_id, storyId));
+        await tx.delete(story_assets).where(inArray(story_assets.id, olds.map((o) => o.id)));
+      });
     }
   }
 

@@ -2,18 +2,18 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
-import { getImageEditModelsForAdmin, getListenImagesForAdmin, getAdminCharacters, getAdminStory, getFreeMonthWindows, getTags } from "@/lib/data";
+import { getAmbientForAdmin, getImageEditModelsForAdmin, getListenImagesForAdmin, getAdminCharacters, getAdminStory, getFreeMonthWindows, getTags } from "@/lib/data";
 import { isoToBrtInput } from "@/lib/datetime";
 import { formatDuration } from "@/lib/format";
 import { monthWindow } from "@/lib/schedule";
 import { SAO_PAULO_TZ } from "@/lib/constants";
 import { countWords, minutesForWords } from "@/lib/story-text";
 import { veniceEnabled, veniceModels } from "@/lib/venice/client";
-import { ambientCostUsd } from "@/lib/ai/estimate";
 import { musicCostUsd } from "@/lib/ai/music";
 import { voiceLabel } from "@/lib/ai/voices";
 import { estimateRenarration, getStoryVoices } from "@/lib/actions/voices";
 import { estimateListenImages } from "@/lib/actions/listen";
+import { estimateAmbient } from "@/lib/actions/ambient";
 import { StoryCover } from "@/components/story-cover";
 import { buttonStyles, FormMessage, Icon } from "@/components/ui";
 import { StoryForm } from "../story-form";
@@ -49,7 +49,7 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
   const [{ id }, sp] = await Promise.all([params, searchParams]);
   if (!z.uuid().safeParse(id).success) notFound();
 
-  const [data, tags, characters, allWindows, voices, renarration, listenEstimate, listenImages, editModels] = await Promise.all([
+  const [data, tags, characters, allWindows, voices, renarration, listenEstimate, listenImages, editModels, ambient, ambientEstimate] = await Promise.all([
     getAdminStory(id),
     getTags(),
     getAdminCharacters(),
@@ -59,6 +59,8 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
     estimateListenImages(id),
     getListenImagesForAdmin(id),
     getImageEditModelsForAdmin(),
+    getAmbientForAdmin(id),
+    estimateAmbient(id),
   ]);
   if (!data) notFound();
   const { story, tagIds, cast, body, sample, sampleRatio, freeWindows, mediaUrls } = data;
@@ -83,9 +85,7 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
   const currentMonth = isoToBrtInput(current.startsAt).slice(0, 7);
 
   const estimatedCostUsd = renarration.ok ? renarration.estimatedCostUsd : 0;
-  const ambientSeconds = veniceModels.sfxSeconds();
   // Mais recente, caso haja mais de um (assets vêm por created_at).
-  const ambientAsset = data.assets.filter((a) => a.kind === "ambient").at(-1);
   const musicAsset = data.assets.filter((a) => a.kind === "music").at(-1);
   const musicSeconds = veniceModels.musicSeconds();
   const minutes = story.narration_seconds ? Math.round(story.narration_seconds / 60) : minutesForWords(story.word_count);
@@ -177,9 +177,8 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
 
       <AmbientPanel
         storyId={story.id}
-        currentUrl={ambientAsset ? (mediaUrls[ambientAsset.path] ?? null) : null}
-        estimatedCostUsd={ambientCostUsd(ambientSeconds)}
-        seconds={ambientSeconds}
+        ambient={ambient}
+        estimate={ambientEstimate}
         veniceEnabled={veniceEnabled()}
       />
 

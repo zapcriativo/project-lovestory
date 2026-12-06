@@ -499,6 +499,61 @@ export const intimateSceneSchema = {
   },
 };
 
+/**
+ * Análise do som ambiente por trecho (todas as intensidades), feita depois do texto pronto: divide a história em
+ * poucos trechos por mudança de LUGAR/atmosfera e descreve, em inglês, o som de fundo de cada um (uma faixa em loop
+ * por trecho). Só diz onde cada trecho COMEÇA; o servidor liga os trechos, funde os pequenos e corta no máximo
+ * (normalizeAmbientPlan em lib/ai/ambient.ts). Não reescreve o texto. O prompt de som nunca leva texto sexual nem
+ * explícito: na cena íntima, um quarto calmo.
+ */
+export function ambientPlanPrompt(input: { paragraphs: string[]; setting: string; maxSegments: number }) {
+  return [
+    {
+      role: "system" as const,
+      content: `Você é a editora de som de uma plataforma brasileira de ficção romântica e erótica para adultos. Você analisa um texto pronto, sem reescrevê-lo, e planeja o som de fundo (ambiente) da leitura e da narração.
+${SAFETY_RULES}
+Responda somente com JSON válido no formato pedido.`,
+    },
+    {
+      role: "user" as const,
+      content: `Cenário geral da história: ${input.setting || "(não informado)"}.
+
+Texto da história, em parágrafos numerados:
+${input.paragraphs.map((p, i) => `[${i}] ${p}`).join("\n")}
+
+Tarefa: Divida o texto em trechos de som ambiente. Cada trecho vira uma faixa de som em loop, que troca quando a história muda de lugar.
+1. No máximo ${input.maxSegments} trechos, em ordem, cobrindo o texto todo. Responda só com "start_paragraph" (o número do parágrafo em que o trecho COMEÇA; o primeiro é sempre 0; os seguintes crescem). Cada trecho vai até o começo do próximo.
+2. Um trecho novo só quando as personagens MUDAM de lugar ou a atmosfera muda de verdade (de dentro para fora, de um bar para a rua, da rua para um quarto, tempestade que começa, amanhecer). A mesma cena num lugar só é UM trecho. Nunca crie dois trechos vizinhos do mesmo lugar e não crie trecho minúsculo (menos de 10% do texto): junte-o ao vizinho. Uma história toda no mesmo lugar tem 1 trecho.
+3. "label": nome curto do lugar, em português do Brasil, até 3 palavras (ex.: "Bar", "Rua à noite", "Quarto", "Praia ao entardecer").
+4. "prompt": a descrição do SOM de fundo daquele trecho, em INGLÊS, até 300 caracteres. É o som do lugar onde as personagens ESTÃO naquele trecho (dentro ou fora, clima, hora do dia): se elas saíram do bar, o trecho seguinte NÃO tem som de bar. Descreva uma cama sonora contínua e estável (chuva constante, ondas, vento nas árvores, murmúrio distante e abafado, ar-condicionado, motor ao longe, grilos, fogo na lareira, tráfego distante), SEM sons isolados que se repetem de forma notória quando a faixa dá a volta no loop (copo tilintando, porta batendo, passos, buzina, cachorro latindo, relógio). Sem vozes nem pessoas falando, sem gemidos nem respiração, sem música com letra. NUNCA descreva sexo, corpos, nudez ou qualquer coisa explícita: na cena íntima, o som é o do lugar (um quarto calmo, a casa em silêncio, a chuva lá fora), baixo e tranquilo.`,
+    },
+  ];
+}
+
+export const ambientPlanSchema = {
+  name: "historia_ambiente_trechos",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["segments"],
+    properties: {
+      segments: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["start_paragraph", "label", "prompt"],
+          properties: {
+            start_paragraph: { type: "integer" },
+            label: { type: "string" },
+            prompt: { type: "string" },
+          },
+        },
+      },
+    },
+  },
+};
+
 /** Resolve, em lote e barato, quem diz as falas que as heurísticas não conseguiram atribuir. */
 export function speakerPrompt(items: { id: number; before: string; line: string; after: string }[], names: string[]) {
   return [

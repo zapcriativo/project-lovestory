@@ -2,7 +2,7 @@
 
 import { useActionState, useEffect, useState } from "react";
 import { startGeneration } from "@/lib/actions/generation";
-import { estimateCostUsd, hasIntimateMedia, intimateImageCount } from "@/lib/ai/estimate";
+import { AMBIENT_MAX_SEGMENTS, estimateCostUsd, hasIntimateMedia, intimateImageCount } from "@/lib/ai/estimate";
 import { ACT_OPTIONS, DEFAULT_ACTS_COUNT, defaultActs } from "@/lib/ai/acts";
 import { listenImagesNeeded } from "@/lib/ai/listen";
 import { maxMinutesFor, MIN_MINUTES, planParts, sceneImageFraction } from "@/lib/ai/length";
@@ -347,7 +347,7 @@ export function GenerateForm({
                 ? `vozes em português, com ${intensity === "intensa" ? "suspiros, respiração e gemidos" : "suspiros e respiração"} nos trechos íntimos, só para quem tem acesso completo`
                 : "vozes em português, só para quem tem acesso completo",
             ],
-            ["ambient", "Som ambiente", `${ambientSeconds}s em loop, a leitora liga e desliga`],
+            ["ambient", "Som ambiente", `ambiente que acompanha a história (até ${AMBIENT_MAX_SEGMENTS} trechos de ~${ambientSeconds}s em loop, um por lugar); a leitora liga e desliga`],
           ] as const
         ).map(([key, label, hint]) => (
           <label key={key} className="flex items-start gap-3 rounded-lg border border-line/60 bg-plum/60 px-3 py-2.5 text-sm">

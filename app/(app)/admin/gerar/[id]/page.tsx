@@ -27,7 +27,8 @@ const kindLabel = {
   chapter_text: "Texto (modelo antigo)",
   chapter_image: "Imagem (modelo antigo)",
   narration: "Narração",
-  ambient: "Som ambiente",
+  ambient_plan: "Análise do ambiente",
+  ambient: "Som ambiente por trecho",
   music: "Música da cena",
   listen_images: "Imagens do modo ouvir",
 } as const;
@@ -50,6 +51,8 @@ function stepNote(kind: string, result: unknown, intensity: GenerationSettings["
   const r = result as { skipped?: unknown; effects?: unknown; images?: unknown; count?: unknown; failed?: unknown; partial?: unknown; inText?: unknown; listen?: unknown } | null;
   if (!r) return null;
   if (typeof r.skipped === "string" && r.skipped) return r.skipped;
+  if (kind === "ambient_plan") return ambientPlanNote(result);
+  if (kind === "ambient") return ambientDoneNote(result);
   if (kind === "listen_images" && typeof r.count === "number") {
     const missing = typeof r.failed === "number" ? r.failed : 0;
     // Total no modo ouvir (o mesmo número do painel da história): cena e íntimas do texto + extras. Resultado antigo não tem.
@@ -71,6 +74,40 @@ function stepNote(kind: string, result: unknown, intensity: GenerationSettings["
     return `${r.effects} ${r.effects === 1 ? "efeito" : "efeitos"} (${what}) nos trechos íntimos`;
   }
   return null;
+}
+
+const trechos = (n: number) => `${n} ${n === 1 ? "trecho" : "trechos"}`;
+const faixas = (n: number) => `${n} ${n === 1 ? "faixa" : "faixas"}`;
+
+/** Resumo da análise do ambiente: result = { segments[{label}], fallback, paragraphs, aiError? } → "3 trechos: Bar, Rua, Quarto". */
+function ambientPlanNote(result: unknown): string | null {
+  const r = result as { segments?: unknown; fallback?: unknown; aiError?: unknown } | null;
+  const labels = Array.isArray(r?.segments) ? (r.segments as { label?: unknown }[]).flatMap((s) => (typeof s?.label === "string" && s.label ? [s.label] : [])) : [];
+  if (!labels.length) return null;
+  const list = `${trechos(labels.length)}: ${labels.join(", ")}.`;
+  // Análise falhou ou veio inválida: um trecho só, com o prompt do cenário (nada quebra, mas o som não acompanha a história).
+  if (r?.fallback === true) {
+    return `A análise não deu certo${typeof r.aiError === "string" && r.aiError ? ` (${r.aiError})` : ""}: segue com ${trechos(labels.length)} só, com o som do cenário geral. ${list}`;
+  }
+  return list;
+}
+
+/** Resultado final do passo ambient: result = { tracks[{label}], seconds, count } → "3 faixas de ~20s: Bar, Rua, Quarto". */
+function ambientDoneNote(result: unknown): string | null {
+  const r = result as { tracks?: unknown; count?: unknown; seconds?: unknown } | null;
+  const labels = Array.isArray(r?.tracks) ? (r.tracks as { label?: unknown }[]).flatMap((t) => (typeof t?.label === "string" && t.label ? [t.label] : [])) : [];
+  const count = typeof r?.count === "number" ? r.count : labels.length;
+  if (!count) return null;
+  const secs = typeof r?.seconds === "number" ? ` de ~${r.seconds}s` : "";
+  return `${faixas(count)}${secs}${labels.length ? `: ${labels.join(", ")}` : ""}.`;
+}
+
+/** Som ambiente em andamento (fila da Venice): result = { tracks[{ path? }] } → faixas já salvas de N. */
+function ambientProgress(result: unknown) {
+  const p = result as { tracks?: unknown } | null;
+  if (!p || !Array.isArray(p.tracks) || p.tracks.length === 0) return null;
+  const done = (p.tracks as { path?: unknown }[]).filter((t) => typeof t?.path === "string" && t.path).length;
+  return { done, total: p.tracks.length };
 }
 
 /**
@@ -140,7 +177,7 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
           </p>
           {singleStep === "ambient" ? (
             <p className="text-xs text-muted">
-              Só som ambiente · modelo: <code>{settings.models?.sfx ?? "padrão"}</code> · custo registrado:{" "}
+              Só som ambiente por trecho (análise do texto + uma faixa por trecho) · modelo: <code>{settings.models?.sfx ?? "padrão"}</code> · custo registrado:{" "}
               <span className="whitespace-nowrap">US$ {Number(job.cost_usd).toFixed(3)}</span>
             </p>
           ) : singleStep === "listen" ? (
@@ -253,7 +290,7 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
                 {singleStep === "narration"
                   ? "Narração nova pronta e já no ar no lugar da antiga."
                   : singleStep === "ambient"
-                    ? "Som ambiente pronto e já no ar na história."
+                    ? "Som ambiente por trecho pronto e já no ar: a faixa muda conforme a história avança, para quem tem acesso completo."
                     : singleStep === "music"
                       ? "Música da cena pronta e já no ar: toca na cena principal para quem tem acesso completo."
                       : singleStep === "listen"
@@ -325,6 +362,15 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
                     >
                       <span className="block h-full rounded-full bg-rose transition-[width]" style={{ width: `${(p.done / p.total) * 100}%` }} />
                     </span>
+                  </span>
+                );
+              })()}
+              {s.kind === "ambient" && s.status !== "done" && s.status !== "skipped" && (() => {
+                const p = ambientProgress(s.result);
+                if (!p) return null;
+                return (
+                  <span className="mt-1 block text-xs text-cream">
+                    {p.done} de {faixas(p.total)} {p.done === 1 ? "pronta" : "prontas"}
                   </span>
                 );
               })()}

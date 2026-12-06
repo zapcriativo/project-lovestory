@@ -16,7 +16,12 @@ const PRICES = {
   intimateAnalysis: 0.008,
   // Momentos das imagens do modo ouvir: texto numerado (~10–20k tokens de entrada) + ~1–2k de saída.
   listenMoments: 0.01,
+  // Análise do ambiente por trecho: texto numerado (~10–15k tokens de entrada, parágrafos cortados) + ~0,5k de saída.
+  ambientPlan: 0.008,
 };
+
+/** No máximo quantos trechos (faixas de som ambiente) uma história ganha. Decisão de produto, dez/2026. */
+export const AMBIENT_MAX_SEGMENTS = 5;
 
 /**
  * Sons de prazer na narração dos trechos íntimos: tags do xAI ([breath], [sigh], [moan]) nas falas das
@@ -82,6 +87,14 @@ export function ttsRequestsCostUsd(requests: readonly { text: string }[], model:
 /** US$ de um som ambiente de `seconds` segundos (elevenlabs-sound-effects-v2). */
 export function ambientCostUsd(seconds: number) {
   return Math.max(0, seconds) * PRICES.sfxPerSecond;
+}
+
+/**
+ * US$ do ambiente por trecho no PIOR caso: a análise do texto + até AMBIENT_MAX_SEGMENTS faixas de `seconds` segundos.
+ * Os trechos reais saem da análise (às vezes 1 só), então o custo real fica entre uma faixa e este valor.
+ */
+export function ambientPlanMaxCostUsd(seconds: number, segments: number = AMBIENT_MAX_SEGMENTS) {
+  return PRICES.ambientPlan + ambientCostUsd(seconds) * Math.max(1, Math.min(AMBIENT_MAX_SEGMENTS, Math.round(segments)));
 }
 
 /** US$ de `count` imagens no modelo (desconhecido: chuta para cima). */
@@ -169,7 +182,7 @@ export function intimateCostUsd(o: { intensity?: string; images: boolean; narrat
 
 /**
  * Custo de gerar uma história de `minutes` minutos: bíblia + capa + partes do texto + (com imagens: avatares
- * das personagens novas + imagem de cena) + narração + ambiente + análise da cena íntima e imagens íntimas
+ * das personagens novas + imagem de cena) + narração + ambiente (análise + até AMBIENT_MAX_SEGMENTS faixas, limite superior) + análise da cena íntima e imagens íntimas
  * do casal (1 na leve; 1 por ato na média/intensa) + música da cena (com ambiente) + imagens extras do modo ouvir.
  * `newCharacters`: quantas personagens novas a IA deve criar (cada uma ganha 1 avatar); padrão DEFAULT_NEW_CHARACTERS.
  * `acts`: quantos atos/posições foram escolhidos (padrão DEFAULT_ACTS_COUNT, o sorteio).
@@ -201,7 +214,7 @@ export function estimateCostUsd(
     PRICES.textPerPart * parts +
     (o.images ? imageCostUsd(models.sceneImage ?? DEFAULT_SCENE_IMAGE_MODEL) + imageCostUsd(models.image, o.newCharacters ?? DEFAULT_NEW_CHARACTERS) : 0) +
     (o.narration ? ttsCostUsd(words * CHARS_PER_WORD, models.tts ?? "") : 0) +
-    (o.ambient ? ambientCostUsd(o.ambientSeconds ?? 20) : 0) +
+    (o.ambient ? ambientPlanMaxCostUsd(o.ambientSeconds ?? 20) : 0) +
     intimateCostUsd(o, models) +
     sceneMusicCostUsd(o, models) +
     newStoryListenImagesCostUsd({ minutes, intensity: o.intensity, images: o.images, narration: o.narration, acts: o.acts }, models)

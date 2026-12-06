@@ -26,8 +26,8 @@ export default async function EditStoryTextPage({ params }: PageProps<"/admin/hi
   );
   const ambient = assets.filter((a) => a.kind === "ambient");
   const music = assets.filter((a) => a.kind === "music");
-  // Música da cena e imagens do modo ouvir não têm marcador no texto: ficam fora da lista de mídias de cena.
-  const scene = assets.filter((a) => a.kind !== "ambient" && a.kind !== "music" && a.kind !== "listen_image");
+  // Música da cena, faixas do ambiente por trecho e imagens do modo ouvir não têm marcador no texto: ficam fora da lista de mídias de cena.
+  const scene = assets.filter((a) => a.kind !== "ambient" && a.kind !== "ambient_scene" && a.kind !== "music" && a.kind !== "listen_image");
 
   return (
     <div className="space-y-6">

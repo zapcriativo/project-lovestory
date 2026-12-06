@@ -13,7 +13,7 @@ import { planParts } from "@/lib/ai/length";
 import { startGenerationSchema as startSchema } from "@/lib/ai/generation-form";
 import { CHOOSABLE_TAG_KINDS } from "@/lib/ai/tags";
 import { normalizeActs } from "@/lib/ai/acts";
-import { createGenerationJob, discardIntimateProgress, ListenCommitError, runNextStep, savePartialListenImages, type ListenProgress, type StepOutcome } from "@/lib/ai/pipeline";
+import { createGenerationJob, discardAmbientProgress, discardIntimateProgress, ListenCommitError, runNextStep, savePartialListenImages, type ListenProgress, type StepOutcome } from "@/lib/ai/pipeline";
 import type { FormState } from "@/lib/actions/auth";
 
 /**
@@ -118,6 +118,7 @@ export async function skipFailedStep(formData: FormData) {
 
   let summary: Record<string, unknown> | undefined;
   if (failed?.kind === "intimate_image") await discardIntimateProgress(failed.result);
+  if (failed?.kind === "ambient") await discardAmbientProgress(failed.result); // faixas já salvas e não registradas
   if (failed?.kind === "listen_images" && failed.story_id) {
     try {
       const saved = await savePartialListenImages(db, failed.story_id, failed.result as unknown as ListenProgress | null);
@@ -190,6 +191,18 @@ export async function saveAndContinueListenImages(formData: FormData) {
 export async function cancelGeneration(formData: FormData) {
   const viewer = await requireAdmin();
   const jobId = z.uuid().parse(formData.get("job_id"));
+  // Faixas do ambiente já salvas pelo passo (ainda não registradas) não podem ficar órfãs no Storage; o progresso
+  // é zerado para que um "tentar de novo" posterior não aponte para arquivos apagados.
+  const openAmbient = and(
+    eq(generation_steps.job_id, jobId),
+    eq(generation_steps.kind, "ambient"),
+    inArray(generation_steps.status, ["pending", "waiting", "running", "failed"]),
+  );
+  const ambientSteps = await withViewer(viewer.id, (tx) => tx.select({ result: generation_steps.result }).from(generation_steps).where(openAmbient));
+  if (ambientSteps.length) {
+    for (const s of ambientSteps) await discardAmbientProgress(s.result);
+    await withViewer(viewer.id, (tx) => tx.update(generation_steps).set({ result: null, external_id: null }).where(openAmbient));
+  }
   await withViewer(viewer.id, async (tx) => {
     await tx.update(generation_jobs).set({ status: "canceled" }).where(eq(generation_jobs.id, jobId));
     await tx

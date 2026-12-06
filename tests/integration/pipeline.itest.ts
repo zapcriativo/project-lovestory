@@ -61,6 +61,8 @@ const email = (n: string) => `itest-pipe-${n}-${run}@entrelinhas.test`;
 const veniceCalls: string[] = [];
 /** Prompts enviados a /image/generate (para provar que a imagem de cena leva a roupa e o lugar da passagem). */
 const imagePrompts: string[] = [];
+/** Pedidos à fila de áudio (som ambiente): prompt e modelo, na ordem em que saíram. */
+const audioQueue: { model: string; prompt: string }[] = [];
 const heldTransactions: string[] = [];
 let txCheckAvailable = false;
 const realFetch = globalThis.fetch;
@@ -104,6 +106,10 @@ beforeAll(async () => {
       if (!url.startsWith(`http://127.0.0.1:${MOCK_PORT}`)) throw new Error("Chamada fora do mock da Venice");
       veniceCalls.push(url.replace(VENICE_BASE, ""));
       if (url.endsWith("/image/generate") && typeof init?.body === "string") imagePrompts.push(String(JSON.parse(init.body).prompt ?? ""));
+      if (url.endsWith("/audio/queue") && typeof init?.body === "string") {
+        const b = JSON.parse(init.body);
+        audioQueue.push({ model: String(b.model ?? ""), prompt: String(b.prompt ?? "") });
+      }
       await assertNoTransactionHeld(url.replace(VENICE_BASE, ""));
     }
     return realFetch(input, init);
@@ -286,7 +292,8 @@ describe("pipeline de ponta a ponta com a Venice falsa", () => {
     const count = (k: string) => assets.filter((a) => a.kind === k).length;
     expect(count("image")).toBe(1);
     expect(count("intimate_image")).toBe(3); // intensa: 1 imagem íntima por ato escolhido (3 atos)
-    expect(count("ambient")).toBe(1);
+    expect(count("ambient")).toBe(0); // ambiente por trecho: faixas `ambient_scene`, não a faixa única
+    expect(count("ambient_scene")).toBe(3);
     expect(count("music")).toBe(1);
     // Modo ouvir: ~1 imagem/minuto, mínimo 3 CONTANDO a de cena e as íntimas. Aqui as 4 do texto (cena + 3 atos) já
     // cobrem a meta da narração curta do mock: nenhuma extra (as imagens dos atos não ganham repetição).
@@ -378,6 +385,285 @@ describe("pipeline de ponta a ponta com a Venice falsa", () => {
     expect(await svc((tx) => tx.select({ id: schema.story_assets.id }).from(schema.story_assets).where(eq(schema.story_assets.story_id, storyId)))).toHaveLength(assetsBefore.length);
     const contents = await svc((tx) => tx.select().from(schema.story_contents).where(eq(schema.story_contents.story_id, storyId)));
     expect(contents).toHaveLength(1); // ON CONFLICT: uma linha de texto só
+  });
+
+  it("som ambiente por trecho: a análise dividiu em 3 lugares, uma faixa cada, plano contíguo no banco, sem segundos e sem texto explícito", async () => {
+    const [content] = await svc((tx) => tx.select().from(schema.story_contents).where(eq(schema.story_contents.story_id, storyId)));
+    const assets = await svc((tx) => tx.select().from(schema.story_assets).where(and(eq(schema.story_assets.story_id, storyId), eq(schema.story_assets.kind, "ambient_scene"))));
+    const total = (await import("@/lib/story-text")).storyParagraphs(content.body).length;
+    const plan = content.ambient_plan as { segments: { startParagraph: number; endParagraph: number; startAnchor: string; label: string; prompt: string; assetId: string }[] };
+    // O mock devolve Bar, Corredor (1 parágrafo, fundido no vizinho maior), Rua à noite, Quarto.
+    expect(plan.segments.map((x) => x.label)).toEqual(["Bar", "Rua à noite", "Quarto"]);
+    expect(plan.segments[0].startParagraph).toBe(0);
+    expect(plan.segments.at(-1)!.endParagraph).toBe(total - 1);
+    plan.segments.forEach((x, i) => i > 0 && expect(x.startParagraph).toBe(plan.segments[i - 1].endParagraph + 1));
+    expect(plan.segments.every((x) => x.startAnchor.length > 5)).toBe(true);
+    // Segundos nunca ficam no plano gravado.
+    expect(JSON.stringify(plan)).not.toMatch(/Seconds|seconds/);
+    // Cada trecho aponta para uma faixa ambient_scene que subiu para o Storage.
+    expect(assets).toHaveLength(3);
+    for (const x of plan.segments) {
+      const a = assets.find((y) => y.id === x.assetId);
+      expect(a?.path, `faixa do trecho ${x.label}`).toMatch(new RegExp(`^${storyId}/ambiente-\\d-[0-9a-f]{8}\\.mp3$`));
+      expect(Boolean((await storage.storage("story-media").head(a!.path)).data)).toBe(true);
+    }
+    // Uma fila por trecho, todas de uma vez; prompt em inglês com o prefixo, até 450 caracteres, sem vocabulário explícito.
+    const { AMBIENT_PREFIX, AMBIENT_PROMPT_LIMIT } = await import("@/lib/ai/ambient");
+    const sent = audioQueue.filter((q) => q.model === "elevenlabs-sound-effects-v2");
+    expect(sent.map((q) => q.prompt)).toEqual(plan.segments.map((x) => x.prompt));
+    for (const q of sent) {
+      expect(q.prompt.startsWith(AMBIENT_PREFIX)).toBe(true);
+      expect(q.prompt.length).toBeLessThanOrEqual(AMBIENT_PROMPT_LIMIT);
+      expect(q.prompt).not.toMatch(/moan|sex|nude|naked|fuck|orgasm/i);
+    }
+    expect(sent[0].prompt).toContain("bar interior");
+    expect(sent[1].prompt).not.toMatch(/bar interior/i); // saiu do bar: o trecho seguinte não tem som de bar
+    // Passos: análise (sem fallback) e ambiente (3 faixas); custo do ambiente = soma das faixas.
+    const steps = await svc((tx) => tx.select().from(schema.generation_steps).where(eq(schema.generation_steps.job_id, jobId)).orderBy(schema.generation_steps.position));
+    const kinds = steps.map((st) => st.kind);
+    expect(kinds.indexOf("ambient_plan")).toBe(kinds.indexOf("ambient") - 1);
+    expect(kinds.indexOf("narration")).toBeLessThan(kinds.indexOf("ambient_plan"));
+    expect(steps.find((st) => st.kind === "ambient_plan")!.result).toMatchObject({ fallback: false });
+    expect(steps.find((st) => st.kind === "ambient")!.result).toMatchObject({ count: 3 });
+    expect(steps.find((st) => st.kind === "ambient")!.status).toBe("done");
+  });
+
+  describe("ambiente por trecho em história existente (generateAmbient)", () => {
+    const sceneAssets = () => svc((tx) => tx.select().from(schema.story_assets).where(and(eq(schema.story_assets.story_id, storyId), eq(schema.story_assets.kind, "ambient_scene"))));
+    const planOf = async () => (await svc((tx) => tx.select({ p: schema.story_contents.ambient_plan }).from(schema.story_contents).where(eq(schema.story_contents.story_id, storyId))))[0].p as { segments: { label: string; assetId: string; prompt: string }[] };
+    const mockAmbient = (cfg: { segments?: number; fail?: boolean }) => realFetch(`http://127.0.0.1:${MOCK_PORT}/__mock/ambient`, { method: "POST", body: JSON.stringify(cfg) });
+    const exists = async (path: string) => Boolean((await storage.storage("story-media").head(path)).data);
+    let ambientJobId = "";
+
+    it("estimateAmbient mostra o custo máximo (análise + 5 faixas) e não cria nada; generateAmbient cria os 2 passos e reaproveita o job em andamento", async () => {
+      session.userId = adminId;
+      const ambientActions = await import("@/lib/actions/ambient");
+      const jobsBefore = await svc((tx) => tx.select({ id: schema.generation_jobs.id }).from(schema.generation_jobs).where(eq(schema.generation_jobs.story_id, storyId)));
+      const est = await ambientActions.estimateAmbient(storyId);
+      expect(est).toMatchObject({ ok: true, maxSegments: 5, secondsPerTrack: 20, runningJobId: null });
+      expect(est.ok && est.estimatedCostUsd).toBeCloseTo(0.008 + 5 * 0.046, 4);
+      expect(await svc((tx) => tx.select({ id: schema.generation_jobs.id }).from(schema.generation_jobs).where(eq(schema.generation_jobs.story_id, storyId)))).toHaveLength(jobsBefore.length);
+      expect(await ambientActions.estimateAmbient(randomUUID())).toEqual({ ok: false, error: "História não encontrada." });
+      expect(await ambientActions.estimateAmbient("x")).toEqual({ ok: false, error: "História inválida." });
+
+      const gen = await ambientActions.generateAmbient(storyId);
+      expect(gen).toMatchObject({ ok: true, maxSegments: 5 });
+      if (!gen.ok) throw new Error("não gerou");
+      const steps = await svc((tx) => tx.select().from(schema.generation_steps).where(eq(schema.generation_steps.job_id, gen.jobId)).orderBy(schema.generation_steps.position));
+      expect(steps.map((x) => [x.position, x.kind, x.status])).toEqual([[0, "ambient_plan", "pending"], [1, "ambient", "pending"]]);
+      expect(await ambientActions.generateAmbient(storyId)).toMatchObject({ ok: true, jobId: gen.jobId });
+      expect(await ambientActions.estimateAmbient(storyId)).toMatchObject({ ok: true, runningJobId: gen.jobId });
+      ambientJobId = gen.jobId;
+    });
+
+    it("troca segura: com as faixas novas ainda na fila, o ambiente antigo continua; ao terminar, antigo some (banco e arquivos) e o plano aponta para as novas", async () => {
+      await mockAmbient({ segments: 2, fail: false });
+      const olds = await sceneAssets();
+      const oldPlan = await planOf();
+      expect(olds).toHaveLength(3);
+      const queued = audioQueue.length;
+      // 1º passo: análise; 2º: enfileira (waiting). Nada do antigo mudou até todas voltarem.
+      expect(await pipeline.runNextStep(ambientJobId, adminId)).toEqual({ state: "advanced" });
+      expect(await pipeline.runNextStep(ambientJobId, adminId)).toEqual({ state: "waiting" });
+      expect(audioQueue.length - queued).toBe(2); // uma fila por trecho, todas de uma vez
+      const [waiting] = await svc((tx) => tx.select().from(schema.generation_steps).where(and(eq(schema.generation_steps.job_id, ambientJobId), eq(schema.generation_steps.kind, "ambient"))));
+      expect(waiting.status).toBe("waiting");
+      expect((waiting.result as { tracks: { queueId: string }[] }).tracks).toHaveLength(2);
+      expect(waiting.external_id).toBe((waiting.result as { tracks: { queueId: string }[] }).tracks[0].queueId);
+      expect((await sceneAssets()).map((a) => a.id).sort()).toEqual(olds.map((a) => a.id).sort());
+      expect((await planOf()).segments.map((x) => x.assetId)).toEqual(oldPlan.segments.map((x) => x.assetId));
+      for (const o of olds) expect(await exists(o.path)).toBe(true);
+
+      const { out } = await drive(ambientJobId);
+      expect(out).toEqual({ state: "done" });
+      const now = await sceneAssets();
+      expect(now).toHaveLength(2);
+      expect(now.some((a) => olds.some((o) => o.id === a.id))).toBe(false);
+      for (const o of olds) expect(await exists(o.path), `arquivo antigo deveria ter sido apagado: ${o.path}`).toBe(false);
+      for (const a of now) expect(await exists(a.path)).toBe(true);
+      const plan = await planOf();
+      expect(plan.segments.map((x) => x.label)).toEqual(["Bar", "Rua à noite"]);
+      expect(plan.segments.map((x) => x.assetId).sort()).toEqual(now.map((a) => a.id).sort());
+      // Custo do job: análise (US$ 0,004 do mock) + 2 faixas de 20 s.
+      const [job] = await svc((tx) => tx.select().from(schema.generation_jobs).where(eq(schema.generation_jobs.id, ambientJobId)));
+      expect(Number(job.cost_usd)).toBeCloseTo(0.004 + 2 * 0.046, 4);
+      // A história publicada/rascunho não mudou de estado nem de texto.
+      expect(await svc((tx) => tx.select({ id: schema.story_assets.id }).from(schema.story_assets).where(and(eq(schema.story_assets.story_id, storyId), eq(schema.story_assets.kind, "ambient"))))).toHaveLength(0);
+    }, 60_000);
+
+    it("leitura: getStoryReading devolve as faixas por trecho (URL assinada, segundos exatos da narração); a amostra grátis não vê plano nem faixa; admin lista os trechos", async () => {
+      const dataMod = await import("@/lib/data");
+      const { storyParagraphs } = await import("@/lib/story-text");
+      const [story] = await svc((tx) => tx.select().from(schema.stories).where(eq(schema.stories.id, storyId)));
+      const [content] = await svc((tx) => tx.select().from(schema.story_contents).where(eq(schema.story_contents.story_id, storyId)));
+      const total = storyParagraphs(content.body).length;
+      const scene = await sceneAssets();
+
+      session.userId = adminId;
+      const reading = await dataMod.getStoryReading(storyId);
+      expect(reading?.mode).toBe("full");
+      if (reading?.mode !== "full") throw new Error("esperava o texto completo");
+      const tracks = reading.ambientTracks!;
+      expect(tracks.map((t) => t.label)).toEqual(["Bar", "Rua à noite"]);
+      expect(tracks.every((t) => /^https?:\/\//.test(t.url))).toBe(true);
+      expect(tracks[0].startParagraph).toBe(0);
+      expect(tracks.at(-1)!.endParagraph).toBe(total - 1);
+      expect(tracks[1].startParagraph).toBe(tracks[0].endParagraph + 1);
+      // Segundos da narração atual (exatos: o listen_plan tem paragraphSeconds); o último trecho vai até o fim.
+      const plan = content.listen_plan as { paragraphSeconds: number[] };
+      expect(tracks[0].startSeconds).toBe(plan.paragraphSeconds[0]);
+      expect(tracks[1].startSeconds).toBe(plan.paragraphSeconds[tracks[1].startParagraph]);
+      expect(tracks[0].endSeconds).toBe(tracks[1].startSeconds);
+      expect(tracks[1].endSeconds).toBe(story.narration_seconds);
+      expect(tracks.every((t) => !t.estimated)).toBe(true);
+      // As faixas do ambiente não entram em `assets` (texto) e a faixa única legada segue null.
+      for (const a of scene) expect(reading.assets[a.id]).toBeUndefined();
+      expect(reading.ambientUrl).toBeNull();
+
+      // Admin: trechos com rótulo, prompt, parágrafos, segundos e URL assinada de cada faixa.
+      const adminView = await dataMod.getAmbientForAdmin(storyId);
+      expect(adminView.legacyUrl).toBeNull();
+      expect(adminView.paragraphs).toBe(total);
+      expect(adminView.tracks!.map((t) => [t.label, t.startParagraph, t.endParagraph, t.estimated])).toEqual(tracks.map((t) => [t.label, t.startParagraph, t.endParagraph, t.estimated]));
+      expect(adminView.tracks!.every((t) => t.prompt.startsWith("Seamless loopable ambience") && /^https?:\/\//.test(t.url ?? ""))).toBe(true);
+      expect(adminView.tracks![1].endSeconds).toBe(story.narration_seconds);
+
+      // Leitora grátis (história publicada): só a amostra; nenhuma faixa, nenhum plano e nenhuma URL do ambiente.
+      await svc((tx) => tx.update(schema.stories).set({ status: "published", publish_at: new Date(Date.now() - 3600_000).toISOString() }).where(eq(schema.stories.id, storyId)));
+      session.userId = readerId;
+      const sample = await dataMod.getStoryReading(storyId);
+      expect(sample?.mode).toBe("sample");
+      expect(sample && "ambientTracks" in sample).toBe(false);
+      expect(JSON.stringify(sample)).not.toContain("ambiente-");
+      expect(await db.withViewer(readerId, (tx) => tx.select().from(schema.story_assets).where(and(eq(schema.story_assets.story_id, storyId), eq(schema.story_assets.kind, "ambient_scene"))))).toHaveLength(0);
+      await svc((tx) => tx.update(schema.stories).set({ status: "draft" }).where(eq(schema.stories.id, storyId)));
+      session.userId = adminId;
+    });
+
+    it("a análise falhou (resposta inválida): UM trecho com o prompt antigo (parte 1 do texto), nada quebra", async () => {
+      await mockAmbient({ fail: true });
+      const gen = await (await import("@/lib/actions/ambient")).generateAmbient(storyId);
+      if (!gen.ok) throw new Error("não gerou");
+      const { out } = await drive(gen.jobId);
+      expect(out).toEqual({ state: "done" });
+      const [planStep] = await svc((tx) => tx.select().from(schema.generation_steps).where(and(eq(schema.generation_steps.job_id, gen.jobId), eq(schema.generation_steps.kind, "ambient_plan"))));
+      expect(planStep.result).toMatchObject({ fallback: true });
+      const plan = await planOf();
+      expect(plan.segments).toHaveLength(1);
+      expect(plan.segments[0].label).toBe("Ambiente da história");
+      expect(plan.segments[0].prompt).toContain("waves on a quiet beach at night"); // ambient_prompt da parte 1
+      expect(await sceneAssets()).toHaveLength(1);
+      await mockAmbient({ segments: 3, fail: false });
+    }, 60_000);
+
+    describe("falha no meio das faixas (uma fila da Venice morre)", () => {
+      const mockAudio = (failQueue: number[]) => realFetch(`http://127.0.0.1:${MOCK_PORT}/__mock/audio`, { method: "POST", body: JSON.stringify({ failQueue }) });
+      type Tr = { path?: string; dead?: boolean; queueId: string };
+      const ambientStep = async (id: string) => (await svc((tx) => tx.select().from(schema.generation_steps).where(and(eq(schema.generation_steps.job_id, id), eq(schema.generation_steps.kind, "ambient")))))[0];
+      const costOf = async (id: string) => Number((await svc((tx) => tx.select().from(schema.generation_jobs).where(eq(schema.generation_jobs.id, id))))[0].cost_usd);
+      const form = (id: string) => {
+        const f = new FormData();
+        f.append("job_id", id);
+        return f;
+      };
+      const UNIT = 20 * 0.0023; // uma faixa de 20 s (mock/estimativa)
+
+      it("falha na 2ª de 3 faixas: as prontas e pagas ficam, o custo gasto entra no job e o ambiente antigo continua; 'Tentar de novo' refaz SÓ a que falhou e a troca só acontece no fim", async () => {
+        session.userId = adminId;
+        await mockAmbient({ segments: 3, fail: false });
+        const olds = await sceneAssets();
+        const oldPlan = await planOf();
+        const gen = await (await import("@/lib/actions/ambient")).generateAmbient(storyId);
+        if (!gen.ok) throw new Error("não gerou");
+        await mockAudio([2]);
+        const queued0 = audioQueue.length;
+        const first = await drive(gen.jobId);
+        expect(first.out.state).toBe("failed");
+        expect(audioQueue.length - queued0).toBe(3);
+
+        // Estado depois da falha: 2 faixas salvas, 1 morta; nenhum arquivo apagado, nada trocado.
+        const failed = await ambientStep(gen.jobId);
+        expect(failed.status).toBe("failed");
+        expect(failed.error).toBeTruthy();
+        const res = failed.result as { tracks: Tr[]; queued: number; charged: number };
+        expect(res.tracks).toHaveLength(3);
+        const kept = res.tracks.filter((t) => t.path);
+        const dead = res.tracks.filter((t) => t.dead);
+        expect(kept).toHaveLength(2);
+        expect(dead).toHaveLength(1);
+        expect(dead[0].path).toBeUndefined();
+        expect(res).toMatchObject({ queued: 3, charged: 3 });
+        for (const t of kept) expect(await exists(t.path!)).toBe(true);
+        // Custo: análise (0,004) + as 3 faixas já cobradas na Venice, mesmo com a falha.
+        expect(await costOf(gen.jobId)).toBeCloseTo(0.004 + 3 * UNIT, 4);
+        // Troca segura: o ambiente antigo segue intacto (banco, plano e arquivos).
+        expect((await sceneAssets()).map((a) => a.id).sort()).toEqual(olds.map((a) => a.id).sort());
+        expect((await planOf()).segments.map((x) => x.assetId)).toEqual(oldPlan.segments.map((x) => x.assetId));
+        for (const o of olds) expect(await exists(o.path)).toBe(true);
+
+        // Tentar de novo: reaproveita as 2 prontas, enfileira só a que falhou.
+        await mockAudio([]);
+        await (await import("@/lib/actions/generation")).retryGeneration(form(gen.jobId));
+        const queued1 = audioQueue.length;
+        const second = await drive(gen.jobId);
+        expect(second.out).toEqual({ state: "done" });
+        expect(audioQueue.length - queued1).toBe(1);
+        const now = await sceneAssets();
+        expect(now).toHaveLength(3);
+        for (const t of kept) expect(now.some((a) => a.path === t.path), `faixa reaproveitada ${t.path}`).toBe(true);
+        expect(now.some((a) => olds.some((o) => o.id === a.id))).toBe(false);
+        for (const o of olds) expect(await exists(o.path)).toBe(false);
+        for (const a of now) expect(await exists(a.path)).toBe(true);
+        const plan = await planOf();
+        expect(plan.segments).toHaveLength(3);
+        expect(plan.segments.map((x) => x.assetId).sort()).toEqual(now.map((a) => a.id).sort());
+        // Custo total: análise + 3 faixas + 1 refeita (a que falhou também foi cobrada); nada contado duas vezes.
+        expect(await costOf(gen.jobId)).toBeCloseTo(0.004 + 4 * UNIT, 4);
+        expect((await ambientStep(gen.jobId)).result).toMatchObject({ count: 3, queued: 4 });
+      }, 60_000);
+
+      it("falha e o passo é pulado: os arquivos já salvos são apagados (nenhum órfão) e o ambiente antigo fica como estava", async () => {
+        await mockAmbient({ segments: 3, fail: false });
+        const olds = await sceneAssets();
+        const before = await rawKeys(`story-media/${storyId}/ambiente-`);
+        const gen = await (await import("@/lib/actions/ambient")).generateAmbient(storyId);
+        if (!gen.ok) throw new Error("não gerou");
+        await mockAudio([1]);
+        expect((await drive(gen.jobId)).out.state).toBe("failed");
+        await mockAudio([]);
+        const res = (await ambientStep(gen.jobId)).result as { tracks: Tr[] };
+        const saved = res.tracks.flatMap((t) => (t.path ? [t.path] : []));
+        expect(saved).toHaveLength(2);
+        for (const p of saved) expect(await exists(p)).toBe(true);
+        await (await import("@/lib/actions/generation")).skipFailedStep(form(gen.jobId));
+        for (const p of saved) expect(await exists(p), `órfão ${p}`).toBe(false);
+        expect((await rawKeys(`story-media/${storyId}/ambiente-`)).sort()).toEqual(before.sort());
+        expect((await sceneAssets()).map((a) => a.id).sort()).toEqual(olds.map((a) => a.id).sort());
+        for (const o of olds) expect(await exists(o.path)).toBe(true);
+      }, 60_000);
+    });
+
+    it("job antigo só com o passo `ambient` (sem análise): faixa única como antes, e o plano por trecho sai para não misturar", async () => {
+      const [job] = await svc((tx) =>
+        tx
+          .insert(schema.generation_jobs)
+          .values({ story_id: storyId, created_by: adminId, theme: `Som ambiente antigo ${RUN}`, settings: { targetMinutes: 5, parts: 0, wordsPerPart: 0, intensity: "media", images: false, narration: false, ambient: true, ambientOnly: true, ambientPrompt: "Seamless loopable ambience, no voices, no lyrics, no music with singing. old single track" } })
+          .returning({ id: schema.generation_jobs.id }),
+      );
+      await svc((tx) => tx.insert(schema.generation_steps).values({ job_id: job.id, position: 0, kind: "ambient" }));
+      const olds = await sceneAssets();
+      const { out } = await drive(job.id);
+      expect(out).toEqual({ state: "done" });
+      expect(await sceneAssets()).toHaveLength(0);
+      for (const o of olds) expect(await exists(o.path)).toBe(false);
+      const single = await svc((tx) => tx.select().from(schema.story_assets).where(and(eq(schema.story_assets.story_id, storyId), eq(schema.story_assets.kind, "ambient"))));
+      expect(single).toHaveLength(1);
+      expect(single[0].path).toMatch(new RegExp(`^${storyId}/ambiente-[0-9a-f]{8}\\.mp3$`));
+      expect(await exists(single[0].path)).toBe(true);
+      const [content] = await svc((tx) => tx.select({ p: schema.story_contents.ambient_plan }).from(schema.story_contents).where(eq(schema.story_contents.story_id, storyId)));
+      expect(content.p).toBeNull();
+      expect(audioQueue.at(-1)!.prompt).toContain("old single track");
+    }, 60_000);
   });
 
   it("a leitora grátis (RLS) não lê o texto completo nem os assets de uma história de rascunho gerada; o admin lê", async () => {

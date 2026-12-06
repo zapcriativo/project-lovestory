@@ -49,6 +49,7 @@ import {
 } from "@/lib/db/schema";
 import { orderIntimateImages, sampleCut, storyParagraphs, type ReaderIntimateImage } from "@/lib/story-text";
 import { resolveMainScene, type ReaderMainScene } from "@/lib/ai/intimate";
+import { resolveAmbientTracks, type ReaderAmbientTrack } from "@/lib/ai/ambient";
 import { buildListenReading, parseListenPlan, type ListenReading } from "@/lib/ai/listen";
 import { layoutListenImages, type AdminListenImage } from "@/lib/ai/edit-image";
 
@@ -458,7 +459,7 @@ export type ResolvedStoryAsset = { kind: "image" | "audio" | "ambient"; url: str
  * o ambiente — no leitor ela chega por `musicUrl`, não por `assets`).
  */
 export function readerAssetKind(kind: StoryAssetRow["kind"]): ResolvedStoryAsset["kind"] {
-  return kind === "intimate_image" || kind === "listen_image" ? "image" : kind === "music" ? "ambient" : kind;
+  return kind === "intimate_image" || kind === "listen_image" ? "image" : kind === "music" || kind === "ambient_scene" ? "ambient" : kind;
 }
 
 /**
@@ -471,7 +472,7 @@ export type InlineImageRow = { asset_id: string; source: "text" | "listen"; para
 export type StoryTextFromDb =
   | {
       mode: "full";
-      content: { body: string; main_scene: unknown; listen_plan: unknown };
+      content: { body: string; main_scene: unknown; listen_plan: unknown; ambient_plan: unknown };
       assets: StoryAssetRow[];
       story: { narration_path: string | null; narration_seconds: number | null } | null;
       inline: InlineImageRow[];
@@ -493,7 +494,7 @@ async function readInlineImages(tx: Tx, storyId: string): Promise<InlineImageRow
  */
 export async function readStoryTextFromDb(tx: Tx, storyId: string): Promise<StoryTextFromDb | null> {
   const [content] = await tx
-    .select({ body: story_contents.body, main_scene: story_contents.main_scene, listen_plan: story_contents.listen_plan })
+    .select({ body: story_contents.body, main_scene: story_contents.main_scene, listen_plan: story_contents.listen_plan, ambient_plan: story_contents.ambient_plan })
     .from(story_contents)
     .where(eq(story_contents.story_id, storyId))
     .limit(1);
@@ -579,10 +580,18 @@ export async function getStoryReading(storyId: string): Promise<StoryReading | n
   const resolved: Record<string, ResolvedStoryAsset> = {};
   for (const a of assets) {
     const url = urlFor(a.path);
-    // Música da cena não tem marcador no texto (vai em `musicUrl`); imagem do modo ouvir também não (vai em `listen`).
-    if (url && a.kind !== "music" && a.kind !== "listen_image") resolved[a.id] = { kind: readerAssetKind(a.kind), url, caption: a.caption, ...(a.kind === "intimate_image" ? { intimate: true } : {}) };
+    // Música da cena não tem marcador no texto (vai em `musicUrl`); imagem do modo ouvir também não (vai em `listen`);
+    // faixas do ambiente por trecho vão em `ambientTracks`.
+    if (url && a.kind !== "music" && a.kind !== "listen_image" && a.kind !== "ambient_scene") resolved[a.id] = { kind: readerAssetKind(a.kind), url, caption: a.caption, ...(a.kind === "intimate_image" ? { intimate: true } : {}) };
   }
   const ambient = assets.find((a) => a.kind === "ambient");
+  const ambientTracks = readerAmbientTracks({
+    plan: content.ambient_plan,
+    body: content.body,
+    listenPlan: content.listen_plan,
+    narrationSeconds: story?.narration_path ? (story.narration_seconds ?? null) : null,
+    sceneUrls: new Map(assets.flatMap((a) => (a.kind === "ambient_scene" && urlFor(a.path) ? [[a.id.toLowerCase(), urlFor(a.path)!] as const] : []))),
+  });
   const music = assets.filter((a) => a.kind === "music").sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
   return {
     mode: "full",
@@ -592,6 +601,7 @@ export async function getStoryReading(storyId: string): Promise<StoryReading | n
     narrationUrl: story?.narration_path ? urlFor(story.narration_path) : null,
     narrationSeconds: story?.narration_seconds ?? null,
     ambientUrl: ambient ? urlFor(ambient.path) : null,
+    ambientTracks,
     musicUrl: music ? urlFor(music.path) : null,
     mainScene: resolveMainScene(content.main_scene, storyParagraphs(content.body), story?.narration_path),
     listen: buildListenReading({
@@ -604,6 +614,25 @@ export async function getStoryReading(storyId: string): Promise<StoryReading | n
   };
 }
 
+/** Plano de ambiente + URLs assinadas das faixas → contrato do leitor. null sem plano ou sem nenhuma faixa utilizável. */
+export function readerAmbientTracks(o: { plan: unknown; body: string; listenPlan: unknown; narrationSeconds: number | null; sceneUrls: ReadonlyMap<string, string> }): ReaderAmbientTrack[] | null {
+  const resolved = resolveAmbientTracks(o.plan, storyParagraphs(o.body), {
+    listenPlan: o.listenPlan,
+    narrationSeconds: o.narrationSeconds,
+    isAvailable: (id) => o.sceneUrls.has(id),
+  });
+  if (!resolved) return null;
+  return resolved.map(({ assetId, label, startParagraph, endParagraph, startSeconds, endSeconds, estimated }) => ({
+    url: o.sceneUrls.get(assetId.toLowerCase())!,
+    label,
+    startParagraph,
+    endParagraph,
+    startSeconds,
+    endSeconds,
+    estimated,
+  }));
+}
+
 export type StoryReading =
   | {
       mode: "full";
@@ -614,6 +643,15 @@ export type StoryReading =
       narrationUrl: string | null;
       narrationSeconds: number | null;
       ambientUrl: string | null;
+      /**
+       * Som ambiente por trecho da história (decisão dez/2026): uma faixa em loop para cada trecho, na ordem do texto,
+       * cobrindo o texto todo. null = a história não tem plano por trecho: toca só `ambientUrl` (a faixa única de
+       * antes), como sempre. Com trechos, o player toca o trecho certo pelo tempo da narração (`startSeconds`/
+       * `endSeconds`) ou, só lendo, pelo parágrafo em tela (`startParagraph`/`endParagraph`), com crossfade. Segundos
+       * sempre da narração ATUAL (renarrar ou editar o texto não dessincroniza); `estimated` = proporcionais ao
+       * tamanho do texto. Nunca existe na amostra.
+       */
+      ambientTracks: ReaderAmbientTrack[] | null;
       /**
        * Música instrumental da cena íntima principal (loop), ou null. Toca baixinho por cima do ambiente só
        * durante a cena: fade-in em `mainScene.startSeconds` (ouvindo) ou ao chegar em `startParagraph`
@@ -1036,6 +1074,72 @@ export async function getListenImagesForAdmin(storyId: string): Promise<AdminLis
     const url = urls.get(path);
     return url ? [{ ...image, url }] : [];
   });
+}
+
+/** Um trecho do ambiente como o admin o vê (painel de som ambiente). */
+export type AdminAmbientTrack = {
+  assetId: string;
+  label: string;
+  /** Prompt enviado ao modelo de som (inglês). */
+  prompt: string;
+  /** Parágrafos na numeração de storyParagraphs (ambos inclusive), já relocalizados no texto atual. */
+  startParagraph: number;
+  endParagraph: number;
+  /** Segundos da narração atual (null sem narração); `estimated` = proporcionais ao texto. */
+  startSeconds: number | null;
+  endSeconds: number | null;
+  estimated: boolean;
+  /** URL assinada (1 h) da faixa; null se o arquivo não pôde ser assinado. */
+  url: string | null;
+};
+
+/** Ambiente da história para o admin: por trecho (`tracks`) e/ou a faixa única de antes/upload manual (`legacyUrl`). */
+export type AdminAmbient = {
+  /** Trechos em ordem; null = a história não tem plano por trecho. */
+  tracks: AdminAmbientTrack[] | null;
+  /** Faixa única (kind 'ambient', histórias antigas e upload manual), com URL assinada; null se não há. */
+  legacyUrl: string | null;
+  /** Parágrafos do texto atual. */
+  paragraphs: number;
+};
+
+/**
+ * Admin: o som ambiente da história — trechos do plano (rótulo, parágrafos, segundos, prompt e URL assinada de
+ * cada faixa) e a faixa única legada. A assinatura passa por `signStoryMediaFor` (checa `readable_story_media` no
+ * banco como o admin). Roda como o admin (RLS).
+ */
+export async function getAmbientForAdmin(storyId: string): Promise<AdminAmbient> {
+  const admin = await requireAdmin();
+  const empty: AdminAmbient = { tracks: null, legacyUrl: null, paragraphs: 0 };
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(storyId)) return empty;
+  const data = await withViewer(admin.id, async (tx) => {
+    const [content] = await tx
+      .select({ body: story_contents.body, listen_plan: story_contents.listen_plan, ambient_plan: story_contents.ambient_plan })
+      .from(story_contents)
+      .where(eq(story_contents.story_id, storyId))
+      .limit(1);
+    const assets = await tx
+      .select({ id: story_assets.id, kind: story_assets.kind, path: story_assets.path, created_at: story_assets.created_at })
+      .from(story_assets)
+      .where(and(eq(story_assets.story_id, storyId), inArray(story_assets.kind, ["ambient", "ambient_scene"])));
+    const [story] = await tx.select({ narration_path: stories.narration_path, narration_seconds: stories.narration_seconds }).from(stories).where(eq(stories.id, storyId)).limit(1);
+    return { content, assets, story };
+  });
+  if (!data.content) return empty;
+  const urls = await signStoryMediaFor(admin.id, data.assets.map((a) => a.path));
+  const byId = new Map(data.assets.filter((a) => a.kind === "ambient_scene").map((a) => [a.id.toLowerCase(), a.path] as const));
+  const paragraphs = storyParagraphs(data.content.body);
+  const resolved = resolveAmbientTracks(data.content.ambient_plan, paragraphs, {
+    listenPlan: data.content.listen_plan,
+    narrationSeconds: data.story?.narration_path ? (data.story.narration_seconds ?? null) : null,
+    isAvailable: (id) => byId.has(id),
+  });
+  const legacy = data.assets.filter((a) => a.kind === "ambient").sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+  return {
+    tracks: resolved?.map((t) => ({ ...t, url: urls.get(byId.get(t.assetId.toLowerCase())!) ?? null })) ?? null,
+    legacyUrl: legacy ? (urls.get(legacy.path) ?? null) : null,
+    paragraphs: paragraphs.length,
+  };
 }
 
 /** Admin: modelos da Venice que servem para "Editar imagem" (cache de 10 min; lista fixa se a API falhar). */

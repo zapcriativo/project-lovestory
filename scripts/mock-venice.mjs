@@ -8,6 +8,11 @@ const PORT = Number(process.env.MOCK_VENICE_PORT || 4555);
 const WEBP = "UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAwA0JaQAA3AA/vuUAAA=";
 const MP3 = Buffer.from([0x49, 0x44, 0x33, 0x03, 0, 0, 0, 0, 0, 0, 0xff, 0xfb, 0x90, 0x64, ...new Array(400).fill(0)]);
 const polls = new Map();
+// Análise do ambiente por trecho: quantos trechos devolver e se a resposta vem inválida (muda em /__mock/ambient).
+// Fila de áudio: quais pedidos (por ordem de chegada) devem falhar, e quais queue_id já foram marcados.
+const audioCfg = { failAt: [], seen: 0 };
+const failedQueues = new Set();
+const ambientCfg = { segments: Number(process.env.MOCK_VENICE_AMBIENT_SEGMENTS || 3), fail: process.env.MOCK_VENICE_AMBIENT_FAIL === "1" };
 
 // WAV de "voz" falsa (como o xAI com response_format "wav": 16 bits, mono, 24 kHz): sobra de silêncio no
 // começo e no fim (como o modelo real), tom com duração proporcional ao texto e silêncio para cada
@@ -146,6 +151,20 @@ createServer(async (req, res) => {
   console.log(req.method, path, body.model ?? body.modelId ?? "");
 
   // Controle do mock nos testes (fora da API da Venice): troca o que vem borrado/recusado.
+  if (path === "/__mock/ambient") {
+    if (typeof body.segments === "number") ambientCfg.segments = body.segments;
+    if (typeof body.fail === "boolean") ambientCfg.fail = body.fail;
+    return json(res, { ok: true, ...ambientCfg });
+  }
+  if (path === "/__mock/audio") {
+    // Falha de uma faixa da fila de áudio: `failQueue: [2]` faz o 2º pedido a /audio/queue (contando a partir desta chamada)
+    // responder FAILED ao ser consultado (a fila morre; só enfileirando de novo). `failQueue: []` desliga.
+    if (Array.isArray(body.failQueue)) {
+      audioCfg.failAt = body.failQueue.map(Number);
+      audioCfg.seen = 0;
+    }
+    return json(res, { ok: true, ...audioCfg });
+  }
   if (path === "/__mock/blur") {
     blurLeft = parseBlur(body.spec);
     return json(res, { ok: true, blurLeft });
@@ -205,6 +224,29 @@ createServer(async (req, res) => {
         effects,
       };
       return json(res, { choices: [{ message: { content: JSON.stringify(content) }, finish_reason: "stop" }], cost: { usd: 0.003 } });
+    }
+    if (prompt.includes("Divida o texto em trechos de som ambiente")) {
+      // Análise do ambiente por trecho: MOCK_VENICE_AMBIENT_SEGMENTS (ou POST /__mock/ambient) trechos (padrão 3: bar → rua → quarto), espaçados
+      // por igual, com um deles colado no seguinte para provar a fusão do servidor. MOCK_VENICE_AMBIENT_FAIL=1 devolve
+      // uma resposta sem trechos (prova o plano de 1 trecho com o prompt antigo).
+      const total = [...prompt.matchAll(/^\[(\d+)\] /gm)].length;
+      if (ambientCfg.fail) {
+        console.log("  análise do ambiente: resposta inválida (MOCK_VENICE_AMBIENT_FAIL)");
+        return json(res, { choices: [{ message: { content: "não sei" }, finish_reason: "stop" }], cost: { usd: 0.002 } });
+      }
+      const places = [
+        ["Bar", "busy bar interior at night, low murmur of a distant crowd, soft jazz-free room tone, ice machine hum"],
+        ["Rua à noite", "quiet city street at night, light rain on pavement, distant traffic, steady wind"],
+        ["Quarto", "calm bedroom at night, soft air conditioner hum, rain outside the window, no voices"],
+        ["Praia", "waves rolling on a quiet beach at night, steady sea breeze"],
+        ["Varanda", "balcony in a warm night, crickets, faint distant traffic"],
+      ];
+      const n = Math.max(1, Math.min(places.length, ambientCfg.segments));
+      const segments = Array.from({ length: n }, (_, k) => ({ start_paragraph: Math.floor((total * k) / n), label: places[k][0], prompt: places[k][1] }));
+      // Um trecho minúsculo logo depois do 1º (o servidor funde no vizinho maior).
+      if (n >= 3) segments.splice(1, 0, { start_paragraph: segments[1].start_paragraph - 1, label: "Corredor", prompt: "short corridor room tone" });
+      console.log(`  análise do ambiente: ${segments.length} trechos em ${total} parágrafos`);
+      return json(res, { choices: [{ message: { content: JSON.stringify({ segments }) }, finish_reason: "stop" }], cost: { usd: 0.004 } });
     }
     const listen = prompt.match(/devolva EXATAMENTE (\d+) momentos em "moments".*?parágrafo-alvo: ([\d, ]+)\./s);
     if (listen) {
@@ -326,12 +368,17 @@ createServer(async (req, res) => {
     if (body.force_instrumental !== undefined && body.model !== "elevenlabs-music") return json(res, { error: "force_instrumental not supported" }, 400);
     if (body.loop !== undefined && body.model !== "elevenlabs-sound-effects-v2") return json(res, { error: "loop not supported" }, 400);
     console.log(`  queue model=${body.model} seconds=${body.duration_seconds}${music ? ` música «${String(body.prompt).slice(0, 70)}…»` : ""}`);
-    return json(res, { model: body.model, queue_id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, status: "QUEUED" });
+    const queueId = `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    audioCfg.seen += 1;
+    if (audioCfg.failAt.includes(audioCfg.seen)) failedQueues.add(queueId);
+    return json(res, { model: body.model, queue_id: queueId, status: "QUEUED" });
   }
   if (path === "/audio/retrieve") {
     const count = (polls.get(body.queue_id) ?? 0) + 1;
     polls.set(body.queue_id, count);
     if (count < 2) return json(res, { status: "PROCESSING" });
+    // Pedido marcado em /__mock/audio: processa na 1ª consulta e falha na seguinte (as faixas irmãs ficam prontas na mesma).
+    if (failedQueues.has(body.queue_id)) return json(res, { status: "FAILED", error: "falha simulada pelo mock" });
     // Sonilo devolve M4A (audio/mp4); os demais, MP3. Os bytes são de mentira (ninguém decodifica no servidor).
     res.writeHead(200, { "content-type": /sonilo/.test(body.model ?? "") ? "audio/mp4" : "audio/mpeg" });
     return res.end(MP3);

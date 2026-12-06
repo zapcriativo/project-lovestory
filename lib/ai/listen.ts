@@ -412,6 +412,21 @@ export function parseListenPlan(raw: unknown): ListenPlan | null {
 }
 
 /**
+ * Segundo de início de cada parágrafo: o gravado pela narração (`listen_plan.paragraphSeconds`) se bate com o texto
+ * atual; senão estimado pela proporção do texto sobre `narrationSeconds`; sem nada disso, null. Compartilhado com
+ * o ambiente por trecho (lib/ai/ambient.ts).
+ */
+export function paragraphTiming(plan: ListenPlan | null, paragraphs: readonly string[], narrationSeconds: number | null): { paragraphSeconds: number[] | null; estimated: boolean } {
+  let paragraphSeconds = plan?.paragraphSeconds ?? null;
+  let estimated = plan?.estimated ?? false;
+  if (!paragraphSeconds || paragraphSeconds.length !== paragraphs.length) {
+    paragraphSeconds = narrationSeconds ? estimateParagraphSeconds(paragraphs, narrationSeconds) : null;
+    estimated = paragraphSeconds !== null;
+  }
+  return { paragraphSeconds, estimated };
+}
+
+/**
  * Monta `listen` do leitor: as imagens que já estão no texto (`image` e `intimate_image`, posição do marcador
  * {{asset:id}}) e as `listen_image` de listen_plan, ordenadas por parágrafo (empate: as do texto primeiro).
  * `atSeconds` = paragraphSeconds[paragraph]. Sem listen_plan: só as existentes, com tempos estimados se há
@@ -443,12 +458,7 @@ export function buildListenReading(o: {
   const all = [...inText, ...extra].sort((a, b) => a.paragraph - b.paragraph || a.order - b.order);
   if (!all.length) return null;
 
-  let paragraphSeconds = plan?.paragraphSeconds ?? null;
-  let estimated = plan?.estimated ?? false;
-  if (!paragraphSeconds || paragraphSeconds.length !== paragraphs.length) {
-    paragraphSeconds = o.narrationSeconds ? estimateParagraphSeconds(paragraphs, o.narrationSeconds) : null;
-    estimated = paragraphSeconds !== null;
-  }
+  const { paragraphSeconds, estimated } = paragraphTiming(plan, paragraphs, o.narrationSeconds);
   return {
     images: all.map(({ url, paragraph, intimate }) => ({ url, paragraph, atSeconds: paragraphSeconds?.[paragraph] ?? null, intimate })),
     paragraphSeconds,

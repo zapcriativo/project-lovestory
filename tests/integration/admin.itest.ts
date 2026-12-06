@@ -376,8 +376,9 @@ describe("(d) grátis do mês", () => {
     const full = await as(ids.reader, (tx) => readStoryTextFromDb(tx, s));
     expect(full).toMatchObject({ mode: "full", content: { body: BODY } });
     expect(await admin.unsetFreeMonth(w.id)).toEqual({ ok: true, action: "ended" });
-    const [row] = await svc((tx) => tx.select().from(schema.monthly_free_stories).where(eq(schema.monthly_free_stories.id, w.id)));
-    expect(new Date(row.ends_at).getTime()).toBeLessThanOrEqual(Date.now());
+    // O fim é o `now()` do banco (relógio que o RLS usa), não o do host: comparar no banco evita falso erro por diferença de relógio.
+    const ended = await svc((tx) => tx.execute(sql`select (ends_at <= now()) as ok from public.monthly_free_stories where id = ${w.id}`));
+    expect((ended.rows[0] as { ok: boolean }).ok).toBe(true);
     const sample = await as(ids.reader, (tx) => readStoryTextFromDb(tx, s));
     expect(sample?.mode).toBe("sample"); // voltou à amostra
     expect(sample).not.toHaveProperty("content");
@@ -406,8 +407,10 @@ describe("(e) geração: job, passos, custo, ações 'só X'", () => {
     const steps = await svc((tx) => tx.select().from(schema.generation_steps).where(eq(schema.generation_steps.job_id, jobId)).orderBy(schema.generation_steps.position));
     const kinds = steps.map((s) => s.kind);
     expect(kinds[0]).toBe("bible");
-    expect(kinds).toEqual(expect.arrayContaining(["avatars", "cover", "part_text", "scene_image", "intimate_scene", "intimate_image", "listen_images", "narration", "ambient", "music"]));
+    expect(kinds).toEqual(expect.arrayContaining(["avatars", "cover", "part_text", "scene_image", "intimate_scene", "intimate_image", "listen_images", "narration", "ambient_plan", "ambient", "music"]));
     expect(kinds.indexOf("listen_images")).toBeLessThan(kinds.indexOf("narration"));
+    expect(kinds.indexOf("narration")).toBeLessThan(kinds.indexOf("ambient_plan"));
+    expect(kinds.indexOf("ambient_plan")).toBe(kinds.indexOf("ambient") - 1); // análise do ambiente logo antes das faixas
     expect(steps.map((s) => s.position)).toEqual(steps.map((_, i) => i));
     expect(steps.every((s) => s.status === "pending")).toBe(true);
     void tag;
@@ -483,6 +486,10 @@ describe("(e) geração: job, passos, custo, ações 'só X'", () => {
     const [j2] = await svc((tx) => tx.select().from(schema.generation_jobs).where(eq(schema.generation_jobs.id, amJob)));
     expect(j2.settings).toMatchObject({ ambientOnly: true, ambient: true, images: false, narration: false });
     expect(String((j2.settings as { ambientPrompt?: string }).ambientPrompt).length).toBeGreaterThan(5);
+    // Ambiente por trecho: análise do texto e depois as faixas.
+    const amSteps = await svc((tx) => tx.select().from(schema.generation_steps).where(eq(schema.generation_steps.job_id, amJob)).orderBy(schema.generation_steps.position));
+    expect(amSteps.map((x) => [x.position, x.kind])).toEqual([[0, "ambient_plan"], [1, "ambient"]]);
+    expect(am.ok && am.maxSegments).toBe(5);
     expect((await ambient.generateAmbient(story))).toMatchObject({ ok: true, jobId: amJob });
 
     // Música da cena: sem análise, usa a bíblia da geração e cria intimate_scene antes de music.
@@ -563,6 +570,18 @@ describe("(f) mídia: upload/remoção de assets e capa (armazenamento em memór
     expect(second).toHaveLength(1);
     expect(second[0].id).not.toBe(first[0].id);
     expect(legacyMemoryObjects().has(`story-media/${first[0].path}`)).toBe(false); // antigo apagado
+
+    // Ambiente por trecho (plano + faixas ambient_scene) sai junto quando o admin sobe um ambiente manual: não mistura.
+    const scenePath = `${story}/ambiente-1-itest.mp3`;
+    await svc(async (tx) => {
+      const [track] = await tx.insert(schema.story_assets).values({ story_id: story, kind: "ambient_scene", path: scenePath }).returning({ id: schema.story_assets.id });
+      await tx.insert(schema.story_contents).values({ story_id: story, body: "x" }).onConflictDoNothing({ target: schema.story_contents.story_id });
+      await tx.update(schema.story_contents).set({ ambient_plan: { segments: [{ startParagraph: 0, endParagraph: 0, startAnchor: "x", label: "Bar", prompt: "p", assetId: track.id }] } }).where(eq(schema.story_contents.story_id, story));
+    });
+    await admin.uploadStoryAsset(null, fd({ story_id: story, purpose: "ambient", file: mp3() as unknown as string }));
+    expect(await svc((tx) => tx.select().from(schema.story_assets).where(and(eq(schema.story_assets.story_id, story), eq(schema.story_assets.kind, "ambient_scene"))))).toHaveLength(0);
+    expect((await svc((tx) => tx.select({ p: schema.story_contents.ambient_plan }).from(schema.story_contents).where(eq(schema.story_contents.story_id, story))))[0].p).toBeNull();
+    expect(await svc((tx) => tx.select().from(schema.story_assets).where(and(eq(schema.story_assets.story_id, story), eq(schema.story_assets.kind, "ambient"))))).toHaveLength(1);
 
     expect(await admin.uploadStoryAsset(null, fd({ story_id: story, purpose: "narration", file: mp3() as unknown as string }))).toEqual({ success: "Narração enviada." });
     const [st] = await svc((tx) => tx.select().from(schema.stories).where(eq(schema.stories.id, story)));

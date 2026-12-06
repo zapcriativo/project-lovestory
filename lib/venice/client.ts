@@ -2,11 +2,11 @@ import "server-only";
 import { COVER_NEGATIVE_PROMPT } from "@/lib/venice/cover-prompt";
 import { DEFAULT_INTIMATE_EDIT_MODEL, DEFAULT_INTIMATE_IMAGE_MODEL, DEFAULT_SCENE_IMAGE_MODEL, DEFAULT_TEXT_MODEL } from "@/lib/ai/models";
 import { DEFAULT_TTS_MODEL, defaultNarratorVoice, isMultiVoiceModel, ttsLanguageFor } from "@/lib/ai/voices";
-import { VeniceBlurredError, VeniceError } from "@/lib/venice/errors";
+import { VeniceAudioFailedError, VeniceBlurredError, VeniceError } from "@/lib/venice/errors";
 import { readRateLimit, retryAfterMs, type RateLimitState } from "@/lib/venice/rate-limit";
 import { DEFAULT_MUSIC_MODEL, DEFAULT_MUSIC_SECONDS, musicSpec } from "@/lib/ai/music";
 
-export { DEFAULT_TTS_MODEL, isMultiVoiceModel, VeniceBlurredError, VeniceError };
+export { DEFAULT_TTS_MODEL, isMultiVoiceModel, VeniceAudioFailedError, VeniceBlurredError, VeniceError };
 export type { RateLimitState };
 
 // Cliente da API da Venice: texto, imagem, voz e áudio (fila assíncrona).
@@ -424,7 +424,7 @@ export async function retrieveAudio(queueId: string, model: string = veniceModel
   const type = res.headers.get("content-type") ?? "";
   if (type.includes("application/json")) {
     const json = (await res.json()) as { status?: string; error?: string };
-    if (json.status && /fail|error/i.test(json.status)) throw new VeniceError(`Falha ao gerar áudio: ${json.error ?? json.status}`, 200);
+    if (json.status && /fail|error/i.test(json.status)) throw new VeniceAudioFailedError(json.error ?? json.status);
     return null;
   }
   return { data: Buffer.from(await res.arrayBuffer()), mime: type.split(";")[0] || "audio/mpeg" };

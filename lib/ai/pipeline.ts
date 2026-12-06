@@ -27,6 +27,7 @@ import {
   parseJsonLoose,
   queueAudio,
   retrieveAudio,
+  VeniceAudioFailedError,
   speechWithRateLimit,
   isMultiVoiceModel,
   TTS_MAX_CHARS,
@@ -100,13 +101,15 @@ import {
 } from "@/lib/ai/narration";
 import { ensureStoryVoices } from "@/lib/ai/voice-cast";
 import { ambientCostUsd, hasIntimateMedia, imageCostUsd, listenImagesCostUsd, ttsRequestsCostUsd } from "@/lib/ai/estimate";
-import { buildAmbientPrompt } from "@/lib/ai/ambient";
+import { AMBIENT_MAX_SEGMENTS, AMBIENT_PARAGRAPH_CLIP, buildAmbientPrompt, normalizeAmbientPlan, type AmbientPlan, type AmbientSegment } from "@/lib/ai/ambient";
 import { sceneImageFraction, sceneImagePart } from "@/lib/ai/length";
 import { matchAvatarPaths, MAX_CAST_STORIES, nextFreeSlug, reconcileCast, slugify, type CastCharacter } from "@/lib/ai/cast";
 import { actForImage, actForPose, defaultActs, MAX_ACTS, normalizeActs, preferredPosesForImages, posesForActs } from "@/lib/ai/acts";
 import { drawActReferenceImage, loadActReferencePaths } from "@/lib/ai/act-reference-files";
 import { buildSceneLook, cleanLookField } from "@/lib/ai/scene-look";
 import {
+  ambientPlanPrompt,
+  ambientPlanSchema,
   bibleSchema,
   biblePrompt,
   intimateScenePrompt,
@@ -127,7 +130,7 @@ import {
 // Pipeline de geração de uma história completa: primeiro o texto — bíblia (roteiro em partes) → texto em partes
 // internas (juntas num texto único a cada passo) → análise da cena íntima —, depois as imagens — avatares das
 // personagens novas → capa → imagem de cena → imagens íntimas → imagens do modo ouvir — e o áudio — narração única
-// com várias vozes → som ambiente → música da cena (ordem em generationStepKinds). Cada passo é curto e idempotente o bastante para ser chamado de novo. Quem dirige é
+// com várias vozes → análise do ambiente → som ambiente por trecho → música da cena (ordem em generationStepKinds). Cada passo é curto e idempotente o bastante para ser chamado de novo. Quem dirige é
 // a página do admin (um passo por chamada), o que funciona em hospedagem serverless sem fila própria.
 // Fechou a aba? Ao voltar, continua. Passos longos (narração) avançam em lotes e se retomam sozinhos.
 
@@ -145,8 +148,8 @@ const MEDIA_BUCKET = "story-media";
  *          todas as intensidades, com imagens, narração ou ambiente);
  *   imagens: avatares das personagens novas → capa → imagem de cena → imagens íntimas (1 na leve; 1 por ato na
  *          média/intensa; usam os avatares como base no Qwen) → imagens do modo ouvir (com imagens e narração);
- *   áudio: narração (sons de prazer da cena íntima, marcação da cena e tempo de cada parágrafo) → ambiente → música
- *          da cena (com ambiente; só se a análise achar a cena).
+ *   áudio: narração (sons de prazer da cena íntima, marcação da cena e tempo de cada parágrafo) → análise do ambiente (trechos
+ *          por lugar) → ambiente (uma faixa por trecho) → música da cena (com ambiente; só se a análise achar a cena).
  * Dependências: tudo depende da bíblia; a capa usa a bíblia; a imagem de cena usa as partes; as íntimas usam a análise,
  * a imagem de cena (para ficar longe dela) e os avatares; o modo ouvir usa o texto com os marcadores das imagens
  * anteriores; a narração vem depois das imagens do modo ouvir (grava o tempo exato de cada parágrafo no listen_plan).
@@ -168,6 +171,7 @@ export function generationStepKinds(settings: Pick<GenerationSettings, "images" 
   // Imagens do modo ouvir (~1 por minuto, 1:1): só com imagens E narração (sem áudio não há modo ouvir).
   if (settings.images && settings.narration) steps.push({ kind: "listen_images", part_number: null });
   if (settings.narration) steps.push({ kind: "narration", part_number: null });
+  if (settings.ambient) steps.push({ kind: "ambient_plan", part_number: null });
   if (settings.ambient) steps.push({ kind: "ambient", part_number: null });
   if (settings.ambient && intimate) steps.push({ kind: "music", part_number: null });
   return steps;
@@ -388,9 +392,10 @@ export async function createMusicJob(input: { storyId: string; userId: string })
 }
 
 /**
- * Gera (de novo) só o som ambiente de uma história existente: uma geração com um único passo `ambient`,
- * acompanhada pela mesma página do admin (/admin/gerar/<jobId>). O ambiente anterior só é trocado (e
- * apagado) quando o novo fica pronto. Roda como a admin `input.userId` (RLS).
+ * Gera (de novo) só o som ambiente de uma história existente, por trecho: uma geração com dois passos, `ambient_plan`
+ * (a IA divide o texto por lugar) e `ambient` (uma faixa por trecho), acompanhada pela mesma página do admin
+ * (/admin/gerar/<jobId>). O ambiente anterior (único ou por trecho) só é trocado (e apagado) quando o novo fica pronto.
+ * Roda como a admin `input.userId` (RLS).
  */
 export async function createAmbientJob(input: { storyId: string; userId: string }) {
   const db = viewerDb(input.userId);
@@ -404,7 +409,9 @@ export async function createAmbientJob(input: { storyId: string; userId: string 
     const pending = running.find((j) => (j.settings as { ambientOnly?: boolean } | null)?.ambientOnly);
     if (pending) return { jobId: pending.id, reused: true };
 
+    // Prompt de um trecho só, usado se a análise do texto falhar.
     const ambientPrompt = buildAmbientPrompt(await storySoundContext(tx, input.storyId));
+    const { textModel } = await storyIntensity(tx, input.storyId);
     const settings: GenerationSettings = {
       targetMinutes: story.target_minutes ?? 0,
       parts: 0,
@@ -415,6 +422,7 @@ export async function createAmbientJob(input: { storyId: string; userId: string 
       ambient: true,
       ambientOnly: true,
       ambientPrompt,
+      ...(textModel ? { textModel } : {}),
     };
     const [job] = await tx
       .insert(generation_jobs)
@@ -425,7 +433,10 @@ export async function createAmbientJob(input: { storyId: string; userId: string 
         settings: { ...settings, models: { sfx: veniceModels.sfx() } },
       })
       .returning({ id: generation_jobs.id });
-    await tx.insert(generation_steps).values({ job_id: job.id, position: 0, kind: "ambient" });
+    await tx.insert(generation_steps).values([
+      { job_id: job.id, position: 0, kind: "ambient_plan" },
+      { job_id: job.id, position: 1, kind: "ambient" },
+    ]);
     return { jobId: job.id, reused: false };
   });
 }
@@ -567,6 +578,8 @@ async function executeStep(db: DbRunner, userId: string, job: Job, step: Step): 
       return runListenImages(db, job, bible, settings, storyId, step);
     case "narration":
       return runNarrationStep(db, settings, storyId, step);
+    case "ambient_plan":
+      return runAmbientPlan(db, settings, storyId);
     case "ambient":
       return runAmbient(db, job, storyId, step);
     case "music":
@@ -2220,10 +2233,219 @@ async function runListenImages(db: DbRunner, job: Job, bible: Bible | null, sett
   };
 }
 
+/**
+ * Análise do ambiente (todas as intensidades): uma chamada barata à IA de texto lê o texto pronto (parágrafos
+ * numerados, cortados) e o cenário da bíblia e divide a história em até AMBIENT_MAX_SEGMENTS trechos por lugar,
+ * cada um com o nome (pt-BR) e a descrição do som de fundo (inglês). normalizeAmbientPlan liga os trechos, funde os
+ * pequenos e limpa os prompts (nunca texto sexual nem voz). Se a IA falhar ou vier inválida, NADA quebra: um trecho
+ * só, com o prompt de antes (`ambient_prompt` da parte 1, cenário ou sinopse). Não altera o texto nem grava mídia:
+ * o resultado vai para o passo `ambient`.
+ */
+async function runAmbientPlan(db: DbRunner, settings: GenerationSettings, storyId: string): Promise<Executed> {
+  const prep = await db(async (tx) => {
+    const [content] = await tx.select({ body: story_contents.body }).from(story_contents).where(eq(story_contents.story_id, storyId)).limit(1);
+    return { body: content?.body ?? "", context: await storySoundContext(tx, storyId) };
+  });
+  const paragraphs = storyParagraphs(prep.body);
+  if (!paragraphs.length) throw new Error("A história ainda não tem texto para analisar.");
+
+  const clip = (t: string) => (t.length > AMBIENT_PARAGRAPH_CLIP ? t.slice(0, AMBIENT_PARAGRAPH_CLIP) + "…" : t);
+  let raw: unknown = null;
+  let costUsd = 0;
+  let aiError: string | undefined;
+  try {
+    const answer = await chat(ambientPlanPrompt({ paragraphs: paragraphs.map(clip), setting: prep.context.setting ?? "", maxSegments: AMBIENT_MAX_SEGMENTS }), {
+      jsonSchema: ambientPlanSchema,
+      maxTokens: 2000,
+      temperature: 0.2,
+      model: settings.textModel,
+      disableThinking: true,
+    });
+    costUsd = answer.costUsd;
+    raw = parseJsonLoose(answer.content);
+  } catch (e) {
+    aiError = publicErrorMessage(e, "A análise do ambiente falhou.");
+  }
+  const draft = normalizeAmbientPlan(raw, paragraphs, settings.ambientPrompt || buildAmbientPrompt(prep.context));
+  return {
+    result: { segments: draft.segments, fallback: draft.fallback, paragraphs: paragraphs.length, ...(aiError ? { aiError } : {}) },
+    costUsd,
+  };
+}
+
+/** Plano de trechos do passo `ambient_plan` desta geração (null se não rodou, foi pulado ou o resultado é inválido). */
+async function ambientPlanOfJob(db: DbRunner, jobId: string): Promise<AmbientSegment[] | null> {
+  const [row] = await db((tx) =>
+    tx
+      .select({ result: generation_steps.result })
+      .from(generation_steps)
+      .where(and(eq(generation_steps.job_id, jobId), eq(generation_steps.kind, "ambient_plan"), eq(generation_steps.status, "done")))
+      .limit(1),
+  );
+  const list = (row?.result as { segments?: unknown } | null)?.segments;
+  if (!Array.isArray(list) || !list.length) return null;
+  const ok = (x: unknown): x is AmbientSegment =>
+    !!x && typeof x === "object" && typeof (x as AmbientSegment).prompt === "string" && typeof (x as AmbientSegment).startParagraph === "number" && typeof (x as AmbientSegment).endParagraph === "number";
+  return list.every(ok) ? (list as AmbientSegment[]) : null;
+}
+
+/** Progresso do passo `ambient` por trecho (generation_steps.result) entre as chamadas. */
+type AmbientTrackProgress = {
+  segment: AmbientSegment;
+  /** Id do pedido na fila da Venice (uma fila por trecho, todas de uma vez). Vazio: o pedido nem chegou a ser enfileirado. */
+  queueId: string;
+  /** Arquivo já salvo no Storage (retoma sem baixar nem subir de novo). */
+  path?: string;
+  /** A fila da Venice falhou ou nem aceitou o pedido: só esta faixa é refeita na próxima tentativa. */
+  dead?: boolean;
+};
+type AmbientProgress = {
+  tracks: AmbientTrackProgress[];
+  seconds: number;
+  /** Pedidos já feitos à Venice neste passo, somando as tentativas (um pedido refeito conta de novo). */
+  queued?: number;
+  /** Quantos desses pedidos já entraram no custo da geração (numa falha, o gasto até ali é somado na hora). */
+  charged?: number;
+};
+
+const ambientProgressOf = (result: unknown): AmbientProgress | null => {
+  const r = result as Partial<AmbientProgress> | null;
+  return r && Array.isArray(r.tracks) && r.tracks.length ? (r as AmbientProgress) : null;
+};
+
+const ambientExt = (mime: string) => (mime.includes("wav") ? "wav" : mime.includes("ogg") ? "ogg" : "mp3");
+
+/** Arquivos do ambiente por trecho que o passo já salvou no Storage (nenhum fica órfão se o passo for abandonado). */
+const ambientProgressFiles = (result: unknown): string[] => (ambientProgressOf(result)?.tracks ?? []).flatMap((t) => (t.path ? [t.path] : []));
+
+/** Pular/cancelar um passo `ambient` com faixas já salvas: apaga os arquivos (o ambiente antigo continua como estava). */
+export async function discardAmbientProgress(result: unknown) {
+  await removeQuietly(storage(MEDIA_BUCKET), ambientProgressFiles(result));
+}
+
+/**
+ * Som ambiente por trecho. Lê o plano do passo `ambient_plan` e enfileira UMA faixa por trecho na Venice, todas de
+ * uma vez (cada `queue_id` fica no `result` do passo; `external_id` guarda o da primeira). Cada chamada seguinte
+ * consulta as filas e salva no Storage (`ambiente-<n>-<id>.<ext>`) as faixas que ficaram prontas, e responde "waiting"
+ * até todas voltarem. Só então, numa transação só, registra as faixas (`story_assets.kind = 'ambient_scene'`), grava o
+ * plano em `story_contents.ambient_plan` (com o `assetId` de cada uma) e apaga o ambiente anterior (`ambient` e
+ * `ambient_scene` velhos) — se algo falhar antes disso, o ambiente antigo continua tocando. Custo = soma das faixas.
+ *
+ * Falha no meio (uma fila da Venice que morre, upload, registro): o que já está pago e pronto NÃO se perde. As faixas
+ * salvas e os `queueId` ficam no `result` do passo e o custo gasto até ali vai para o job (SpentError). "Tentar de
+ * novo" só enfileira de novo as faixas que realmente falharam (`dead`) e reaproveita o resto; se o plano mudou, ou o
+ * passo é pulado/cancelado, os arquivos salvos são apagados (`discardAmbientProgress`).
+ * Sem plano (geração antiga em andamento): faixa única como antes (`runAmbientSingle`).
+ */
 async function runAmbient(db: DbRunner, job: Job, storyId: string, step: Step): Promise<Executed> {
+  const media = storage(MEDIA_BUCKET);
+  const progress = ambientProgressOf(step.result);
+  if (step.external_id && !progress) return runAmbientSingle(db, job, storyId, step); // fila antiga, de uma faixa só
+
+  const snapshot = (tracks: AmbientTrackProgress[], seconds: number, queued: number, charged: number): AmbientProgress => ({ tracks, seconds, queued, charged });
+  const unitUsd = (seconds: number) => ambientCostUsd(seconds);
+
+  if (!step.external_id) {
+    const plan = await ambientPlanOfJob(db, job.id);
+    if (!plan) return runAmbientSingle(db, job, storyId, step);
+    // Nova tentativa depois de uma falha: aproveita o que já está pronto, se for do mesmo plano.
+    const reusable = progress && progress.tracks.length === plan.length && progress.tracks.every((t, i) => t.segment.prompt === plan[i].prompt);
+    if (progress && !reusable) await removeQuietly(media, ambientProgressFiles(progress));
+    const seconds = reusable ? progress.seconds : veniceModels.sfxSeconds();
+    let queued = reusable ? (progress.queued ?? progress.tracks.length) : 0;
+    const charged = reusable ? (progress.charged ?? 0) : 0;
+    const tracks: AmbientTrackProgress[] = plan.map((segment, i) => (reusable && !progress.tracks[i].dead ? { ...progress.tracks[i], segment } : { segment, queueId: "", dead: true }));
+    const todo = tracks.flatMap((t, i) => (t.dead ? [i] : []));
+    const results = await Promise.allSettled(todo.map((i) => queueAudio(plan[i].prompt, seconds)));
+    let firstError: unknown;
+    results.forEach((r, k) => {
+      if (r.status === "fulfilled") {
+        tracks[todo[k]] = { segment: plan[todo[k]], queueId: r.value };
+        queued += 1;
+      } else firstError ??= r.reason;
+    });
+    if (firstError !== undefined) {
+      // Alguns pedidos entraram na fila (e foram cobrados): ficam guardados; só os que falharam serão refeitos.
+      const unbilled = (queued - charged) * unitUsd(seconds);
+      throw new SpentError(publicErrorMessage(firstError, "Falha ao enfileirar o som ambiente."), unbilled, snapshot(tracks, seconds, queued, queued));
+    }
+    await db((tx) =>
+      tx
+        .update(generation_steps)
+        .set({ status: "waiting", external_id: tracks[0].queueId, result: snapshot(tracks, seconds, queued, charged) })
+        .where(eq(generation_steps.id, step.id)),
+    );
+    return "waiting";
+  }
+
+  const { seconds } = progress!;
+  const tracks = progress!.tracks.map((t) => ({ ...t }));
+  const queued = progress!.queued ?? tracks.length;
+  const charged = progress!.charged ?? 0;
+  const spent = () => (queued - charged) * unitUsd(seconds);
+  const save = () => db((tx) => tx.update(generation_steps).set({ result: snapshot(tracks, seconds, queued, charged) }).where(eq(generation_steps.id, step.id)));
+  let firstError: unknown;
+  for (let i = 0; i < tracks.length; i++) {
+    if (tracks[i].path || tracks[i].dead) continue;
+    try {
+      const audio = await retrieveAudio(tracks[i].queueId);
+      if (!audio) continue;
+      const path = `${storyId}/ambiente-${i + 1}-${randomUUID().slice(0, 8)}.${ambientExt(audio.mime)}`;
+      const { error } = await media.upload(path, audio.data, { contentType: audio.mime });
+      if (error) throw new Error("Falha ao salvar o som ambiente.");
+      tracks[i] = { ...tracks[i], path };
+      await save();
+    } catch (e) {
+      // Fila morta: só esta faixa será refeita. Falha de rede/upload: o mesmo queueId volta a ser consultado.
+      if (e instanceof VeniceAudioFailedError) tracks[i] = { ...tracks[i], dead: true };
+      firstError ??= e;
+    }
+  }
+  if (firstError !== undefined) {
+    // As faixas já salvas e os pedidos pagos ficam no passo; o custo gasto até aqui entra no job.
+    throw new SpentError(publicErrorMessage(firstError, "Falha ao gerar o som ambiente."), spent(), snapshot(tracks, seconds, queued, queued));
+  }
+  if (tracks.some((t) => !t.path)) return "waiting";
+
+  // Todas prontas: registra as novas, grava o plano e só então apaga o ambiente anterior.
+  let olds: { id: string; path: string }[];
+  try {
+    olds = await db(async (tx) => {
+      const previous = await tx
+        .select({ id: story_assets.id, path: story_assets.path })
+        .from(story_assets)
+        .where(and(eq(story_assets.story_id, storyId), inArray(story_assets.kind, ["ambient", "ambient_scene"])));
+      const inserted = await tx
+        .insert(story_assets)
+        .values(tracks.map((t) => ({ story_id: storyId, kind: "ambient_scene" as const, path: t.path!, caption: `Som ambiente: ${t.segment.label}` })))
+        .returning({ id: story_assets.id, path: story_assets.path });
+      const idOf = new Map(inserted.map((a) => [a.path, a.id]));
+      const plan: AmbientPlan = { segments: tracks.map((t) => ({ ...t.segment, assetId: idOf.get(t.path!) })) };
+      const updated = await tx.update(story_contents).set({ ambient_plan: plan }).where(eq(story_contents.story_id, storyId)).returning({ story_id: story_contents.story_id });
+      if (!updated.length) throw new Error("A história não tem texto.");
+      if (previous.length) await tx.delete(story_assets).where(inArray(story_assets.id, previous.map((o) => o.id)));
+      return previous;
+    });
+  } catch {
+    // Faixas pagas e salvas ficam guardadas: "Tentar de novo" só refaz o registro (o ambiente antigo segue tocando).
+    throw new SpentError("Falha ao registrar o som ambiente.", spent(), snapshot(tracks, seconds, queued, queued));
+  }
+  await removeQuietly(media, olds.map((o) => o.path));
+  await Promise.all(tracks.map((t) => completeAudio(t.queueId)));
+  return {
+    result: { tracks: tracks.map((t) => ({ path: t.path, label: t.segment.label, prompt: t.segment.prompt, startParagraph: t.segment.startParagraph, endParagraph: t.segment.endParagraph })), seconds, count: tracks.length, queued },
+    costUsd: spent(),
+  };
+}
+
+/**
+ * Faixa única de ambiente (modelo anterior): usado por gerações antigas que ainda estavam em andamento e sem o passo
+ * `ambient_plan`. Prompt montado na criação do job (generateAmbient de antes) ou da parte 1. Grava `ambient` e apaga o
+ * anterior (e qualquer plano por trecho: não pode misturar os dois).
+ */
+async function runAmbientSingle(db: DbRunner, job: Job, storyId: string, step: Step): Promise<Executed> {
   const settings = job.settings as unknown as GenerationSettings;
   if (!step.external_id) {
-    // Só ambiente (generateAmbient): prompt montado na criação do job. Geração completa: da parte 1.
     const prompt = settings.ambientPrompt || buildAmbientPrompt({ partPrompt: (await partResults(db, job.id)).get(1)?.ambient_prompt });
     const queueId = await queueAudio(prompt, veniceModels.sfxSeconds());
     await db((tx) =>
@@ -2238,8 +2460,7 @@ async function runAmbient(db: DbRunner, job: Job, storyId: string, step: Step): 
   const audio = await retrieveAudio(step.external_id);
   if (!audio) return "waiting";
 
-  const ext = audio.mime.includes("wav") ? "wav" : audio.mime.includes("ogg") ? "ogg" : "mp3";
-  const path = `${storyId}/ambiente-${randomUUID().slice(0, 8)}.${ext}`;
+  const path = `${storyId}/ambiente-${randomUUID().slice(0, 8)}.${ambientExt(audio.mime)}`;
   const media = storage(MEDIA_BUCKET);
   const { error } = await media.upload(path, audio.data, { contentType: audio.mime });
   if (error) throw new Error("Falha ao salvar o som ambiente.");
@@ -2251,8 +2472,9 @@ async function runAmbient(db: DbRunner, job: Job, storyId: string, step: Step): 
       const previous = await tx
         .select({ id: story_assets.id, path: story_assets.path })
         .from(story_assets)
-        .where(and(eq(story_assets.story_id, storyId), eq(story_assets.kind, "ambient")));
+        .where(and(eq(story_assets.story_id, storyId), inArray(story_assets.kind, ["ambient", "ambient_scene"])));
       await tx.insert(story_assets).values({ story_id: storyId, kind: "ambient", path, caption: "Som ambiente" });
+      await tx.update(story_contents).set({ ambient_plan: null }).where(eq(story_contents.story_id, storyId));
       if (previous.length) await tx.delete(story_assets).where(inArray(story_assets.id, previous.map((o) => o.id)));
       return previous;
     });

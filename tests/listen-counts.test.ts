@@ -67,7 +67,7 @@ describe("ordem da geração: texto primeiro, mídia depois", () => {
     expect(kinds).toEqual([
       "bible", "part_text", "part_text", "intimate_scene",
       "avatars", "cover", "scene_image", "intimate_image", "listen_images",
-      "narration", "ambient", "music",
+      "narration", "ambient_plan", "ambient", "music",
     ]);
   });
   it("sem imagens: capa logo depois do texto; sem narração: sem modo ouvir", () => {
