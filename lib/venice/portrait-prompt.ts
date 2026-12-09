@@ -1,4 +1,4 @@
-import { COVER_ART_DIRECTION } from "@/lib/venice/cover-prompt";
+import { PORTRAIT_STYLE } from "@/lib/ai/art-direction";
 
 // Retrato de perfil (círculo 1:1) das personagens. Mesma direção de arte das capas,
 // mas em busto, sem cenas sugestivas: só adultos, vestidos, sem nudez.
@@ -14,10 +14,16 @@ export type PortraitInput =
   | ({ kind: "individual" } & PortraitSubject)
   | { kind: "couple"; name: string; members: PortraitSubject[] };
 
-// Reaproveita a paleta e o acabamento das capas; troca o enquadramento vertical de capa por busto 1:1.
-const ART_STYLE = COVER_ART_DIRECTION.replace("Vertical book cover illustration, portrait composition.", "")
-  .replace("in a suggestive, narrative scene that conveys intimacy and closeness — never a generic pose.", "in a natural, expressive pose.")
-  .trim();
+// Mesma linguagem das cenas e das íntimas (aquarela com textura natural), em busto 1:1 sobre fundo liso. A paleta do
+// avatar é neutra e fixa (fundo de papel aquarelado escuro): o avatar é da PERSONAGEM, que aparece em várias histórias,
+// e é base das imagens íntimas, então não muda com a paleta de cada história.
+const ART_STYLE = [
+  PORTRAIT_STYLE,
+  "Characters with emotion and personality, in a natural, expressive pose.",
+  "Enough contrast to read well at small thumbnail size.",
+  "All characters are clearly adults. Tasteful and sensual, fully clothed or implied, no explicit nudity.",
+  "No text, no letters, no title, no watermark.",
+].join(" ");
 
 function describe(s: PortraitSubject) {
   const age = s.age ? `${s.age}-year-old adult, ` : "adult, ";
@@ -36,7 +42,7 @@ export function buildPortraitPrompt(input: PortraitInput): string {
   return [
     framing,
     ART_STYLE,
-    "Simple dark plum or wine background with soft rim light, shallow depth. Fully clothed, no nudity, tasteful. Only adults.",
+    "Plain muted dark watercolor wash as the background, bare paper showing at the edges, soft side light, shallow depth. Fully clothed, no nudity, tasteful. Only adults.",
     subject,
   ].join("\n");
 }

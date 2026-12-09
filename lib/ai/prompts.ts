@@ -5,6 +5,7 @@ import { INTENSA_ARC, intensaArcWords, intensaPartWords, sceneImagePart } from "
 import { INTIMATE_POSES, poseCatalogText } from "@/lib/ai/poses";
 import { actsForPart, actsIdList, actsPromptList, getAct, MAX_ACTS, posesForAct } from "@/lib/ai/acts";
 import { sanitizeIntimateField, sanitizeIntimateScene } from "@/lib/venice/intimate-prompt";
+import { NATURAL_IMPERFECTION, WATERCOLOR_STYLE, compositionSentence, paletteSentence } from "@/lib/ai/art-direction";
 
 export type Intensity = "leve" | "media" | "intensa";
 
@@ -31,6 +32,11 @@ export type GenerationSettings = {
    * imagens íntimas combinam com eles. Ausente (jobs antigos e gerações só de mídia): sem atos definidos.
    */
   acts?: string[];
+  /**
+   * Paleta / direção de arte da história (inglês, opcional), vinda do formulário: usada como está nas imagens (ex.: para
+   * manter a paleta numa série). Vazia, a IA deriva da bíblia (lugar e clima) e grava em `stories.art_direction`.
+   */
+  artDirection?: string;
   /** Geração só de narração (renarrar a história inteira com as vozes atuais). */
   narrationOnly?: boolean;
   /** Geração só do som ambiente de uma história existente (generateAmbient). */
@@ -50,6 +56,11 @@ export type Bible = {
   tags: string[];
   setting: string;
   tone: string;
+  /**
+   * Paleta / direção de arte das imagens da história (inglês): cores com nome de pigmento e a luz do lugar, derivadas do
+   * cenário e do clima. Ausente em bíblias antigas (as imagens caem na paleta antiga).
+   */
+  art_direction?: string;
   characters: {
     name: string;
     age: number;
@@ -75,6 +86,8 @@ export type PartDraft = {
   image_outfit?: string;
   /** Lugar exato, hora do dia e luz do momento ilustrado, em inglês. Ausente em partes antigas. */
   image_place?: string;
+  /** Objetos concretos da passagem ilustrada, em inglês (caderno, faiança, vapor nos canos…). Ausente em partes antigas. */
+  image_props?: string;
 };
 
 const INTENSITY_GUIDE: Record<Intensity, string> = {
@@ -197,6 +210,11 @@ Devolva JSON com:
 - "tags": slugs escolhidos SOMENTE desta lista: ${tagSlugs.join(", ")}. Inclua ao menos uma representação, um estilo e exatamente uma intensidade${chosenTags.length ? ", mais todas as tags escolhidas pelo editor" : ""}.
 - "setting": cidade/lugar e época.
 - "tone": tom e estilo da narração (pessoa do narrador, ritmo).
+- "art_direction": em INGLÊS, a paleta e a direção de arte das ILUSTRAÇÕES em aquarela desta história, derivadas do LUGAR e do CLIMA (não use uma paleta romântica padrão de vinho/ameixa/âmbar): 4 a 6 cores com nome de pigmento e onde aparecem, mais a luz típica do lugar. Ex.: Santos, armazém no porto → "sea-mist blues, oxidized rust, dull teal, sun-bleached cream, flat grey-white morning light off the water"; Lille no inverno → "rain greys, wet ochre, brick red, slate blue, pale diffuse daylight"; Detroit → "snow blue, tungsten yellow, steel grey, soot black, cold fluorescent and street light". Uma frase só.${
+    settings.artDirection?.trim()
+      ? ` O editor JÁ definiu a direção de arte (use-a, sem trocar as cores): ${settings.artDirection.trim()}`
+      : ""
+  }
 - "characters": 2 a ${maxCharacters} personagens com "name", "age" (18 ou mais), "description" (personalidade, desejo, conflito nesta história), "visual" (traços FIXOS da aparência em INGLÊS, para ilustração consistente: idade aparente, tom de pele, cabelo, olhos, corpo, marcas; NÃO inclua roupa, calçado nem acessórios, porque o figurino muda a cada cena) e "existing_slug" (slug do elenco existente, ou null se for personagem nova).
 - "cover_brief": em INGLÊS, a cena da capa: personagens (aparência), lugar, momento, luz. Sem texto na imagem.
 - "cover_alt": descrição da capa em português para leitores de tela (até 150 caracteres).
@@ -210,7 +228,7 @@ export const bibleSchema = {
   schema: {
     type: "object",
     additionalProperties: false,
-    required: ["title", "subtitle", "synopsis", "tags", "setting", "tone", "characters", "cover_brief", "cover_alt", "parts"],
+    required: ["title", "subtitle", "synopsis", "tags", "setting", "tone", "art_direction", "characters", "cover_brief", "cover_alt", "parts"],
     properties: {
       title: { type: "string" },
       subtitle: { type: "string" },
@@ -218,6 +236,7 @@ export const bibleSchema = {
       tags: { type: "array", items: { type: "string" } },
       setting: { type: "string" },
       tone: { type: "string" },
+      art_direction: { type: "string" },
       characters: {
         type: "array",
         items: {
@@ -313,6 +332,7 @@ Devolva JSON com:
 - "image_cast": lista com os nomes (exatamente como na bíblia) SÓ das personagens que aparecem na ilustração: quem não está na passagem não entra.
 - "image_outfit": em INGLÊS, a roupa e os acessórios de CADA personagem de "image_cast" NAQUELA passagem, conforme o texto (ex.: ao sair da balada, "Helena in a fitted black cocktail dress and heels; Rafael in a dark shirt and jacket"). Se o texto não diz a roupa, escolha um figurino coerente com o lugar, a hora e a ocasião da passagem — nunca "roupa casual genérica" (camiseta, bermuda, descalço) fora de contexto. Só os traços FIXOS (cabelo, cor, idade, corpo) vêm da bíblia.
 - "image_place": em INGLÊS, o lugar exato, a hora do dia e a luz DESSE momento, conforme o texto (ex.: "wet street outside a Manhattan nightclub at 2 a.m., neon signs and streetlights"), não o cenário geral da história.
+- "image_props": em INGLÊS, 3 a 5 objetos CONCRETOS e específicos do lugar e do momento, tirados do texto desta passagem (ex.: "a spiral notebook on the crate, chipped enamel mugs, steam rising from the pipes"). Nada genérico (nada de "furniture", "decor"); só objetos citados ou naturais naquele lugar. Sem nenhum objeto sexual.
 - "ambient_prompt": em INGLÊS, o som ambiente do lugar principal, sem vozes nem música com letra (ex.: "quiet late-night bar ambience, soft jazz piano far away, glasses clinking, rain on window").`,
     },
   ];
@@ -323,7 +343,7 @@ export const partSchema = {
   schema: {
     type: "object",
     additionalProperties: false,
-    required: ["body", "summary", "image_prompt", "image_cast", "image_outfit", "image_place", "ambient_prompt"],
+    required: ["body", "summary", "image_prompt", "image_cast", "image_outfit", "image_place", "image_props", "ambient_prompt"],
     properties: {
       body: { type: "string" },
       summary: { type: "string" },
@@ -331,6 +351,7 @@ export const partSchema = {
       image_cast: { type: "array", items: { type: "string" } },
       image_outfit: { type: "string" },
       image_place: { type: "string" },
+      image_props: { type: "string" },
       ambient_prompt: { type: "string" },
     },
   },
@@ -344,6 +365,10 @@ export type SceneLookInput = {
   outfit?: string;
   /** Lugar exato, hora e luz do momento, em inglês. */
   place?: string;
+  /** Objetos concretos da passagem (caderno, faiança, vapor nos canos…), em inglês. */
+  props?: string;
+  /** Enquadramento/câmera desta imagem (compositionFor, lib/ai/art-direction.ts); vazio = sem direção de câmera. */
+  shot?: string;
 };
 
 /**
@@ -355,7 +380,7 @@ export type SceneLookInput = {
  */
 export function sceneImagePrompt(
   scene: string,
-  bible: { characters: { name: string; visual: string }[]; setting: string },
+  bible: { characters: { name: string; visual: string }[]; setting: string; art_direction?: string | null },
   format: "wide" | "square" = "wide",
   look: SceneLookInput = {},
 ) {
@@ -364,18 +389,23 @@ export function sceneImagePrompt(
   const people = shown.length ? shown : bible.characters;
   const outfit = sanitizeIntimateScene(look.outfit ?? "");
   const place = sanitizeIntimateScene(look.place ?? "");
+  const props = sanitizeIntimateScene(look.props ?? "");
   const storySetting = sanitizeIntimateField(bible.setting ?? "");
   return [
     format === "square"
-      ? "Square editorial illustration for a romance story, balanced centered composition, the subject stays clear in a 1:1 frame."
-      : "Horizontal editorial illustration for a romance story, cinematic wide composition.",
-    "Digital painting look, delicate expressive brushwork, refined details, characters with emotion and personality, intimate and narrative mood.",
-    "Cinematic lighting, soft shadows, warm points of light. Palette of deep warm tones: wine, plum, burnt rose, amber, lilac.",
+      ? "Square editorial illustration for a romance story, 1:1 frame, the subject stays clear."
+      : "Horizontal editorial illustration for a romance story, wide frame.",
+    WATERCOLOR_STYLE,
+    "Characters with emotion and personality, intimate and narrative mood.",
+    paletteSentence(bible.art_direction),
+    NATURAL_IMPERFECTION,
+    compositionSentence(look.shot),
     "All characters are clearly adults. Tasteful and sensual, no explicit nudity. No text, no letters, no watermark.",
     `Characters${wanted.size ? " (ONLY these people appear in the image; nobody else)" : ""} — keep their fixed traits (age, skin, hair, eyes, build): ${people.map((c) => `${c.name}: ${sanitizeIntimateField(c.visual ?? "")}`).join("; ")}.`,
     outfit ? `Outfits in this scene (from the story passage; they override any clothing mentioned in the descriptions above): ${outfit}.` : "",
     storySetting ? `Setting of the story: ${storySetting}.` : "",
     place ? `Place, time and light of this exact moment (from the story passage): ${place}.` : "",
+    props ? `Concrete objects in the scene, painted with specific detail (from the story passage): ${props}.` : "",
     "Clothing, place and time of day follow the scene exactly; dress the characters as the place and occasion call for, never in generic casual clothes unless the scene says so.",
     `Scene: ${sanitizeIntimateScene(scene)}`,
   ]
@@ -666,6 +696,7 @@ Cada momento tem:
 - "characters": nomes (exatamente como na lista de personagens) SÓ de quem aparece nessa passagem: quem não está lá não entra na imagem.
 - "outfit": em INGLÊS, a roupa de cada personagem de "characters" NAQUELA passagem, conforme o texto (ex.: saindo da balada → vestido/roupa de balada; em casa à noite → roupa de dormir). Se o texto não diz, escolha um figurino coerente com o lugar, a hora e a ocasião — nunca "roupa casual genérica" fora de contexto. Para "kind": "intimate", "".
 - "place": em INGLÊS, o lugar exato, a hora do dia e a luz DAQUELA passagem (ex.: "rainy street outside a nightclub at 2 a.m., neon reflections"), não o cenário geral.
+- "props": em INGLÊS, 3 a 5 objetos CONCRETOS e específicos daquele lugar e momento, tirados do texto (ex.: "a spiral notebook, chipped enamel mugs, steam rising from the pipes"); nada genérico, nenhum objeto sexual. Para "kind": "intimate", "".
 - "pose": ${poseRule}`,
     },
   ];
@@ -683,7 +714,7 @@ export const listenMomentsSchema = {
         items: {
           type: "object",
           additionalProperties: false,
-          required: ["paragraph", "kind", "prompt", "characters", "outfit", "place", "pose"],
+          required: ["paragraph", "kind", "prompt", "characters", "outfit", "place", "props", "pose"],
           properties: {
             paragraph: { type: "integer" },
             kind: { type: "string", enum: ["scene", "intimate"] },
@@ -691,6 +722,7 @@ export const listenMomentsSchema = {
             characters: { type: "array", items: { type: "string" } },
             outfit: { type: "string" },
             place: { type: "string" },
+            props: { type: "string" },
             pose: { type: "string", enum: ["", ...INTIMATE_POSES.map((p) => p.id)] },
           },
         },

@@ -54,6 +54,7 @@ export function GenerateForm({
   // não pode apagar o que a pessoa digitou.
   const [theme, setTheme] = useState("");
   const [context, setContext] = useState("");
+  const [artDirection, setArtDirection] = useState("");
   const [textModel, setTextModel] = useState(defaultTextModel);
   const [castIds, setCastIds] = useState<string[]>([]);
   const [tagSlugs, setTagSlugs] = useState<string[]>([]);
@@ -165,6 +166,22 @@ export function GenerateForm({
         />
         <span className="block text-xs text-muted">
           Regras fixas sempre valem: só adultos (18+), consentimento claro, nada de pessoas reais.
+        </span>
+      </label>
+
+      <label className="block space-y-1.5">
+        <span className="text-sm font-medium text-cream">Paleta / direção de arte das imagens (opcional)</span>
+        <textarea
+          name="art_direction"
+          value={artDirection}
+          onChange={(e) => setArtDirection(e.target.value)}
+          maxLength={600}
+          rows={2}
+          placeholder="Em inglês. Ex.: sea-mist blues, oxidized rust, dull teal, cream, flat grey morning light"
+          className={textareaClass}
+        />
+        <span className="block text-xs text-muted">
+          Vazio: a IA deriva do lugar e do clima da história. Para uma série, cole a paleta da parte anterior (aparece na bíblia da geração).
         </span>
       </label>
 

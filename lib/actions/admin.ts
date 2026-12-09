@@ -492,7 +492,7 @@ export async function generateCovers(storyId: string, brief: string): Promise<Ge
   if (!sceneBrief.success) return { error: sceneBrief.error.issues[0].message };
 
   const loaded = await withViewer(viewer.id, async (tx) => {
-    const [story] = await tx.select({ title: stories.title }).from(stories).where(eq(stories.id, id)).limit(1);
+    const [story] = await tx.select({ title: stories.title, art: stories.art_direction }).from(stories).where(eq(stories.id, id)).limit(1);
     if (!story) return null;
     await tx.update(stories).set({ cover_brief: sceneBrief.data }).where(eq(stories.id, id));
     const tagNames = await tx
@@ -505,7 +505,7 @@ export async function generateCovers(storyId: string, brief: string): Promise<Ge
   if (!loaded) return { error: "História não encontrada." };
   const { story, tags } = loaded;
 
-  const prompt = buildCoverPrompt({ title: story.title, brief: sceneBrief.data, tags });
+  const prompt = buildCoverPrompt({ title: story.title, brief: sceneBrief.data, tags, palette: story.art });
   try {
     const images = await generateCoverImages(prompt, 2);
     if (!images.length) return { error: "A Venice não devolveu imagens. Tente de novo." };

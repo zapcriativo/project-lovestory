@@ -121,6 +121,8 @@ export const stories = pgTable("stories", {
   cover_path: text("cover_path"),
   cover_alt: text("cover_alt"),
   cover_brief: text("cover_brief"),
+  /** Paleta / direção de arte das ilustrações (inglês); nulo = história antiga (paleta antiga). */
+  art_direction: text("art_direction"),
   status: story_status("status").default("draft").notNull(),
   featured: boolean("featured").default(false).notNull(),
   publish_at: tstz("publish_at"),

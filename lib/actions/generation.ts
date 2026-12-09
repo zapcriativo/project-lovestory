@@ -68,6 +68,7 @@ export async function startGeneration(_prev: FormState, formData: FormData): Pro
         narration: d.narration === "on",
         ambient: d.ambient === "on",
         textModel,
+        ...(d.art_direction ? { artDirection: d.art_direction } : {}),
         castIds: d.castIds,
         // Sem escolha: padrão sorteado (o 1º é sempre sexo oral). A lista fica gravada no job (settings.acts).
         acts: normalizeActs(d.acts),

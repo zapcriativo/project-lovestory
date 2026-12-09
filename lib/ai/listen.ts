@@ -200,6 +200,8 @@ export type ListenMoment = {
   outfit?: string;
   /** Lugar exato, hora e luz da passagem, em inglês. Ausente em momentos antigos. */
   place?: string;
+  /** Objetos concretos da passagem, em inglês (só nas imagens `scene`). Ausente em momentos antigos. */
+  props?: string;
 };
 
 export type MainSceneRange = { start: number; end: number };
@@ -282,7 +284,7 @@ export function spreadPositions(desired: readonly number[], fixed: readonly numb
   return [];
 }
 
-type RawMoment = { paragraph?: unknown; kind?: unknown; prompt?: unknown; pose?: unknown; characters?: unknown; outfit?: unknown; place?: unknown };
+type RawMoment = { paragraph?: unknown; kind?: unknown; prompt?: unknown; pose?: unknown; characters?: unknown; outfit?: unknown; place?: unknown; props?: unknown };
 
 /**
  * Trata a resposta da IA (momentos das imagens novas) e devolve até `count` momentos crescentes:
@@ -332,6 +334,7 @@ export function normalizeListenMoments(
       characters: Array.isArray(m?.characters) ? m.characters.filter((n): n is string => typeof n === "string").map((n) => n.trim()).filter(Boolean).slice(0, 6) : [],
       outfit: cleanLookField(m?.outfit),
       place: cleanLookField(m?.place),
+      props: cleanLookField(m?.props),
     }))
     .filter((m) => Number.isFinite(m.paragraph) && m.prompt)
     .map((m) => ({ ...m, paragraph: Math.max(0, Math.min(o.total - 1, m.paragraph)) }))
@@ -373,6 +376,7 @@ export function normalizeListenMoments(
       // Íntima não leva roupa (nudez); convertida em cena, a roupa vem do pipeline ("fully clothed"), não da IA.
       ...(!intimate && !converted && source.outfit ? { outfit: source.outfit } : {}),
       ...(source.place ? { place: source.place } : {}),
+      ...(!intimate && source.props ? { props: source.props } : {}),
     };
     if (!intimate) return base;
     // Posições distintas entre todas as imagens íntimas da história: a pose pedida só vale se ainda não saiu.

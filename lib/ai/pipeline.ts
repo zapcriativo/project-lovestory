@@ -37,6 +37,7 @@ import {
 } from "@/lib/venice/client";
 import { narratePending, narrationErrorMessage, RateGate, ttsConcurrency } from "@/lib/ai/tts-batch";
 import { buildCoverPrompt } from "@/lib/venice/cover-prompt";
+import { cleanPalette, compositionFor } from "@/lib/ai/art-direction";
 import { buildPortraitPrompt } from "@/lib/venice/portrait-prompt";
 import { sanitizeIntimateScene } from "@/lib/venice/intimate-prompt";
 import { generateIntimateImage, IntimateImageError, INTIMATE_EDIT_MAX_IMAGES, qwenAgeAllowed } from "@/lib/ai/intimate-image";
@@ -686,6 +687,8 @@ async function runBible(db: DbRunner, job: Job, settings: GenerationSettings, st
     model: settings.textModel,
   });
   const bible = parseJsonLoose<Bible>(content);
+  // Paleta da história: a do formulário (série) vale mais que a da IA; limpa pelo mesmo sanitizador das imagens.
+  bible.art_direction = cleanPalette(settings.artDirection) || cleanPalette(bible.art_direction);
   if (!bible.title || !Array.isArray(bible.parts) || bible.parts.length < settings.parts) {
     throw new Error("A IA devolveu uma bíblia incompleta. Tente de novo.");
   }
@@ -717,6 +720,7 @@ async function runBible(db: DbRunner, job: Job, settings: GenerationSettings, st
         tagline: bible.subtitle?.slice(0, 200) || null,
         synopsis: bible.synopsis?.slice(0, 2000) ?? "",
         cover_brief: bible.cover_brief?.slice(0, 1500) || null,
+        art_direction: bible.art_direction || null,
         cover_alt: bible.cover_alt?.slice(0, 200) || null,
         target_minutes: settings.targetMinutes,
       })
@@ -838,7 +842,7 @@ async function runAvatars(db: DbRunner, userId: string, job: Job, storyId: strin
 }
 
 async function runCover(db: DbRunner, bible: Bible, storyId: string): Promise<Executed> {
-  const prompt = buildCoverPrompt({ title: bible.title, brief: `${bible.cover_brief}\nCharacters: ${bible.characters.map((c) => c.visual).join("; ")}`, tags: bible.tags });
+  const prompt = buildCoverPrompt({ title: bible.title, brief: `${bible.cover_brief}\nCharacters: ${bible.characters.map((c) => c.visual).join("; ")}`, tags: bible.tags, palette: bible.art_direction });
   const [image] = await generateImages(prompt, { variants: 1, aspect: "3:4" });
   if (!image) throw new Error("A Venice não devolveu a capa.");
   const path = `${storyId}/${Date.now()}.webp`;
@@ -895,6 +899,7 @@ async function runPartText(db: DbRunner, job: Job, bible: Bible, settings: Gener
     image_cast: Array.isArray(draft.image_cast) ? draft.image_cast.filter((n) => typeof n === "string").slice(0, 6) : [],
     image_outfit: cleanLookField(draft.image_outfit),
     image_place: cleanLookField(draft.image_place),
+    image_props: cleanLookField(draft.image_props),
     words,
   };
   done.set(number, result);
@@ -912,8 +917,9 @@ async function runSceneImage(db: DbRunner, job: Job, bible: Bible, settings: Gen
   let generated: Awaited<ReturnType<typeof generateSceneImage>>;
   try {
     // Quem aparece, a roupa e o lugar/hora vêm da passagem (a parte do texto): sem o que a IA disse, os nomes citados no trecho.
-    const look = buildSceneLook({ characters: draft?.image_cast, outfit: draft?.image_outfit, place: draft?.image_place }, bible.characters, draft?.body ?? "");
-    generated = await generateSceneImage(sceneImagePrompt(scene, bible, "wide", look), { aspect: "16:9" });
+    const look = buildSceneLook({ characters: draft?.image_cast, outfit: draft?.image_outfit, place: draft?.image_place, props: draft?.image_props }, bible.characters, draft?.body ?? "");
+    // Imagem de cena nº 0 da história: enquadramento sorteado (as do modo ouvir seguem a partir do 1).
+    generated = await generateSceneImage(sceneImagePrompt(scene, bible, "wide", { ...look, shot: compositionFor(0, "scene", storySeed(storyId)) }), { aspect: "16:9" });
   } catch (e) {
     throw sceneImageFailure(e);
   }
@@ -1150,7 +1156,7 @@ async function runIntimateImage(db: DbRunner, job: Job, bible: Bible, storyId: s
         try {
           // Seedream a partir dos avatares (sem avatar/idade: do zero); borrada/bloqueada/erro → Qwen Image 3 Pro.
           const poseReference = avatars ? await drawActReferenceImage(refPaths, item.act) : null;
-          const generated = await generateIntimateImage({ scene: item.prompt, pose: poseDescription(item.pose), setting: bible.setting, subjects, avatars, format: "wide", poseReference });
+          const generated = await generateIntimateImage({ scene: item.prompt, pose: poseDescription(item.pose), setting: bible.setting, subjects, avatars, format: "wide", poseReference, palette: bible.art_direction, shot: compositionFor(i, "intimate", storySeed(storyId)) });
           spentUsd += generated.costUsd;
           const path = `${storyId}/intima-${randomUUID()}.${imageExt(generated.image.mime)}`;
           const { error } = await media.upload(path, Buffer.from(generated.image.base64, "base64"), { contentType: generated.image.mime });
@@ -1834,7 +1840,7 @@ export async function createListenImagesJob(input: { storyId: string; userId: st
 /** Elenco (nome, idade e aparência) para as imagens: bíblia da geração; senão, as personagens ligadas à história. */
 async function listenCast(tx: Tx, bible: Bible | null, storyId: string) {
   if (bible?.characters?.length) {
-    return { characters: bible.characters.map((c) => ({ name: c.name, age: c.age, visual: c.visual })), setting: bible.setting ?? "" };
+    return { characters: bible.characters.map((c) => ({ name: c.name, age: c.age, visual: c.visual })), setting: bible.setting ?? "", palette: await storyPalette(tx, storyId, bible.art_direction) };
   }
   const people = await tx
     .select({ name: characters.name, age: characters.age, visual: characters.visual, kind: characters.kind })
@@ -1843,7 +1849,20 @@ async function listenCast(tx: Tx, bible: Bible | null, storyId: string) {
     .where(eq(story_characters.story_id, storyId));
   const cast = people.filter((c) => c.kind === "individual").map((c) => ({ name: c.name, age: c.age ?? 30, visual: c.visual }));
   const context = await storySoundContext(tx, storyId);
-  return { characters: cast, setting: context.setting || context.synopsis || "" };
+  return { characters: cast, setting: context.setting || context.synopsis || "", palette: await storyPalette(tx, storyId) };
+}
+
+/** Paleta da história: a da bíblia; senão a gravada em `stories.art_direction`; história antiga: vazia (paleta antiga). */
+async function storyPalette(tx: Tx, storyId: string, fromBible?: string | null): Promise<string> {
+  const own = cleanPalette(fromBible);
+  if (own) return own;
+  const [row] = await tx.select({ art: stories.art_direction }).from(stories).where(eq(stories.id, storyId)).limit(1);
+  return cleanPalette(row?.art);
+}
+
+/** Deslocamento do sorteio de enquadramento por história (determinístico: o mesmo id sempre dá o mesmo começo). */
+function storySeed(storyId: string): number {
+  return [...storyId].reduce((n, ch) => (n * 31 + ch.charCodeAt(0)) % 997, 7);
 }
 
 /** Pedaços de um lote de imagens: concorrência e tempo (a ação do passo tem teto de 300 s). */
@@ -2128,7 +2147,7 @@ async function runListenImages(db: DbRunner, job: Job, bible: Bible | null, sett
   }
 
   const { cast, sceneRow } = await db(async (tx) => ({ cast: await listenCast(tx, bible, storyId), sceneRow: await latestIntimateScene(tx, storyId) }));
-  const { characters: castPeople, setting } = cast;
+  const { characters: castPeople, setting, palette } = cast;
   const people = castPeople.filter((c) => !sceneRow?.participants?.length || sceneRow.participants.includes(c.name));
   const subjects = (people.length ? people : castPeople).map((c) => ({ name: c.name, age: c.age, visual: c.visual }));
   const generated = { ...progress.generated };
@@ -2171,6 +2190,8 @@ async function runListenImages(db: DbRunner, job: Job, bible: Bible | null, sett
               avatars,
               poseReference,
               format: "square",
+              palette,
+              shot: compositionFor(i + 1, "intimate", storySeed(storyId)),
             });
             intimateUsd += r.costUsd;
             image = r.image;
@@ -2179,12 +2200,12 @@ async function runListenImages(db: DbRunner, job: Job, bible: Bible | null, sett
           } else {
             // Quem aparece, a roupa e o lugar/hora vêm da passagem do texto (momento da IA + trecho ao redor).
             const passage = storyParas.slice(Math.max(0, moment.paragraph - 1), moment.paragraph + 2).join("\n");
-            const look = buildSceneLook({ characters: moment.characters, outfit: moment.outfit, place: moment.place }, castPeople, passage);
+            const look = buildSceneLook({ characters: moment.characters, outfit: moment.outfit, place: moment.place, props: moment.props }, castPeople, passage);
             const prompt = sceneImagePrompt(
               `${sanitizeIntimateScene(moment.prompt)}${moment.converted ? ", both fully clothed in outfits that fit the place and time, tender and romantic, no nudity" : ""}`,
-              { characters: castPeople, setting },
+              { characters: castPeople, setting, art_direction: palette },
               "square",
-              look,
+              { ...look, shot: compositionFor(i + 1, "scene", storySeed(storyId)) },
             );
             // Seedream mais barato; borrada/bloqueada/erro: Qwen Image 3 Pro. Falhou nos dois: falha (custo somado).
             const result = await generateSceneImage(prompt, { aspect: "1:1" });

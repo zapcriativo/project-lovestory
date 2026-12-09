@@ -141,6 +141,7 @@ function bible(parts, prompt = "") {
     tags: ["safico", "reencontro", "media"],
     setting: "Paraty, RJ, verão de 2026",
     tone: "Terceira pessoa, íntimo, sensorial",
+    art_direction: "sea-mist greens, weathered colonial whitewash, terracotta, deep teal, bright salty midday light",
     characters: [
       ...cast,
       ...(cast.length >= 2
@@ -309,6 +310,7 @@ createServer(async (req, res) => {
           image_cast: [prompt.match(/"name": "([^"]+)"/)?.[1] ?? ""].filter(Boolean),
           image_outfit: `${prompt.match(/"name": "([^"]+)"/)?.[1] ?? "She"} in an elegant black evening dress and heels`,
           image_place: "rainy street outside a seaside bar at night, neon reflections on the wet pavement",
+          image_props: "a half-empty glass of cachaça, a wet umbrella, neon sign reflections",
           ambient_prompt: "waves on a quiet beach at night, distant samba",
         };
     return json(res, { choices: [{ message: { content: "```json\n" + JSON.stringify(content) + "\n```" }, finish_reason: "stop" }], cost: { usd: 0.004 } });

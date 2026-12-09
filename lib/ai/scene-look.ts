@@ -13,6 +13,8 @@ export type SceneLook = {
   present: string[];
   outfit: string;
   place: string;
+  /** Objetos concretos da passagem (caderno, faiança, vapor nos canos…), em inglês; vazio = não disse. */
+  props: string;
 };
 
 const fold = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
@@ -58,9 +60,9 @@ export function resolvePresent(raw: unknown, cast: readonly { name: string }[], 
 
 /** Monta o SceneLook de uma imagem a partir dos campos da IA e do trecho do texto. */
 export function buildSceneLook(
-  raw: { characters?: unknown; outfit?: unknown; place?: unknown },
+  raw: { characters?: unknown; outfit?: unknown; place?: unknown; props?: unknown },
   cast: readonly { name: string }[],
   passage = "",
 ): SceneLook {
-  return { present: resolvePresent(raw.characters, cast, passage), outfit: cleanLookField(raw.outfit), place: cleanLookField(raw.place) };
+  return { present: resolvePresent(raw.characters, cast, passage), outfit: cleanLookField(raw.outfit), place: cleanLookField(raw.place), props: cleanLookField(raw.props) };
 }

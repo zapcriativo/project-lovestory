@@ -18,6 +18,8 @@ export const startGenerationSchema = z.object({
   narration: z.literal("on").optional(),
   ambient: z.literal("on").optional(),
   text_model: z.string().trim().optional(),
+  /** Paleta / direção de arte das imagens (opcional, ex.: a da parte anterior de uma série). Vazia: a IA deriva do lugar e do clima. */
+  art_direction: z.string().trim().max(600, "Paleta/direção de arte: no máximo 600 caracteres.").optional().default(""),
   /** Personagens já cadastradas que voltam nesta história (campo repetido `cast_ids` no formulário). */
   castIds: z.array(z.uuid()).max(4, "Escolha no máximo 4 personagens do elenco.").default([]),
   /** Tags de representação/estilo escolhidas pelo editor (campo repetido `tag_slugs`). Existência e tipo são checados na action. */

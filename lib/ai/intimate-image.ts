@@ -39,6 +39,9 @@ export type IntimateImageRequest = {
    * 1 referência = 3, o limite do qwen-image-3-pro-edit); gerando do zero ela é ignorada.
    */
   poseReference?: string | null;
+  /** Paleta da história (art_direction) e enquadramento desta imagem (compositionFor "intimate"); só estilo/câmera. */
+  palette?: string | null;
+  shot?: string | null;
   /** Modelos fixos (padrão: o Seedream mais barato e o Qwen Image 3 Pro, ou os do ambiente). Para testes/ajustes. */
   editModel?: string;
   generateModel?: string;
@@ -133,7 +136,7 @@ export async function generateIntimateImage(req: IntimateImageRequest): Promise<
     secondary = req.fallbackEditModel || veniceModels.imageFallbackEdit();
     // Um prompt só para os dois modelos: cabe no menor limite (2000; 1500 se algum for o qwen-edit-uncensored).
     const limit = Math.min(intimateEditPromptLimit(primary), intimateEditPromptLimit(secondary));
-    const prompt = buildIntimateEditPrompt({ scene: req.scene, pose: req.pose, setting: req.setting, subjects: req.subjects, format: req.format, poseReference: poseReferenceUsed }, limit);
+    const prompt = buildIntimateEditPrompt({ scene: req.scene, pose: req.pose, setting: req.setting, subjects: req.subjects, format: req.format, poseReference: poseReferenceUsed, palette: req.palette, shot: req.shot }, limit);
     attempt = async (model) => {
       try {
         const edited = await editImagesDetailed({ model, prompt, images, aspect, safeMode: false, rejectBlurred: true, attempts: 1, resolution: SCENE_IMAGE_RESOLUTION });
@@ -146,7 +149,7 @@ export async function generateIntimateImage(req: IntimateImageRequest): Promise<
       }
     };
   } else {
-    const prompt = buildIntimatePrompt({ scene: req.scene, pose: req.pose, setting: req.setting, subjects: req.subjects, format: req.format });
+    const prompt = buildIntimatePrompt({ scene: req.scene, pose: req.pose, setting: req.setting, subjects: req.subjects, format: req.format, palette: req.palette, shot: req.shot });
     primary = req.generateModel || veniceModels.intimateImage();
     secondary = req.fallbackModel || veniceModels.imageFallback();
     attempt = async (model) => {
