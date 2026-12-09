@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { signupsOpen, SIGNUPS_CLOSED_MESSAGE } from "@/lib/signups";
+import { signupsOpen } from "@/lib/signups";
 import { signUpErrorMessage } from "@/lib/auth-errors";
 
 const original = process.env.SIGNUPS_OPEN;
@@ -22,6 +22,6 @@ describe("signupsOpen", () => {
     expect(signupsOpen()).toBe(true);
   });
   it("o código SIGNUPS_CLOSED mostra a mensagem de cadastros em breve", () => {
-    expect(signUpErrorMessage({ status: "FORBIDDEN", body: { code: "SIGNUPS_CLOSED" } })).toBe(SIGNUPS_CLOSED_MESSAGE);
+    expect(signUpErrorMessage({ status: "FORBIDDEN", body: { code: "SIGNUPS_CLOSED" } })).toBe("signups_closed");
   });
 });

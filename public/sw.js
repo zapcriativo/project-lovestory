@@ -3,7 +3,7 @@
 // - Navegação: sempre rede; sem rede, mostra /offline.
 // - Texto das histórias, áudio e páginas logadas NUNCA vão para o cache
 //   (conteúdo Premium e 18+ não fica salvo no aparelho).
-const VERSION = "v1";
+const VERSION = "v2";
 const STATIC_CACHE = `entrelinhas-static-${VERSION}`;
 const OFFLINE_URL = "/offline";
 

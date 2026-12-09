@@ -15,37 +15,52 @@
 // - nada de pessoas reais ou famosas.
 
 /**
- * Estilo padrão da imagem íntima: aquarela e tinta, pinceladas soltas, respingos, luz quente de vela.
+ * Estilo padrão da imagem íntima: pintura digital erótica de livro de arte, pinceladas expressivas, luz quente e baixa.
  * Trocar o estilo = trocar esta constante (as regras de segurança ficam em INTIMATE_RULES).
  */
 const INTIMATE_NATURAL = "Skin with real texture and uneven tone, no plastic or airbrushed smoothness, natural hands and faces.";
 
-/** Paleta da história em uma linha curta, pelo mesmo sanitizador dos campos do admin (definido adiante). */
+/** Luz padrão da íntima (sem `mood_light` nem paleta própria): quente e baixa, no vinho/ameixa de antes. */
+const INTIMATE_DEFAULT_LIGHT = "Warm low light as the only light source: amber and honey glow on skin, deep wine, plum and burnt-rose shadows.";
+
+/** Campo curto em uma linha, pelo mesmo sanitizador dos campos do admin (definido adiante). */
 function paletteText(value?: string | null, max = 320): string {
   if (!value) return "";
   const text = sanitizeIntimateField(String(value).replace(/\s+/g, " ").trim()).replace(/[\s.;,]+$/, "");
   return text.length > max ? text.slice(0, max).replace(/\s+\S*$/, "") : text;
 }
 
+/** `mood_light` (cor e luz do momento): mesmo sanitizador da cena, uma linha, até ~120 caracteres. */
+function moodText(value?: string | null, max = 120): string {
+  if (!value) return "";
+  const text = sanitizeIntimateScene(String(value).replace(/\s+/g, " ").trim()).replace(/[\s.;,]+$/, "");
+  return text.length > max ? text.slice(0, max).replace(/\s+\S*$/, "") : text;
+}
+
 export const INTIMATE_ART_STYLE = [
-  "Fine-art erotic illustration in watercolor and ink on textured paper.",
-  "Loose, expressive brushstrokes, soft color bleeds, ink splatters and drips, visible paper grain, some areas left unfinished and fading into white.",
-  "Warm candlelight as the only light source: amber and honey glow on skin, deep wine, plum and burnt-rose shadows.",
+  "Fine-art erotic digital painting, delicate expressive brushwork, refined details and soft shadows.",
+  INTIMATE_DEFAULT_LIGHT,
   "Sensual, romantic and intimate mood, like a page from an erotic art book — painterly, never photographic.",
   INTIMATE_NATURAL,
 ].join(" ");
 
 /**
- * Estilo da imagem íntima com a paleta da história: a luz de vela continua a única fonte (no quarto), mas o resto das
- * cores segue a paleta da história em vez do vinho/ameixa fixo. Sem paleta, o estilo padrão (INTIMATE_ART_STYLE).
+ * Estilo da imagem íntima com a paleta-base da história e a cor/luz do momento (`mood_light`). A luz continua quente e
+ * baixa (é um quarto, à noite ou com cortinas), mas o resto das cores segue o momento e depois a paleta da história, em
+ * vez do vinho/ameixa fixo. Sem nenhum dos dois, o estilo padrão (INTIMATE_ART_STYLE).
  */
-export function intimateArtStyle(palette?: string | null): string {
+export function intimateArtStyle(palette?: string | null, moodLight?: string | null): string {
   const own = paletteText(palette);
-  if (!own) return INTIMATE_ART_STYLE;
-  return INTIMATE_ART_STYLE.replace(
-    "Warm candlelight as the only light source: amber and honey glow on skin, deep wine, plum and burnt-rose shadows.",
-    `Warm candlelight as the only light source, glowing on skin; the rest of the colors come from the palette of this story: ${own}.`,
-  );
+  const mood = moodText(moodLight);
+  if (!own && !mood) return INTIMATE_ART_STYLE;
+  const light = [
+    "Warm low light glowing on skin, soft shadows.",
+    own ? `Base palette of the story: ${own}.` : "",
+    mood ? `For this exact moment shift the colors and light to: ${mood}; it wins over the base palette.` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return INTIMATE_ART_STYLE.replace(INTIMATE_DEFAULT_LIGHT, light);
 }
 
 export const INTIMATE_RULES = [
@@ -140,6 +155,8 @@ export type IntimatePromptInput = {
   poseReference?: boolean;
   /** Paleta da história (art_direction): troca o vinho/ameixa fixo do estilo padrão. Ignorada se `style` vier. */
   palette?: string | null;
+  /** Cor e luz deste momento (`mood_light`, inglês curto): ajusta a paleta-base nesta imagem. Ignorada se `style` vier. */
+  mood?: string | null;
   /** Enquadramento desta imagem (compositionFor(i, "intimate")): só câmera/ângulo; o casal inteiro continua em quadro. */
   shot?: string | null;
 };
@@ -170,7 +187,7 @@ export function buildIntimatePrompt(input: IntimatePromptInput, maxChars = Numbe
         ? "Square composition, balanced centered frame, the whole couple in view."
         : "Horizontal composition, wide frame, the whole couple in view.",
       shotSentence(input.shot),
-      input.style ?? intimateArtStyle(input.palette),
+      input.style ?? intimateArtStyle(input.palette, input.mood),
       INTIMATE_RULES,
       input.subjects.length ? `Characters (keep their appearance consistent): ${input.subjects.map((s) => describe(s, b.visual)).join("; ")}.` : "",
       place ? `Setting: ${place}.` : "",
@@ -240,8 +257,7 @@ export function poseReferenceSentence(index: number): string {
   return `Image ${index} is a pose reference only (a drawing or mannequin): copy ONLY how the bodies are arranged and positioned. Never copy its faces, bodies, skin, hair, clothing, background or style; identities come from the portraits.`;
 }
 
-// Sem "on textured paper"/"fading into white": na edição isso virava personagens recortadas sobre papel branco.
-const EDIT_STYLE = "Erotic fine-art watercolor and ink painting, loose brushstrokes, warm candlelight, sensual, painterly, never photographic, natural skin texture, no plastic smoothness.";
+const EDIT_STYLE = "Erotic fine-art digital painting, expressive brushwork, warm low light, sensual, painterly, never photographic, natural skin texture, no plastic smoothness.";
 
 /**
  * Os avatares (imagens base da edição) são retratos sobre fundo liso/estúdio; sem isto o modelo devolvia o casal sobre
@@ -299,7 +315,8 @@ export function buildIntimateEditPrompt(input: IntimatePromptInput, maxChars: nu
 
   const shotLine = shotSentence(input.shot ? clip(input.shot, 120) : "");
   const paletteOwn = paletteText(input.palette, 120);
-  const paletteLine = paletteOwn ? `Palette: ${paletteOwn}.` : "";
+  const moodOwn = moodText(input.mood, 120);
+  const paletteLine = [paletteOwn ? `Base palette: ${paletteOwn}.` : "", moodOwn ? `For this moment shift the colors and light to: ${moodOwn}.` : ""].filter(Boolean).join(" ");
 
   // `extra`: 2 = enquadramento e paleta, 1 = só o enquadramento, 0 = nenhum (saem antes do que é essencial, no aperto do limite).
   const lines = (budget: { env: number; visual: number; scene: number; pose: number; extra: number }) => {

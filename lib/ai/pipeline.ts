@@ -15,6 +15,9 @@ import {
   story_characters,
   story_contents,
   story_tags,
+  story_translation_contents,
+  story_translations,
+  languages as languagesTable,
   tags,
 } from "@/lib/db/schema";
 import { storage, type StorageBucket } from "@/lib/storage";
@@ -37,7 +40,7 @@ import {
 } from "@/lib/venice/client";
 import { narratePending, narrationErrorMessage, RateGate, ttsConcurrency } from "@/lib/ai/tts-batch";
 import { buildCoverPrompt } from "@/lib/venice/cover-prompt";
-import { cleanPalette, compositionFor } from "@/lib/ai/art-direction";
+import { cleanMoodLight, cleanPalette, compositionFor } from "@/lib/ai/art-direction";
 import { buildPortraitPrompt } from "@/lib/venice/portrait-prompt";
 import { sanitizeIntimateScene } from "@/lib/venice/intimate-prompt";
 import { generateIntimateImage, IntimateImageError, INTIMATE_EDIT_MAX_IMAGES, qwenAgeAllowed } from "@/lib/ai/intimate-image";
@@ -88,9 +91,17 @@ import {
   sampleParagraphCount,
   storyParagraphs,
   segmentForNarration,
+  segmentTranslationByParagraph,
+  checkTranslationAlignment,
+  translatableParagraphs,
+  rebuildTranslatedBody,
+  chunkParagraphRanges,
   splitForTts,
   type NarrationSegment,
 } from "@/lib/story-text";
+import { languageProfile } from "@/lib/ai/languages";
+import { translateFields, translateParagraphChunk, TranslationMismatchError, TRANSLATE_CHUNK_CHARS } from "@/lib/ai/translate";
+import { createHash } from "node:crypto";
 import {
   buildNarrationPlan,
   estimateSceneSeconds,
@@ -157,9 +168,11 @@ const MEDIA_BUCKET = "story-media";
  * anteriores; a narração vem depois das imagens do modo ouvir (grava o tempo exato de cada parágrafo no listen_plan).
  * Gerações antigas guardam a ordem delas em generation_steps.position e continuam funcionando.
  */
-export function generationStepKinds(settings: Pick<GenerationSettings, "images" | "narration" | "ambient" | "parts" | "intensity">): { kind: Step["kind"]; part_number: number | null }[] {
+export function generationStepKinds(
+  settings: Pick<GenerationSettings, "images" | "narration" | "ambient" | "parts" | "intensity"> & Partial<Pick<GenerationSettings, "translateTo" | "translateNarration">>,
+): { kind: Step["kind"]; part_number: number | null; language?: string }[] {
   const intimate = hasIntimateMedia(settings.intensity);
-  const steps: { kind: Step["kind"]; part_number: number | null }[] = [{ kind: "bible", part_number: null }];
+  const steps: { kind: Step["kind"]; part_number: number | null; language?: string }[] = [{ kind: "bible", part_number: null }];
   for (let n = 1; n <= settings.parts; n++) steps.push({ kind: "part_text", part_number: n });
   if (intimate && (settings.images || settings.narration || settings.ambient)) steps.push({ kind: "intimate_scene", part_number: null });
   if (settings.images) {
@@ -176,7 +189,19 @@ export function generationStepKinds(settings: Pick<GenerationSettings, "images" 
   if (settings.ambient) steps.push({ kind: "ambient_plan", part_number: null });
   if (settings.ambient) steps.push({ kind: "ambient", part_number: null });
   if (settings.ambient && intimate) steps.push({ kind: "music", part_number: null });
+  // Idiomas extras (depois de TUDO do original, que as traduções usam como fonte): o texto e os metadados de cada idioma e,
+  // por fim, a narração de cada um (a narração de tradução precisa do texto traduzido e das vozes do elenco).
+  steps.push(...translationStepKinds(settings.translateTo ?? [], { text: true, narration: settings.translateNarration ?? settings.narration }));
   return steps;
+}
+
+/** Passos de tradução: translate_text + translate_meta por idioma e, se `narration`, a narração de cada idioma ao final. */
+export function translationStepKinds(languages: readonly string[], o: { text: boolean; narration: boolean }): { kind: Step["kind"]; part_number: number | null; language: string }[] {
+  const list = [...new Set(languages)];
+  return [
+    ...(o.text ? list.flatMap((language) => [{ kind: "translate_text" as const, part_number: null, language }, { kind: "translate_meta" as const, part_number: null, language }]) : []),
+    ...(o.narration ? list.map((language) => ({ kind: "narration" as const, part_number: null, language })) : []),
+  ];
 }
 
 export async function createGenerationJob(input: { theme: string; context: string; settings: GenerationSettings; userId: string }) {
@@ -198,6 +223,7 @@ export async function createGenerationJob(input: { theme: string; context: strin
         title: "Gerando história…",
         status: "draft",
         target_minutes: settings.targetMinutes,
+        original_language: settings.language || "pt-BR",
       })
       .returning({ id: stories.id });
 
@@ -281,6 +307,75 @@ export async function createNarrationJob(input: { storyId: string; userId: strin
       .returning({ id: generation_jobs.id });
     await tx.insert(generation_steps).values({ job_id: job.id, position: 0, kind: "narration" });
     return { jobId: job.id };
+  });
+}
+
+/**
+ * Gera (de novo) traduções de uma história existente: uma geração só com os passos de tradução (`translationOnly`),
+ * acompanhada pela mesma página do admin. `text`: traduz o corpo e os metadados de cada idioma; `narration`: narra o texto
+ * traduzido de cada idioma (exige texto original; com `text: false`, o idioma precisa já ter texto traduzido). O original
+ * não muda. Já existe um job de tradução em andamento com os mesmos idiomas: devolve o mesmo. Roda como a admin `userId` (RLS).
+ */
+export async function createTranslationJob(input: { storyId: string; userId: string; languages: string[]; options: { text: boolean; narration: boolean } }) {
+  const db = viewerDb(input.userId);
+  const { text, narration } = input.options;
+  if (!text && !narration) throw new Error("Escolha o que gerar: texto, narração ou os dois.");
+  return db(async (tx) => {
+    const [story] = await tx
+      .select({ title: stories.title, target_minutes: stories.target_minutes, original_language: stories.original_language })
+      .from(stories)
+      .where(eq(stories.id, input.storyId))
+      .limit(1);
+    if (!story) throw new Error("História não encontrada.");
+    const languages = [...new Set(input.languages)].filter((l) => l !== story.original_language);
+    if (!languages.length) throw new Error("Escolha ao menos um idioma diferente do original.");
+    const [content] = await tx.select({ body: story_contents.body }).from(story_contents).where(eq(story_contents.story_id, input.storyId)).limit(1);
+    if (!plainTextForNarration(content?.body ?? "")) throw new Error("A história ainda não tem texto para traduzir.");
+    if (!text) {
+      const ready = await tx
+        .select({ language: story_translations.language })
+        .from(story_translations)
+        .where(and(eq(story_translations.story_id, input.storyId), inArray(story_translations.language, languages), eq(story_translations.text_ready, true)));
+      const missing = languages.filter((l) => !ready.some((r) => r.language === l));
+      if (missing.length) throw new Error(`Falta o texto traduzido em: ${missing.join(", ")}. Traduza o texto antes de narrar.`);
+    }
+    const running = await tx
+      .select({ id: generation_jobs.id, settings: generation_jobs.settings })
+      .from(generation_jobs)
+      .where(and(eq(generation_jobs.story_id, input.storyId), eq(generation_jobs.status, "running")));
+    const same = running.find((j) => {
+      const st = j.settings as { translationOnly?: boolean; translateTo?: string[] } | null;
+      return st?.translationOnly && [...(st.translateTo ?? [])].sort().join() === [...languages].sort().join();
+    });
+    if (same) return { jobId: same.id, reused: true };
+
+    const { intensity, textModel } = await storyIntensity(tx, input.storyId);
+    const settings: GenerationSettings = {
+      targetMinutes: story.target_minutes ?? 0,
+      parts: 0,
+      wordsPerPart: 0,
+      intensity,
+      images: false,
+      narration,
+      ambient: false,
+      textModel: textModel || veniceModels.text(),
+      language: story.original_language,
+      translateTo: languages,
+      translateNarration: narration,
+      translationOnly: true,
+    };
+    const [job] = await tx
+      .insert(generation_jobs)
+      .values({
+        story_id: input.storyId,
+        created_by: input.userId,
+        theme: `Tradução (${languages.join(", ")}): ${story.title}`,
+        settings: { ...settings, models: { text: settings.textModel, ...(narration ? { tts: veniceModels.tts() } : {}) } },
+      })
+      .returning({ id: generation_jobs.id });
+    const steps = translationStepKinds(languages, { text, narration });
+    await tx.insert(generation_steps).values(steps.map((s, position) => ({ ...s, job_id: job.id, position })));
+    return { jobId: job.id, reused: false };
   });
 }
 
@@ -583,6 +678,10 @@ async function executeStep(db: DbRunner, userId: string, job: Job, step: Step): 
       return runListenImages(db, job, bible, settings, storyId, step);
     case "narration":
       return runNarrationStep(db, settings, storyId, step);
+    case "translate_text":
+      return runTranslateText(db, settings, storyId, step);
+    case "translate_meta":
+      return runTranslateMeta(db, settings, storyId, step);
     case "ambient_plan":
       return runAmbientPlan(db, settings, storyId);
     case "ambient":
@@ -900,6 +999,7 @@ async function runPartText(db: DbRunner, job: Job, bible: Bible, settings: Gener
     image_outfit: cleanLookField(draft.image_outfit),
     image_place: cleanLookField(draft.image_place),
     image_props: cleanLookField(draft.image_props),
+    image_mood_light: cleanMoodLight(draft.image_mood_light),
     words,
   };
   done.set(number, result);
@@ -917,7 +1017,7 @@ async function runSceneImage(db: DbRunner, job: Job, bible: Bible, settings: Gen
   let generated: Awaited<ReturnType<typeof generateSceneImage>>;
   try {
     // Quem aparece, a roupa e o lugar/hora vêm da passagem (a parte do texto): sem o que a IA disse, os nomes citados no trecho.
-    const look = buildSceneLook({ characters: draft?.image_cast, outfit: draft?.image_outfit, place: draft?.image_place, props: draft?.image_props }, bible.characters, draft?.body ?? "");
+    const look = buildSceneLook({ characters: draft?.image_cast, outfit: draft?.image_outfit, place: draft?.image_place, props: draft?.image_props, mood_light: draft?.image_mood_light }, bible.characters, draft?.body ?? "");
     // Imagem de cena nº 0 da história: enquadramento sorteado (as do modo ouvir seguem a partir do 1).
     generated = await generateSceneImage(sceneImagePrompt(scene, bible, "wide", { ...look, shot: compositionFor(0, "scene", storySeed(storyId)) }), { aspect: "16:9" });
   } catch (e) {
@@ -1041,7 +1141,7 @@ async function loadIntimateAvatars(db: DbRunner, storyId: string, names: string[
 /** Progresso do passo `intimate_image` (generation_steps.result) entre as chamadas. */
 type IntimateImageProgress = {
   /** Uma entrada por imagem, na ordem: parágrafo depois do qual entra, descrição, pose e ato. */
-  plan: { after: number; prompt: string; pose: string; act?: string; moment: number }[];
+  plan: { after: number; prompt: string; pose: string; act?: string; moment: number; /** cor e luz do momento (`mood_light`) */ mood?: string }[];
   /** Índice da imagem → arquivo já salvo no Storage (retoma sem pagar de novo). */
   files: Record<string, { path: string; model: string; fallback: boolean; fallbackReason?: string }>;
   /** Parágrafos do texto quando o plano foi feito. */
@@ -1132,7 +1232,7 @@ async function runIntimateImage(db: DbRunner, job: Job, bible: Bible, storyId: s
     const plan = positions.map((after, i) => {
       const hinted = moments[i]?.act?.trim();
       const act = hinted && sceneActs.includes(hinted) ? hinted : actForImage(sceneActs, i, positions.length);
-      return { after, prompt: moments[i]?.prompt || scene.imagePrompt, pose: poses[i], ...(act ? { act } : moments[i]?.act ? { act: moments[i].act } : {}), moment: i + 1 };
+      return { after, prompt: moments[i]?.prompt || scene.imagePrompt, pose: poses[i], ...(moments[i]?.mood ? { mood: moments[i].mood } : {}), ...(act ? { act } : moments[i]?.act ? { act: moments[i].act } : {}), moment: i + 1 };
     });
     return { partial: true, result: { plan, files: {}, paragraphs: paragraphs.length } satisfies IntimateImageProgress };
   }
@@ -1156,7 +1256,7 @@ async function runIntimateImage(db: DbRunner, job: Job, bible: Bible, storyId: s
         try {
           // Seedream a partir dos avatares (sem avatar/idade: do zero); borrada/bloqueada/erro → Qwen Image 3 Pro.
           const poseReference = avatars ? await drawActReferenceImage(refPaths, item.act) : null;
-          const generated = await generateIntimateImage({ scene: item.prompt, pose: poseDescription(item.pose), setting: bible.setting, subjects, avatars, format: "wide", poseReference, palette: bible.art_direction, shot: compositionFor(i, "intimate", storySeed(storyId)) });
+          const generated = await generateIntimateImage({ scene: item.prompt, pose: poseDescription(item.pose), setting: bible.setting, subjects, avatars, format: "wide", poseReference, palette: bible.art_direction, mood: item.mood, shot: compositionFor(i, "intimate", storySeed(storyId)) });
           spentUsd += generated.costUsd;
           const path = `${storyId}/intima-${randomUUID()}.${imageExt(generated.image.mime)}`;
           const { error } = await media.upload(path, Buffer.from(generated.image.base64, "base64"), { contentType: generated.image.mime });
@@ -1370,6 +1470,8 @@ type NarrationProgress = {
   format?: "wav" | "mp3";
   /** Cena íntima principal no texto narrado (parágrafos), para marcar os segundos na montagem. */
   scene?: { start: number; end: number; startAnchor: string; endAnchor: string } | null;
+  /** Código de idioma enviado ao TTS (languages.tts_language do idioma narrado). */
+  ttsLanguage?: string;
 };
 
 /** Entrega das falas das personagens no xAI (VENICE_TTS_CHARACTER_STYLE=plain desliga o <soft>). */
@@ -1378,21 +1480,41 @@ function characterStyle(): CharacterStyle {
 }
 
 /** Plano da narração da história inteira: uma voz por personagem (modelos com vozes) ou voz única. */
-async function planStoryNarration(db: DbRunner, storyId: string, opts: { intensity?: Intensity; textModel?: string }) {
+async function planStoryNarration(db: DbRunner, storyId: string, opts: { intensity?: Intensity; textModel?: string; language?: string | null }) {
   const model = veniceModels.tts();
   // Leituras (e as vozes sugeridas, que são gravadas) numa transação curta; a IA que resolve falantes ambíguos roda depois.
-  const { body, analysis, cast } = await db(async (tx) => {
+  // `language` (tradução): o plano segue o texto ORIGINAL (cena, efeitos e falantes por índice de parágrafo) e fala o traduzido.
+  const { originalBody, body, originalLanguage, ttsLanguage, analysis, cast } = await db(async (tx) => {
+    const [story] = await tx.select({ original_language: stories.original_language }).from(stories).where(eq(stories.id, storyId)).limit(1);
+    const originalLanguage = story?.original_language || "pt-BR";
+    const target = opts.language ?? originalLanguage;
+    const [lang] = await tx.select({ tts_language: languagesTable.tts_language }).from(languagesTable).where(eq(languagesTable.code, target)).limit(1);
     const [content] = await tx.select({ body: story_contents.body }).from(story_contents).where(eq(story_contents.story_id, storyId)).limit(1);
-    const body = content?.body ?? "";
-    if (!plainTextForNarration(body)) return { body, analysis: null, cast: null };
+    const originalBody = content?.body ?? "";
+    let body = originalBody;
+    if (opts.language) {
+      const [translated] = await tx
+        .select({ body: story_translation_contents.body })
+        .from(story_translation_contents)
+        .where(and(eq(story_translation_contents.story_id, storyId), eq(story_translation_contents.language, opts.language)))
+        .limit(1);
+      body = translated?.body ?? "";
+    }
+    const ttsLanguage = lang?.tts_language || target;
+    if (!plainTextForNarration(body) || !plainTextForNarration(originalBody)) return { originalBody, body, originalLanguage, ttsLanguage, analysis: null, cast: null };
     const analysis = await latestIntimateScene(tx, storyId);
     const cast = isMultiVoiceModel(model) ? await ensureStoryVoices(tx, storyId, model) : null;
-    return { body, analysis, cast };
+    return { originalBody, body, originalLanguage, ttsLanguage, analysis, cast };
   });
   const text = plainTextForNarration(body);
-  if (!text) throw new Error("A história ainda não tem texto para narrar.");
+  if (!text) throw new Error(opts.language ? "O texto traduzido ainda não existe. Traduza o texto antes de narrar." : "A história ainda não tem texto para narrar.");
+  if (opts.language) {
+    const check = checkTranslationAlignment(originalBody, body);
+    if (!check.ok) throw new Error(`A tradução não acompanha o original (${check.message}). Refaça a tradução antes de narrar.`);
+  }
 
-  const paragraphs = storyParagraphs(body);
+  // Cena, efeitos e âncoras: sempre pelo texto original (as âncoras são trechos dele); na tradução valem os mesmos índices.
+  const paragraphs = storyParagraphs(originalBody);
   const located = locateScene(analysis, paragraphs);
   const scene = located
     ? { ...located, startAnchor: anchorOf(paragraphs[located.start]), endAnchor: anchorOf(paragraphs[located.end]) }
@@ -1400,11 +1522,12 @@ async function planStoryNarration(db: DbRunner, storyId: string, opts: { intensi
   if (!cast) {
     // Modelo de uma voz só: sem marcadores, a voz vem do .env.
     const requests = splitForTts(text, TTS_MAX_CHARS).map((chunk) => ({ voice: veniceModels.ttsVoice(), text: chunk }));
-    return { model, requests, llmCost: 0, voices: [veniceModels.ttsVoice()], ambiguousLeft: 0, effects: 0, format: "mp3" as const, scene: null };
+    return { model, requests, llmCost: 0, voices: [veniceModels.ttsVoice()], ambiguousLeft: 0, effects: 0, format: "mp3" as const, scene: null, ttsLanguage };
   }
   const people = cast.members.map((m) => ({ name: m.name, gender: m.gender }));
-  const segments = segmentForNarration(body, people);
-  const llmCost = await resolveAmbiguousSpeakers(segments, people.map((p) => p.name), opts.textModel);
+  const originalSegments = segmentForNarration(originalBody, people, originalLanguage);
+  const llmCost = await resolveAmbiguousSpeakers(originalSegments, people.map((p) => p.name), opts.textModel);
+  const segments = opts.language ? segmentTranslationByParagraph(body, originalSegments, people, opts.language) : originalSegments;
   const voices = new Map(cast.members.map((m) => [m.name, m.voice]));
   const pauses = pauseStyleFor(model);
   const xai = pauses === "xai";
@@ -1434,6 +1557,7 @@ async function planStoryNarration(db: DbRunner, storyId: string, opts: { intensi
     effects: withEffects.filter((s) => s.effect).length,
     format: xai ? ("wav" as const) : ("mp3" as const),
     scene,
+    ttsLanguage,
   };
 }
 
@@ -1490,7 +1614,7 @@ async function saveMainScene(db: DbRunner, storyId: string, scene: MainScene) {
 async function runNarrationStep(db: DbRunner, settings: GenerationSettings, storyId: string, step: Step): Promise<Executed> {
   let progress = step.result as unknown as NarrationProgress | null;
   if (!progress?.plan) {
-    const planned = await planStoryNarration(db, storyId, { intensity: settings.intensity, textModel: settings.textModel });
+    const planned = await planStoryNarration(db, storyId, { intensity: settings.intensity, textModel: settings.textModel, language: step.language });
     progress = {
       model: planned.model,
       plan: planned.requests,
@@ -1502,6 +1626,7 @@ async function runNarrationStep(db: DbRunner, settings: GenerationSettings, stor
       tmp: `${storyId}/tmp-${step.id}`,
       format: planned.format,
       scene: planned.scene,
+      ttsLanguage: planned.ttsLanguage,
     };
     return { partial: true, result: progress, costUsd: planned.llmCost };
   }
@@ -1524,7 +1649,7 @@ async function runNarrationStep(db: DbRunner, settings: GenerationSettings, stor
         gate: ttsGate(model),
       },
       {
-        speak: (r, timeoutMs) => speechWithRateLimit(r.text, { voice: r.voice, model, timeoutMs, format }),
+        speak: (r, timeoutMs) => speechWithRateLimit(r.text, { voice: r.voice, model, timeoutMs, format, language: progress.ttsLanguage }),
         save: async (index, audio) => {
           const { error } = await media.upload(partPath(tmp, index, format), audio, {
             contentType: format === "wav" ? "audio/wav" : "audio/mpeg",
@@ -1582,7 +1707,8 @@ async function runNarrationStep(db: DbRunner, settings: GenerationSettings, stor
       return t;
     });
   }
-  const path = `${storyId}/narracao-${randomUUID().slice(0, 8)}.mp3`;
+  const translated = step.language ?? null;
+  const path = `${storyId}/${translated ? `${translated}/` : ""}narracao-${randomUUID().slice(0, 8)}.mp3`;
   const { error } = await media.upload(path, audio, { contentType: "audio/mpeg" });
   if (error) throw new Error("Falha ao salvar a narração.");
   const seconds = Math.round(mp3DurationSeconds(audio));
@@ -1590,6 +1716,19 @@ async function runNarrationStep(db: DbRunner, settings: GenerationSettings, stor
   let old: { narration_path: string | null } | undefined;
   try {
     old = await db(async (tx) => {
+      if (translated) {
+        const [found] = await tx
+          .select({ narration_path: story_translations.narration_path })
+          .from(story_translations)
+          .where(and(eq(story_translations.story_id, storyId), eq(story_translations.language, translated)))
+          .limit(1);
+        if (!found) throw new Error("sem tradução");
+        await tx
+          .update(story_translations)
+          .set({ narration_path: path, narration_seconds: seconds })
+          .where(and(eq(story_translations.story_id, storyId), eq(story_translations.language, translated)));
+        return found;
+      }
       const [found] = await tx.select({ narration_path: stories.narration_path }).from(stories).where(eq(stories.id, storyId)).limit(1);
       await tx.update(stories).set({ narration_path: path, narration_seconds: seconds }).where(eq(stories.id, storyId));
       return found;
@@ -1602,9 +1741,10 @@ async function runNarrationStep(db: DbRunner, settings: GenerationSettings, stor
   await media.remove([...(old?.narration_path ? [old.narration_path] : []), ...paths]);
 
   // Marcação da cena em segundos (exata: o plano é quebrado no começo e depois do fim da cena).
+  // Tradução: a cena (main_scene) é do original; só os segundos por parágrafo são deste idioma.
   const scene = progress.scene;
   const sceneSeconds = scene ? sceneSecondsFromTimings(progress.plan, timings, scene) : null;
-  if (scene) {
+  if (scene && !translated) {
     await saveMainScene(db, storyId, {
       startParagraph: scene.start,
       endParagraph: scene.end,
@@ -1617,10 +1757,12 @@ async function runNarrationStep(db: DbRunner, settings: GenerationSettings, stor
     });
   }
 
-  await saveParagraphSeconds(db, storyId, { plan: progress.plan, timings, narrationSeconds: seconds });
+  if (translated) await saveTranslationParagraphSeconds(db, storyId, translated, { plan: progress.plan, timings, narrationSeconds: seconds });
+  else await saveParagraphSeconds(db, storyId, { plan: progress.plan, timings, narrationSeconds: seconds });
 
   return {
     result: {
+      language: translated,
       path,
       seconds,
       characters: progress.characters,
@@ -1635,6 +1777,137 @@ async function runNarrationStep(db: DbRunner, settings: GenerationSettings, stor
       ttsCostUsd: ttsRequestsCostUsd(progress.plan, progress.model),
     },
   };
+}
+
+// --- Tradução -------------------------------------------------------------------------------------------
+
+/** Perfil de idioma (regras de escrita/diálogo) de um código de `languages`. */
+async function profileFor(db: DbRunner, code: string) {
+  const [row] = await db((tx) => tx.select({ name: languagesTable.name, native_name: languagesTable.native_name }).from(languagesTable).where(eq(languagesTable.code, code)).limit(1));
+  return languageProfile(code, { name: row?.name ?? code, nativeName: row?.native_name ?? code });
+}
+
+const TRANSLATE_SOFT_BUDGET_MS = 150_000;
+
+/** Progresso do passo translate_text: parágrafos já traduzidos (em ordem) e quantos trechos faltam. */
+type TranslateProgress = { translated: string[]; chunksDone: number; chunksTotal: number; retries: number };
+
+/**
+ * Traduz o corpo inteiro para `step.language`, em trechos (cada chamada do passo traduz trechos até ~2,5 min; o progresso
+ * fica em generation_steps.result). Cada trecho tem de voltar com o MESMO número de parágrafos (1 nova tentativa; depois
+ * falha). No fim remonta sobre a estrutura do original (##, ---, {{asset}} idênticos), valida o alinhamento e grava
+ * story_translations (source_hash = md5 do original) e story_translation_contents (rascunho; tempos da narração zerados).
+ */
+async function runTranslateText(db: DbRunner, settings: GenerationSettings, storyId: string, step: Step): Promise<Executed> {
+  const language = step.language;
+  if (!language) throw new Error("Passo de tradução sem idioma.");
+  const { story, content, names, intensity } = await db(async (tx) => {
+    const [story] = await tx.select({ original_language: stories.original_language }).from(stories).where(eq(stories.id, storyId)).limit(1);
+    const [content] = await tx.select({ body: story_contents.body }).from(story_contents).where(eq(story_contents.story_id, storyId)).limit(1);
+    const people = await tx
+      .select({ name: characters.name })
+      .from(story_characters)
+      .innerJoin(characters, eq(characters.id, story_characters.character_id))
+      .where(eq(story_characters.story_id, storyId));
+    const { intensity } = await storyIntensity(tx, storyId);
+    return { story, content, names: people.map((p) => p.name), intensity };
+  });
+  if (!story) throw new Error("História não encontrada.");
+  if (language === story.original_language) throw new Error("Não dá para traduzir para o idioma original da história.");
+  const original = content?.body ?? "";
+  const paragraphs = translatableParagraphs(original);
+  if (!paragraphs.length) throw new Error("A história ainda não tem texto para traduzir.");
+
+  const [from, to] = await Promise.all([profileFor(db, story.original_language), profileFor(db, language)]);
+  const ranges = chunkParagraphRanges(paragraphs, TRANSLATE_CHUNK_CHARS);
+  const progress: TranslateProgress = (step.result as unknown as TranslateProgress | null) ?? { translated: [], chunksDone: 0, chunksTotal: ranges.length, retries: 0 };
+  if (progress.chunksTotal !== ranges.length) {
+    // O original mudou no meio do caminho: recomeça.
+    progress.translated = [];
+    progress.chunksDone = 0;
+    progress.chunksTotal = ranges.length;
+  }
+
+  const startedAt = Date.now();
+  let cost = 0;
+  while (progress.chunksDone < ranges.length) {
+    if (progress.chunksDone > 0 && Date.now() - startedAt > TRANSLATE_SOFT_BUDGET_MS) break;
+    const [a, b] = ranges[progress.chunksDone];
+    try {
+      const done = await translateParagraphChunk({
+        paragraphs: paragraphs.slice(a, b),
+        from,
+        to,
+        intensity,
+        names,
+        chunk: [progress.chunksDone + 1, ranges.length],
+        previousTail: progress.translated.slice(-2).join("\n\n") || undefined,
+        model: settings.textModel,
+      });
+      cost += done.costUsd;
+      progress.translated.push(...done.paragraphs);
+      progress.chunksDone++;
+      if (done.retried) progress.retries++;
+    } catch (e) {
+      const spent = cost + (e instanceof TranslationMismatchError ? e.costUsd : 0);
+      throw new SpentError(e instanceof Error ? e.message : "Falha ao traduzir o texto.", spent, progress);
+    }
+  }
+  if (progress.chunksDone < ranges.length) return { partial: true, result: progress, costUsd: cost };
+
+  const body = rebuildTranslatedBody(original, progress.translated);
+  const check = body ? checkTranslationAlignment(original, body) : null;
+  if (!body || !check?.ok) {
+    throw new SpentError("A tradução não ficou alinhada ao original. Tente de novo.", cost, { ...progress, translated: [], chunksDone: 0 });
+  }
+  const sourceHash = createHash("md5").update(original).digest("hex");
+  await db(async (tx) => {
+    await tx
+      .insert(story_translations)
+      .values({ story_id: storyId, language, source_hash: sourceHash })
+      .onConflictDoUpdate({ target: [story_translations.story_id, story_translations.language], set: { source_hash: sourceHash } });
+    await tx
+      .insert(story_translation_contents)
+      .values({ story_id: storyId, language, body, paragraph_seconds: null })
+      .onConflictDoUpdate({ target: [story_translation_contents.story_id, story_translation_contents.language], set: { body, paragraph_seconds: null } });
+  });
+  return {
+    costUsd: cost,
+    result: { language, paragraphs: paragraphs.length, chunks: ranges.length, retries: progress.retries, words: countWords(body), sourceHash },
+  };
+}
+
+/** Título, chamada, sinopse e alt da capa no idioma de destino (rascunho; o admin pode editar). */
+async function runTranslateMeta(db: DbRunner, settings: GenerationSettings, storyId: string, step: Step): Promise<Executed> {
+  const language = step.language;
+  if (!language) throw new Error("Passo de tradução sem idioma.");
+  const [story] = await db((tx) =>
+    tx
+      .select({ title: stories.title, tagline: stories.tagline, synopsis: stories.synopsis, cover_alt: stories.cover_alt, original_language: stories.original_language })
+      .from(stories)
+      .where(eq(stories.id, storyId))
+      .limit(1),
+  );
+  if (!story) throw new Error("História não encontrada.");
+  if (language === story.original_language) throw new Error("Não dá para traduzir para o idioma original da história.");
+  const [from, to] = await Promise.all([profileFor(db, story.original_language), profileFor(db, language)]);
+  const { values, costUsd } = await translateFields({
+    fields: { title: story.title, tagline: story.tagline ?? "", synopsis: story.synopsis ?? "", cover_alt: story.cover_alt ?? "" },
+    from,
+    to,
+    context: "Título, chamada, sinopse e descrição da capa de uma história erótica para adultos.",
+    model: settings.textModel,
+  });
+  await db((tx) =>
+    tx
+      .insert(story_translations)
+      .values({ story_id: storyId, language, title: values.title, tagline: values.tagline || null, synopsis: values.synopsis, cover_alt: values.cover_alt || null })
+      .onConflictDoUpdate({
+        target: [story_translations.story_id, story_translations.language],
+        set: { title: values.title, tagline: values.tagline || null, synopsis: values.synopsis, cover_alt: values.cover_alt || null },
+      }),
+  );
+  return { costUsd, result: { language, fields: Object.keys(values).filter((k) => values[k]) } };
 }
 
 // --- Modo ouvir: tempo por parágrafo e imagens extras ---------------------------------------------------
@@ -1662,6 +1935,34 @@ async function saveParagraphSeconds(
     });
   } catch (e) {
     console.error("Não foi possível gravar o tempo dos parágrafos", pgErrorMessage(e));
+  }
+}
+
+/** Segundos de início de cada parágrafo na narração de uma TRADUÇÃO (story_translation_contents.paragraph_seconds). */
+async function saveTranslationParagraphSeconds(
+  db: DbRunner,
+  storyId: string,
+  language: string,
+  o: { plan: readonly TtsRequest[]; timings: readonly { start: number; end: number }[]; narrationSeconds: number },
+) {
+  try {
+    await db(async (tx) => {
+      const [content] = await tx
+        .select({ body: story_translation_contents.body })
+        .from(story_translation_contents)
+        .where(and(eq(story_translation_contents.story_id, storyId), eq(story_translation_contents.language, language)))
+        .limit(1);
+      if (!content) return;
+      const paragraphs = storyParagraphs(content.body);
+      const exact = paragraphSecondsFromTimings(o.plan, o.timings, paragraphs.length, paragraphs);
+      const paragraphSeconds = exact ?? estimateParagraphSeconds(paragraphs, o.narrationSeconds);
+      await tx
+        .update(story_translation_contents)
+        .set({ paragraph_seconds: paragraphSeconds })
+        .where(and(eq(story_translation_contents.story_id, storyId), eq(story_translation_contents.language, language)));
+    });
+  } catch (e) {
+    console.error("Não foi possível gravar o tempo dos parágrafos da tradução", pgErrorMessage(e));
   }
 }
 
@@ -2191,6 +2492,7 @@ async function runListenImages(db: DbRunner, job: Job, bible: Bible | null, sett
               poseReference,
               format: "square",
               palette,
+              mood: moment.mood,
               shot: compositionFor(i + 1, "intimate", storySeed(storyId)),
             });
             intimateUsd += r.costUsd;
@@ -2200,7 +2502,7 @@ async function runListenImages(db: DbRunner, job: Job, bible: Bible | null, sett
           } else {
             // Quem aparece, a roupa e o lugar/hora vêm da passagem do texto (momento da IA + trecho ao redor).
             const passage = storyParas.slice(Math.max(0, moment.paragraph - 1), moment.paragraph + 2).join("\n");
-            const look = buildSceneLook({ characters: moment.characters, outfit: moment.outfit, place: moment.place, props: moment.props }, castPeople, passage);
+            const look = buildSceneLook({ characters: moment.characters, outfit: moment.outfit, place: moment.place, props: moment.props, mood_light: moment.mood }, castPeople, passage);
             const prompt = sceneImagePrompt(
               `${sanitizeIntimateScene(moment.prompt)}${moment.converted ? ", both fully clothed in outfits that fit the place and time, tender and romantic, no nudity" : ""}`,
               { characters: castPeople, setting, art_direction: palette },

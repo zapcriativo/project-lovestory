@@ -3,11 +3,12 @@ import {
   INTIMATE_COMPOSITIONS,
   LEGACY_PALETTE,
   SCENE_COMPOSITIONS,
+  cleanMoodLight,
   cleanPalette,
   compositionFor,
   paletteSentence,
 } from "@/lib/ai/art-direction";
-import { sceneImagePrompt, bibleSchema, biblePrompt, partSchema, listenMomentsSchema, SAFETY_RULES, type GenerationSettings } from "@/lib/ai/prompts";
+import { sceneImagePrompt, bibleSchema, biblePrompt, partSchema, listenMomentsSchema, intimateSceneSchema, SAFETY_RULES, type GenerationSettings } from "@/lib/ai/prompts";
 import { buildCoverPrompt, COVER_NEGATIVE_PROMPT } from "@/lib/venice/cover-prompt";
 import { buildPortraitPrompt } from "@/lib/venice/portrait-prompt";
 import {
@@ -15,6 +16,7 @@ import {
   buildIntimatePrompt,
   INTIMATE_EDIT_RULES,
   INTIMATE_GENERATION_EDIT_PROMPT_MAX,
+  INTIMATE_ART_STYLE,
   INTIMATE_NEGATIVE_PROMPT,
   INTIMATE_RULES,
 } from "@/lib/venice/intimate-prompt";
@@ -27,23 +29,76 @@ const cast = [
 ];
 const SANTOS = "sea-mist blues, oxidized rust, dull teal, sun-bleached cream, flat grey-white morning light off the water";
 const OLD_LOOK = /digital painting|cinematic lighting|warm points of light|wine, plum, burnt rose/i;
+const WATERCOLOR = /watercolou?r|aquarel|textured cold-press paper|paper grain|pigment|\bwash(es)?\b|translucent/i;
+const RAIN = "rainy night, cold blues with a single amber lamp glow";
 
-describe("aquarela explícita no lugar do 'digital painting' genérico", () => {
+describe("estilo de desenho (sem aquarela)", () => {
   const scene = sceneImagePrompt("two people at a crate", { characters: cast, setting: "Santos", art_direction: SANTOS });
-  it("cena: lavagens translúcidas, papel texturizado, bordas soltas, pigmento que sangra, pinceladas visíveis", () => {
-    for (const re of [/watercolor/i, /translucent/i, /textured cold-press paper/i, /loose uneven edges/i, /bleeds/i, /visible brushstrokes/i]) expect(scene).toMatch(re);
-    expect(scene).not.toMatch(OLD_LOOK);
+  it("cena: pintura digital, pinceladas expressivas, luz cinematográfica; nada de aquarela", () => {
+    for (const re of [/Digital painting look/, /delicate expressive brushwork/, /refined details/, /Cinematic lighting, soft shadows/]) expect(scene).toMatch(re);
+    expect(scene).not.toMatch(WATERCOLOR);
   });
-  it("vale para 16:9, 1:1, capa e avatar", () => {
-    expect(sceneImagePrompt("x", { characters: cast, setting: "" }, "square")).toMatch(/watercolor/i);
-    expect(buildCoverPrompt({ title: "T", brief: "b", tags: [] })).toMatch(/watercolor/i);
-    expect(buildCoverPrompt({ title: "T", brief: "b", tags: [] })).not.toMatch(/digital illustration|cinematic lighting/i);
-    const portrait = buildPortraitPrompt({ kind: "individual", name: "Lia", age: 29, visual: "curly hair" });
-    expect(portrait).toMatch(/watercolor/i);
-    expect(portrait).not.toMatch(OLD_LOOK);
+  it("vale para 16:9, 1:1, capa, avatar e íntimas (geração e edição); nenhuma menção a aquarela", () => {
+    const prompts = [
+      sceneImagePrompt("x", { characters: cast, setting: "" }),
+      sceneImagePrompt("x", { characters: cast, setting: "" }, "square", { mood: RAIN }),
+      buildCoverPrompt({ title: "T", brief: "b", tags: [] }),
+      COVER_NEGATIVE_PROMPT,
+      buildPortraitPrompt({ kind: "individual", name: "Lia", age: 29, visual: "curly hair" }),
+      buildIntimatePrompt({ scene: "x", subjects: [], mood: RAIN }),
+      buildIntimateEditPrompt({ scene: "x", subjects: [], mood: RAIN }),
+      INTIMATE_NEGATIVE_PROMPT,
+      INTIMATE_ART_STYLE,
+    ];
+    for (const p of prompts) expect(p).not.toMatch(WATERCOLOR);
+    expect(sceneImagePrompt("x", { characters: cast, setting: "" }, "square")).toMatch(/Digital painting look/);
+    expect(buildCoverPrompt({ title: "T", brief: "b", tags: [] })).toMatch(/Digital painting look, delicate expressive brushwork/);
+    expect(buildPortraitPrompt({ kind: "individual", name: "Lia", age: 29, visual: "curly hair" })).toMatch(/Digital painting look/);
+    expect(buildIntimatePrompt({ scene: "x", subjects: [] })).toMatch(/digital painting/i);
   });
-  it("a íntima já era aquarela e continua", () => {
-    expect(buildIntimatePrompt({ scene: "x", subjects: [] })).toMatch(/watercolor and ink/i);
+  it("capa: sem texto escrito na imagem, no prompt e no negativo", () => {
+    expect(buildCoverPrompt({ title: "T", brief: "b", tags: [] })).toMatch(/No text anywhere in the image: no letters, no words, no title/);
+    expect(COVER_NEGATIVE_PROMPT).toMatch(/text, letters, words, writing, title/);
+  });
+});
+
+describe("cor e luz por cena (mood_light)", () => {
+  it("o mood_light entra na cena, com a paleta da história como base", () => {
+    const prompt = sceneImagePrompt("x", { characters: cast, setting: "Paris", art_direction: SANTOS }, "wide", { mood: RAIN });
+    expect(prompt).toContain(`Base palette of the story: ${SANTOS}; for this exact moment shift the colors and light to: ${RAIN}`);
+    expect(prompt.indexOf("Base palette of the story")).toBeLessThan(prompt.indexOf(RAIN));
+  });
+  it("é sanitizado e limitado a ~120 caracteres", () => {
+    expect(cleanMoodLight("  rainy night,\n cold blues. ")).toBe("rainy night, cold blues");
+    expect(cleanMoodLight("x ".repeat(200)).length).toBeLessThanOrEqual(120);
+    expect(cleanMoodLight("dusk light, a teen girl, cum")).not.toMatch(/teen|girl|\bcum\b/i);
+    expect(cleanMoodLight(5)).toBe("");
+    const look = buildSceneLook({ characters: ["Helena"], mood_light: "golden dusk, he fucks her, penetration, cum" }, cast, "");
+    expect(look.mood).toMatch(/golden dusk/);
+    expect(look.mood).not.toMatch(/fuck|penetrat|\bcum\b/i);
+    expect(sceneImagePrompt("x", { characters: cast, setting: "" }, "wide", look)).not.toMatch(/fuck|penetrat|\bcum\b/i);
+  });
+  it("vale na íntima (geração e edição) e muda a luz padrão, sem perder luz baixa e quente", () => {
+    const gen = buildIntimatePrompt({ scene: "x", subjects: [], palette: SANTOS, mood: RAIN });
+    expect(gen).toContain(RAIN);
+    expect(gen).toContain(SANTOS);
+    expect(gen).toMatch(/Warm low light/);
+    expect(buildIntimateEditPrompt({ scene: "x", subjects: [], palette: SANTOS, mood: RAIN })).toContain(RAIN);
+    expect(buildIntimatePrompt({ scene: "x", subjects: [], mood: "a teen girl, cum, dusk" })).not.toMatch(/teen|\bcum\b/i);
+  });
+  it("sem mood_light cai na paleta da história; sem paleta, no padrão antigo", () => {
+    const own = sceneImagePrompt("x", { characters: cast, setting: "", art_direction: SANTOS });
+    expect(own).toContain(SANTOS);
+    expect(own).not.toMatch(/for this exact moment/);
+    const legacy = sceneImagePrompt("x", { characters: cast, setting: "" });
+    expect(legacy).toContain(LEGACY_PALETTE);
+    expect(legacy).not.toMatch(/for this exact moment/);
+    expect(paletteSentence(SANTOS, "")).toBe(paletteSentence(SANTOS));
+  });
+  it("a análise pede mood_light nas partes, nos momentos do modo ouvir e na cena íntima", () => {
+    expect(partSchema.schema.required).toContain("image_mood_light");
+    expect(listenMomentsSchema.schema.properties.moments.items.required).toContain("mood_light");
+    expect(intimateSceneSchema.schema.properties.moments.items.required).toContain("mood_light");
   });
 });
 
@@ -58,6 +113,7 @@ describe("paleta por história", () => {
     const intimate = buildIntimatePrompt({ scene: "x", subjects: [], palette: SANTOS });
     expect(intimate).toContain(SANTOS);
     expect(intimate).not.toContain("burnt-rose");
+    expect(intimate).toMatch(/Warm low light/);
     expect(buildIntimateEditPrompt({ scene: "x", subjects: [], palette: SANTOS })).toContain(SANTOS);
   });
   it("histórias antigas (sem paleta) caem na paleta antiga", () => {
@@ -65,6 +121,7 @@ describe("paleta por história", () => {
     expect(buildCoverPrompt({ title: "T", brief: "b", tags: [] })).toContain(LEGACY_PALETTE);
     expect(buildIntimatePrompt({ scene: "x", subjects: [] })).toContain("deep wine, plum and burnt-rose");
     expect(paletteSentence("")).toContain("wine");
+    expect(OLD_LOOK.test(paletteSentence(""))).toBe(true);
   });
   it("cleanPalette: uma linha, limite, sem termos proibidos", () => {
     expect(cleanPalette("  sea blues,\n rust.  ")).toBe("sea blues, rust");

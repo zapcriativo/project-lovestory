@@ -19,6 +19,7 @@ import type { Intensity } from "@/lib/ai/prompts";
 import type { NarrationSegment } from "@/lib/story-text";
 import { INTIMATE_EFFECTS_MAX, intimateImageCount } from "@/lib/ai/estimate";
 import { choosePoses } from "@/lib/ai/poses";
+import { cleanMoodLight } from "@/lib/ai/art-direction";
 import { actForImage, MAX_ACTS, posesForAct, preferredPosesForImages } from "@/lib/ai/acts";
 
 // Catálogo de posições das imagens íntimas (poses.ts): re-exportado aqui, onde o resto da cena íntima mora.
@@ -63,6 +64,8 @@ export type IntimateMoment = {
   pose?: string;
   /** Ato da cena (lib/ai/acts.ts) que a imagem mostra; ausente em resultados antigos ou sem atos escolhidos. */
   act?: string;
+  /** Cor e luz deste momento (`mood_light`, inglês curto, sanitizado); ausente em resultados antigos: vale a paleta da história. */
+  mood?: string;
 };
 
 /** Resultado do passo `intimate_scene` (generation_steps.result). */
@@ -153,7 +156,7 @@ type RawAnalysis = {
   /** Formato antigo (1 imagem): descrição solta. */
   image_prompt?: string;
   /** Formato atual: momentos que viram imagem (leve 1; 1 por ato na média/intensa; sem atos, 1 ou 2). */
-  moments?: { paragraph?: number; image_prompt?: string; pose?: string; act?: string }[];
+  moments?: { paragraph?: number; image_prompt?: string; pose?: string; act?: string; mood_light?: string }[];
   effects?: { paragraph?: number; character?: string; sound?: string }[];
 };
 
@@ -233,13 +236,14 @@ function normalizeMoments(raw: RawAnalysis, paragraphs: string[], start: number,
       prompt: String(m?.image_prompt ?? "").trim(),
       pose: typeof m?.pose === "string" ? m.pose : "",
       act: typeof m?.act === "string" ? m.act.trim() : "",
+      mood: cleanMoodLight(m?.mood_light),
     }))
     .filter((m) => m.prompt);
   const fallbackPrompt = given[0]?.prompt ?? String(raw.image_prompt ?? "").trim();
   // Com atos escolhidos, a pose combina com o ato da imagem (o que a IA indicou, ou o da posição na cena).
   const hinted = given.slice(0, count).map((m) => m.act);
   const poses = choosePoses({ count, requested: given.slice(0, count).map((m) => m.pose), people, preferred: preferredPosesForImages(acts, count, hinted) });
-  const out: { paragraph: number; prompt: string; pose: string; act?: string }[] = [];
+  const out: { paragraph: number; prompt: string; pose: string; act?: string; mood?: string }[] = [];
   for (let k = 0; k < count; k++) {
     const m = given[k];
     const slot = sceneSlot(start, end, k, count);
@@ -249,7 +253,7 @@ function normalizeMoments(raw: RawAnalysis, paragraphs: string[], start: number,
     const prev = out[out.length - 1];
     if (prev && paragraph <= prev.paragraph) paragraph = Math.min(end, Math.max(slot, prev.paragraph + 1));
     const act = acts.length ? (hinted[k] && acts.includes(hinted[k]) ? hinted[k] : actForImage(acts, k, count)) : undefined;
-    out.push({ paragraph, prompt: m?.prompt || given[given.length - 1]?.prompt || fallbackPrompt, pose: poses[k], ...(act ? { act } : {}) });
+    out.push({ paragraph, prompt: m?.prompt || given[given.length - 1]?.prompt || fallbackPrompt, pose: poses[k], ...(act ? { act } : {}), ...(m?.mood ? { mood: m.mood } : {}) });
   }
   return out.map((m) => ({ ...m, anchor: anchorOf(paragraphs[m.paragraph] ?? "") }));
 }
@@ -270,6 +274,7 @@ function normalizeActMoments(raw: RawAnalysis, paragraphs: string[], start: numb
       prompt: String(m?.image_prompt ?? "").trim(),
       pose: typeof m?.pose === "string" ? m.pose : "",
       act: typeof m?.act === "string" ? m.act.trim() : "",
+      mood: cleanMoodLight(m?.mood_light),
     }))
     .filter((m) => m.prompt);
   const fallbackPrompt = given[0]?.prompt ?? String(raw.image_prompt ?? "").trim();
@@ -290,7 +295,7 @@ function normalizeActMoments(raw: RawAnalysis, paragraphs: string[], start: numb
   });
   const chosen = picked.map((i) => (i === -1 ? undefined : given[i]));
   const poses = choosePoses({ count, requested: chosen.map((m) => m?.pose), people, preferred: acts.map((id) => [...posesForAct(id)]) });
-  const out: { paragraph: number; prompt: string; pose: string; act: string }[] = [];
+  const out: { paragraph: number; prompt: string; pose: string; act: string; mood?: string }[] = [];
   acts.forEach((act, k) => {
     const m = chosen[k];
     const slot = sceneSlot(start, end, k, count);
@@ -298,7 +303,7 @@ function normalizeActMoments(raw: RawAnalysis, paragraphs: string[], start: numb
     let paragraph = inScene ? Math.round(m.paragraph) : slot;
     const prev = out[out.length - 1];
     if (prev && paragraph <= prev.paragraph) paragraph = Math.min(end, Math.max(slot, prev.paragraph + 1));
-    out.push({ paragraph, prompt: m?.prompt || given[given.length - 1]?.prompt || fallbackPrompt, pose: poses[k], act });
+    out.push({ paragraph, prompt: m?.prompt || given[given.length - 1]?.prompt || fallbackPrompt, pose: poses[k], act, ...(m?.mood ? { mood: m.mood } : {}) });
   });
   return out.map((m) => ({ ...m, anchor: anchorOf(paragraphs[m.paragraph] ?? "") }));
 }

@@ -295,10 +295,10 @@ describe("prompt da imagem íntima", () => {
     );
   });
 
-  it("estilo padrão: aquarela e tinta, respingos, luz de vela; configurável", () => {
-    expect(INTIMATE_ART_STYLE).toMatch(/watercolor and ink/);
-    expect(INTIMATE_ART_STYLE).toMatch(/splatter/);
-    expect(INTIMATE_ART_STYLE).toMatch(/candlelight/);
+  it("estilo padrão: pintura digital, pinceladas expressivas, luz quente e baixa; configurável", () => {
+    expect(INTIMATE_ART_STYLE).toMatch(/digital painting/);
+    expect(INTIMATE_ART_STYLE).toMatch(/expressive brushwork/);
+    expect(INTIMATE_ART_STYLE).toMatch(/Warm low light/);
     const base = { scene: "the couple embraced", subjects: [] };
     expect(buildIntimatePrompt(base)).toContain(INTIMATE_ART_STYLE);
     const custom = buildIntimatePrompt({ ...base, style: "Oil painting." });

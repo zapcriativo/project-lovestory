@@ -10,6 +10,7 @@ import { StoryCover } from "@/components/story-cover";
 import { storyPublishState } from "@/components/story-meta";
 import { Badge, buttonStyles, Icon } from "@/components/ui";
 import { CategoryForm } from "../category-form";
+import { TaxonomyTranslationsPanel } from "@/components/admin-taxonomy-panel";
 
 export const metadata: Metadata = { title: "Editar categoria" };
 
@@ -90,6 +91,8 @@ export default async function EditCategoryPage({ params }: PageProps<"/admin/cat
           </ul>
         )}
       </section>
+
+      <TaxonomyTranslationsPanel kind="category" id={c.id} />
 
       <AdminDeleteForm
         action={deleteCategory}

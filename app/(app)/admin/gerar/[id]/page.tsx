@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
-import { getGenerationJob } from "@/lib/data";
+import { getGenerationJob, getLanguages } from "@/lib/data";
 import { cancelGeneration, retryGeneration, saveAndContinueListenImages, skipFailedStep } from "@/lib/actions/generation";
 import type { GenerationSettings } from "@/lib/ai/prompts";
 import { listenTotalsText } from "@/lib/ai/listen";
@@ -31,7 +31,26 @@ const kindLabel = {
   ambient: "Som ambiente por trecho",
   music: "Música da cena",
   listen_images: "Imagens do modo ouvir",
+  translate_text: "Traduzir texto",
+  translate_meta: "Traduzir título e sinopse",
 } as const;
+
+/** Rótulo do passo; os de tradução e a narração de uma tradução levam o nome do idioma ("Traduzir texto (English)"). */
+function stepLabel(kind: keyof typeof kindLabel, language: string | null | undefined, names: Map<string, string>): string {
+  if (!language) return kindLabel[kind];
+  const name = names.get(language) ?? language;
+  if (kind === "translate_text") return `Traduzir texto (${name})`;
+  if (kind === "translate_meta") return `Traduzir título e sinopse (${name})`;
+  if (kind === "narration") return `Narração em ${name}`;
+  return kindLabel[kind];
+}
+
+/** Progresso do passo de tradução do texto em andamento: result = { translated, chunksDone, chunksTotal, retries }. */
+function translateProgress(result: unknown): { done: number; total: number; retries: number } | null {
+  const r = result as { chunksDone?: unknown; chunksTotal?: unknown; retries?: unknown } | null;
+  if (!r || typeof r.chunksDone !== "number" || typeof r.chunksTotal !== "number" || r.chunksTotal <= 0) return null;
+  return { done: r.chunksDone, total: r.chunksTotal, retries: typeof r.retries === "number" ? r.retries : 0 };
+}
 
 const statusIcon = {
   pending: "·",
@@ -143,7 +162,8 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
   const { id } = await params;
   if (!z.uuid().safeParse(id).success) notFound();
 
-  const found = await getGenerationJob(id);
+  const [found, langRows] = await Promise.all([getGenerationJob(id), getLanguages().catch(() => [])]);
+  const languageNames = new Map(langRows.map((l) => [l.code, l.name]));
   if (!found) notFound();
   const { job, steps, castLinks } = found;
 
@@ -159,9 +179,9 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
   // `models` é gravado junto com as configurações na criação do job (lib/ai/pipeline.ts).
   const settings = job.settings as unknown as GenerationSettings & { models?: { tts?: string; text?: string; sfx?: string; music?: string } };
   // Gerações de uma etapa só sobre uma história pronta (renarrar / som ambiente / música da cena): sem rascunho a revisar.
-  const singleStep = settings.narrationOnly ? "narration" : settings.ambientOnly ? "ambient" : settings.musicOnly ? "music" : (settings as { listenImagesOnly?: boolean }).listenImagesOnly ? "listen" : null;
+  const singleStep = settings.translationOnly ? "translation" : settings.narrationOnly ? "narration" : settings.ambientOnly ? "ambient" : settings.musicOnly ? "music" : (settings as { listenImagesOnly?: boolean }).listenImagesOnly ? "listen" : null;
   // Som ambiente e música voltam para a própria seção na página da história.
-  const backAnchor = singleStep === "ambient" ? "#ambiente" : singleStep === "music" ? "#musica" : singleStep === "listen" ? "#imagens" : "";
+  const backAnchor = singleStep === "translation" ? "#idiomas" : singleStep === "ambient" ? "#ambiente" : singleStep === "music" ? "#musica" : singleStep === "listen" ? "#imagens" : "";
   const all = steps ?? [];
   const finished = all.filter((s) => s.status === "done" || s.status === "skipped").length;
   const failed = all.find((s) => s.status === "failed");
@@ -185,14 +205,19 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
         {story && <StoryCover story={story} sizes="220px" className="w-full max-w-[220px] ring-1 ring-line" />}
         <div className="space-y-4">
           <div>
-            <p className="text-xs font-semibold tracking-[0.2em] text-rose">{singleStep === "narration" ? "NOVA NARRAÇÃO" : singleStep === "ambient" ? "SOM AMBIENTE" : singleStep === "music" ? "MÚSICA DA CENA" : singleStep === "listen" ? "IMAGENS DO MODO OUVIR" : "RASCUNHO GERADO POR IA"}</p>
+            <p className="text-xs font-semibold tracking-[0.2em] text-rose">{singleStep === "translation" ? "TRADUÇÃO" : singleStep === "narration" ? "NOVA NARRAÇÃO" : singleStep === "ambient" ? "SOM AMBIENTE" : singleStep === "music" ? "MÚSICA DA CENA" : singleStep === "listen" ? "IMAGENS DO MODO OUVIR" : "RASCUNHO GERADO POR IA"}</p>
             <h1 className="font-serif text-3xl text-cream">{story?.title ?? "Gerando…"}</h1>
             {story?.tagline && <p className="mt-1 text-muted">{story.tagline}</p>}
           </div>
           <p className="text-sm text-muted">
             <strong className="text-cream">Tema:</strong> {job.theme}
           </p>
-          {singleStep === "ambient" ? (
+          {singleStep === "translation" ? (
+            <p className="text-xs text-muted">
+              Só tradução{(settings.translateTo ?? []).length ? ` para ${(settings.translateTo ?? []).map((c) => languageNames.get(c) ?? c).join(", ")}` : ""} · o original não muda · custo registrado:{" "}
+              <span className="whitespace-nowrap">US$ {Number(job.cost_usd).toFixed(3)}</span>
+            </p>
+          ) : singleStep === "ambient" ? (
             <p className="text-xs text-muted">
               Só som ambiente por trecho (análise do texto + uma faixa por trecho) · modelo: <code>{settings.models?.sfx ?? "padrão"}</code> · custo registrado:{" "}
               <span className="whitespace-nowrap">US$ {Number(job.cost_usd).toFixed(3)}</span>
@@ -304,7 +329,9 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
           {job.status === "done" && story && (
             <div className="flex flex-wrap items-center gap-3 rounded-xl border border-rose/40 bg-rose/10 px-4 py-3 text-sm">
               <p className="min-w-48 flex-1 text-cream">
-                {singleStep === "narration"
+                {singleStep === "translation"
+                  ? "Tradução pronta. O texto e a narração (se pedida) já ficam disponíveis no idioma; revise o texto traduzido na página da história."
+                  : singleStep === "narration"
                   ? "Narração nova pronta e já no ar no lugar da antiga."
                   : singleStep === "ambient"
                     ? "Som ambiente por trecho pronto e já no ar: a faixa muda conforme a história avança, para quem tem acesso completo."
@@ -358,7 +385,7 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
             </span>
             <span className="flex-1">
               <span className={s.status === "done" ? "text-cream" : "text-muted"}>
-                {kindLabel[s.kind]}
+                {stepLabel(s.kind, s.language, languageNames)}
                 {s.part_number && settings.parts > 1 && s.kind === "part_text" ? ` · etapa ${s.part_number} de ${settings.parts}` : ""}
               </span>
               {s.kind === "narration" && s.status !== "done" && s.status !== "skipped" && (() => {
@@ -407,6 +434,20 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
                       aria-valuemax={p.total}
                       aria-label="Imagens do modo ouvir geradas"
                     >
+                      <span className="block h-full rounded-full bg-rose transition-[width]" style={{ width: `${(p.done / p.total) * 100}%` }} />
+                    </span>
+                  </span>
+                );
+              })()}
+              {s.kind === "translate_text" && s.status !== "done" && s.status !== "skipped" && (() => {
+                const p = translateProgress(s.result);
+                if (!p) return null;
+                return (
+                  <span className="mt-1.5 block max-w-xs space-y-1">
+                    <span className="block text-xs text-cream">
+                      {p.done} de {p.total} blocos{p.retries > 0 ? ` · ${p.retries} ${p.retries === 1 ? "nova tentativa" : "novas tentativas"}` : ""}
+                    </span>
+                    <span className="block h-1.5 overflow-hidden rounded-full bg-wine-soft" role="progressbar" aria-valuenow={p.done} aria-valuemin={0} aria-valuemax={p.total} aria-label="Blocos do texto traduzidos">
                       <span className="block h-full rounded-full bg-rose transition-[width]" style={{ width: `${(p.done / p.total) * 100}%` }} />
                     </span>
                   </span>

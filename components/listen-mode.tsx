@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import { formatDuration } from "@/lib/format";
 import { cx, Icon } from "@/components/ui";
+import { useT } from "@/lib/i18n/client";
 import type { ListenReaderImage } from "@/lib/ai/listen";
 
 const SKIP = 30;
@@ -75,6 +76,7 @@ export function ListenMode({
   /** Liga/desliga do som ambiente e música (mesmo estado do player da página). */
   sound?: { label: string; on: boolean; toggle: () => void } | null;
 }) {
+  const t = useT();
   const ref = useRef<HTMLDialogElement>(null);
   const idx = Math.min(listenImageIndex(images, time, duration), Math.max(0, images.length - 1));
   // Imagem anterior fica montada durante o fade; a próxima, pré-carregada (opacidade 0).
@@ -103,7 +105,7 @@ export function ListenMode({
     };
   }, [open]);
 
-  const timeText = `${formatDuration(time)} de ${formatDuration(duration)}`;
+  const timeText = t("common.timeOf", { current: formatDuration(time), total: formatDuration(duration) });
   const skipBtn =
     "inline-flex size-14 items-center justify-center rounded-full text-cream transition hover:bg-wine focus-visible:outline-2 focus-visible:outline-rose";
 
@@ -112,7 +114,7 @@ export function ListenMode({
       ref={ref}
       role="dialog"
       aria-modal="true"
-      aria-label={`Modo ouvir: ${title}`}
+      aria-label={t("listenMode.aria", { title })}
       onClose={onClose}
       // Clique no fundo escurecido (o próprio <dialog>) fecha.
       onClick={(e) => e.target === e.currentTarget && ref.current?.close()}
@@ -124,7 +126,7 @@ export function ListenMode({
             type="button"
             autoFocus
             onClick={() => ref.current?.close()}
-            aria-label="Fechar modo ouvir (a narração continua tocando)"
+            aria-label={t("listenMode.close")}
             className="absolute right-[max(1rem,env(safe-area-inset-right))] top-[max(1rem,env(safe-area-inset-top))] inline-flex size-11 items-center justify-center rounded-full bg-night/70 text-cream ring-1 ring-line transition hover:bg-wine focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose"
           >
             <Icon name="x" className="size-6" />
@@ -132,7 +134,7 @@ export function ListenMode({
 
           <div className="relative aspect-square w-full max-w-[min(100%,24rem,44dvh)] overflow-hidden rounded-2xl bg-wine shadow-2xl shadow-black/60 ring-1 ring-line/60 max-md:max-w-[min(100%,28rem,44dvh)]">
             {images.map(
-              (img, i) => visible.has(i) && <Layer key={i} src={img.url} active={i === idx} alt={`Ilustração ${i + 1} de ${images.length}`} />,
+              (img, i) => visible.has(i) && <Layer key={i} src={img.url} active={i === idx} alt={t("listenMode.illustration", { n: i + 1, total: images.length })} />,
             )}
           </div>
 
@@ -149,7 +151,7 @@ export function ListenMode({
               step={1}
               value={Math.min(time, duration || time)}
               onChange={(e) => onSeek(Number(e.target.value))}
-              aria-label="Posição da narração"
+              aria-label={t("audio.position")}
               aria-valuetext={timeText}
               className="w-full accent-rose"
             />
@@ -160,18 +162,18 @@ export function ListenMode({
           </div>
 
           <div className="flex items-center justify-center gap-4">
-            <button type="button" onClick={() => onSeek(time - SKIP)} aria-label={`Voltar ${SKIP} segundos`} className={skipBtn}>
+            <button type="button" onClick={() => onSeek(time - SKIP)} aria-label={t("common.skipSeconds", { seconds: SKIP })} className={skipBtn}>
               <Icon name="back-30" className="size-8" />
             </button>
             <button
               type="button"
               onClick={onToggle}
-              aria-label={playing ? "Pausar narração" : "Tocar narração"}
+              aria-label={playing ? t("listenMode.pause") : t("listenMode.play")}
               className="flex size-20 shrink-0 items-center justify-center rounded-full bg-rose text-night shadow-lg shadow-rose/25 transition hover:bg-rose-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cream"
             >
               <Icon name={playing ? "pause" : "play"} className="size-9" />
             </button>
-            <button type="button" onClick={() => onSeek(time + SKIP)} aria-label={`Avançar ${SKIP} segundos`} className={skipBtn}>
+            <button type="button" onClick={() => onSeek(time + SKIP)} aria-label={t("common.forwardSeconds", { seconds: SKIP })} className={skipBtn}>
               <Icon name="forward-30" className="size-8" />
             </button>
           </div>

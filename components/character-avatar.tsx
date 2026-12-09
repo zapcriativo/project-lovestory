@@ -2,6 +2,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { characterAvatarUrl, type CharacterSummary } from "@/lib/data";
 import { cx } from "@/components/ui";
+import { getT } from "@/lib/i18n/server";
 
 // Paletas do avatar provisório (sem foto), na mesma direção de arte das capas.
 const gradients = [
@@ -31,7 +32,7 @@ export type AvatarSize = keyof typeof sizeClass;
 type AvatarCharacter = Pick<CharacterSummary, "slug" | "name" | "kind" | "avatar_path" | "avatar_alt">;
 
 /** Círculo com a foto de perfil; sem foto, iniciais sobre gradiente. Casal sem foto = dois círculos sobrepostos. */
-export function CharacterAvatar({
+export async function CharacterAvatar({
   character,
   size = "md",
   className,
@@ -42,6 +43,7 @@ export function CharacterAvatar({
   className?: string;
   priority?: boolean;
 }) {
+  const t = await getT();
   const url = characterAvatarUrl(character.avatar_path);
   const base = cx("relative inline-block shrink-0 overflow-hidden rounded-full bg-wine ring-1 ring-line/60", sizeClass[size]);
 
@@ -61,7 +63,7 @@ export function CharacterAvatar({
     return (
       <span
         role="img"
-        aria-label={`Casal ${character.name}`}
+        aria-label={t("characterAvatar.couple", { name: character.name })}
         className={cx("relative inline-block shrink-0", sizeClass[size].replace(/text-\S+/, ""), className)}
       >
         <span className={cx(half, "left-0 top-[19%]", gradients[hash(a) % gradients.length])}>
@@ -114,7 +116,8 @@ export function CharacterCircle({
 }
 
 /** Círculo "Todas" (primeiro item da fileira). */
-export function AllCircle({ href, active }: { href: string; active?: boolean }) {
+export async function AllCircle({ href, active }: { href: string; active?: boolean }) {
+  const t = await getT();
   return (
     <Link
       href={href}
@@ -132,7 +135,7 @@ export function AllCircle({ href, active }: { href: string; active?: boolean }) 
           <path d="M5 5h5v5H5zM14 5h5v5h-5zM5 14h5v5H5zM14 14h5v5h-5z" />
         </svg>
       </span>
-      <span className={cx("text-xs leading-tight", active ? "font-semibold text-rose" : "text-cream/90")}>Todas</span>
+      <span className={cx("text-xs leading-tight", active ? "font-semibold text-rose" : "text-cream/90")}>{t("discover.all")}</span>
     </Link>
   );
 }

@@ -41,6 +41,8 @@ export type IntimateImageRequest = {
   poseReference?: string | null;
   /** Paleta da história (art_direction) e enquadramento desta imagem (compositionFor "intimate"); só estilo/câmera. */
   palette?: string | null;
+  /** Cor e luz do momento (`mood_light`, só cor/luz): ajusta a paleta nesta imagem. */
+  mood?: string | null;
   shot?: string | null;
   /** Modelos fixos (padrão: o Seedream mais barato e o Qwen Image 3 Pro, ou os do ambiente). Para testes/ajustes. */
   editModel?: string;
@@ -136,7 +138,7 @@ export async function generateIntimateImage(req: IntimateImageRequest): Promise<
     secondary = req.fallbackEditModel || veniceModels.imageFallbackEdit();
     // Um prompt só para os dois modelos: cabe no menor limite (2000; 1500 se algum for o qwen-edit-uncensored).
     const limit = Math.min(intimateEditPromptLimit(primary), intimateEditPromptLimit(secondary));
-    const prompt = buildIntimateEditPrompt({ scene: req.scene, pose: req.pose, setting: req.setting, subjects: req.subjects, format: req.format, poseReference: poseReferenceUsed, palette: req.palette, shot: req.shot }, limit);
+    const prompt = buildIntimateEditPrompt({ scene: req.scene, pose: req.pose, setting: req.setting, subjects: req.subjects, format: req.format, poseReference: poseReferenceUsed, palette: req.palette, mood: req.mood, shot: req.shot }, limit);
     attempt = async (model) => {
       try {
         const edited = await editImagesDetailed({ model, prompt, images, aspect, safeMode: false, rejectBlurred: true, attempts: 1, resolution: SCENE_IMAGE_RESOLUTION });
@@ -149,7 +151,7 @@ export async function generateIntimateImage(req: IntimateImageRequest): Promise<
       }
     };
   } else {
-    const prompt = buildIntimatePrompt({ scene: req.scene, pose: req.pose, setting: req.setting, subjects: req.subjects, format: req.format, palette: req.palette, shot: req.shot });
+    const prompt = buildIntimatePrompt({ scene: req.scene, pose: req.pose, setting: req.setting, subjects: req.subjects, format: req.format, palette: req.palette, mood: req.mood, shot: req.shot });
     primary = req.generateModel || veniceModels.intimateImage();
     secondary = req.fallbackModel || veniceModels.imageFallback();
     attempt = async (model) => {

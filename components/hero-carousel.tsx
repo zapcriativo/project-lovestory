@@ -3,7 +3,8 @@
 import Link from "next/link";
 import Image from "next/image";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { IntensityFlames } from "@/components/story-meta";
+import { IntensityFlames } from "@/components/story-badges";
+import { useT } from "@/lib/i18n/client";
 import { buttonStyles, cx, Icon } from "@/components/ui";
 import { AUTO_MS, isDrag, stepIndex, swipeDirection } from "@/components/carousel-logic";
 
@@ -36,6 +37,7 @@ function subscribeVisibility(cb: () => void) {
 }
 
 export function HeroCarousel({ slides }: { slides: HeroSlide[] }) {
+  const t = useT();
   const [index, setIndex] = useState(0);
   const [hovering, setHovering] = useState(false);
   const [pressed, setPressed] = useState(false);
@@ -111,8 +113,8 @@ export function HeroCarousel({ slides }: { slides: HeroSlide[] }) {
 
   return (
     <section
-      aria-roledescription="carrossel"
-      aria-label="Histórias em destaque"
+      aria-roledescription={t("hero.carousel")}
+      aria-label={t("hero.label")}
       tabIndex={0}
       onKeyDown={onKeyDown}
       onPointerDown={onPointerDown}
@@ -147,8 +149,8 @@ export function HeroCarousel({ slides }: { slides: HeroSlide[] }) {
             <div
               key={slide.slug}
               role="group"
-              aria-roledescription="slide"
-              aria-label={`${i + 1} de ${total}`}
+              aria-roledescription={t("hero.slide")}
+              aria-label={t("hero.slideOf", { n: i + 1, total })}
               aria-hidden={!active}
               inert={!active}
               className={cx(
@@ -171,7 +173,7 @@ export function HeroCarousel({ slides }: { slides: HeroSlide[] }) {
                   setIndex(i);
                   setBump((b) => b + 1);
                 }}
-                aria-label={`Mostrar ${s.title}`}
+                aria-label={t("hero.show", { title: s.title })}
                 aria-current={i === index}
                 className={cx("size-2.5 rounded-full transition", i === index ? "bg-rose" : "bg-cream/40 hover:bg-cream/70")}
               />
@@ -184,6 +186,7 @@ export function HeroCarousel({ slides }: { slides: HeroSlide[] }) {
 }
 
 function Slide({ slide, priority }: { slide: HeroSlide; priority: boolean }) {
+  const t = useT();
   return (
     <>
       {slide.coverUrl ? (
@@ -209,7 +212,7 @@ function Slide({ slide, priority }: { slide: HeroSlide; priority: boolean }) {
       <div className="absolute inset-0 bg-gradient-to-t from-night via-transparent to-transparent" />
 
       <div className="relative flex min-h-[480px] max-w-xl flex-col justify-end gap-4 px-6 pb-14 md:gap-5 md:min-h-[440px] md:px-10">
-        <p className="text-xs font-semibold tracking-[0.25em] text-cream/90">EM DESTAQUE</p>
+        <p className="text-xs font-semibold tracking-[0.25em] text-cream/90">{t("discover.featured")}</p>
         <h1 className="font-serif text-4xl leading-[1.02] text-cream sm:text-5xl md:text-6xl">{slide.title}</h1>
         {slide.tagline && <p className="max-w-md text-lg text-cream/85">{slide.tagline}</p>}
         {(slide.meta || slide.locked || slide.alwaysFree || slide.tags?.some((t) => t.kind === "intensity")) && (
@@ -222,12 +225,12 @@ function Slide({ slide, priority }: { slide: HeroSlide; priority: boolean }) {
             <IntensityFlames tags={slide.tags} withLabel />
             {slide.alwaysFree && (
               <span className="inline-flex items-center gap-1.5 font-medium text-lilac">
-                <Icon name="unlock" className="size-4" /> Grátis, inteira
+                <Icon name="unlock" className="size-4" /> {t("storyMeta.freeWhole")}
               </span>
             )}
             {slide.locked && !slide.alwaysFree && (
               <span className="inline-flex items-center gap-1.5">
-                <Icon name="lock" className="size-4" /> Amostra grátis
+                <Icon name="lock" className="size-4" /> {t("common.sampleFree")}
               </span>
             )}
           </p>
@@ -236,8 +239,8 @@ function Slide({ slide, priority }: { slide: HeroSlide; priority: boolean }) {
           <Link href={slide.ctaHref} draggable={false} className={buttonStyles.primary}>
             {slide.ctaLabel} <Icon name="arrow-right" />
           </Link>
-          <Link href={`/historia/${slide.slug}`} draggable={false} className={buttonStyles.outline}>
-            Detalhes<span className="sr-only"> de {slide.title}</span>
+          <Link href={`/historia/${slide.slug}`} draggable={false} className={buttonStyles.outline} aria-label={t("hero.detailsOf", { title: slide.title })}>
+            {t("hero.details")}
           </Link>
         </div>
       </div>

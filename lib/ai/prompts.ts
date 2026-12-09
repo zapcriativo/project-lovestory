@@ -5,7 +5,8 @@ import { INTENSA_ARC, intensaArcWords, intensaPartWords, sceneImagePart } from "
 import { INTIMATE_POSES, poseCatalogText } from "@/lib/ai/poses";
 import { actsForPart, actsIdList, actsPromptList, getAct, MAX_ACTS, posesForAct } from "@/lib/ai/acts";
 import { sanitizeIntimateField, sanitizeIntimateScene } from "@/lib/venice/intimate-prompt";
-import { NATURAL_IMPERFECTION, WATERCOLOR_STYLE, compositionSentence, paletteSentence } from "@/lib/ai/art-direction";
+import { CINEMATIC_LIGHT, DRAWN_STYLE, NATURAL_IMPERFECTION, compositionSentence, paletteSentence } from "@/lib/ai/art-direction";
+import { languageProfile, type LanguageProfile } from "@/lib/ai/languages";
 
 export type Intensity = "leve" | "media" | "intensa";
 
@@ -37,6 +38,16 @@ export type GenerationSettings = {
    * manter a paleta numa série). Vazia, a IA deriva da bíblia (lugar e clima) e grava em `stories.art_direction`.
    */
   artDirection?: string;
+  /** Idioma do texto ORIGINAL (código de `languages`; padrão pt-BR). Grava `stories.original_language`. */
+  language?: string;
+  /** Nome do idioma como cadastrado (em português), para os prompts de um idioma sem perfil embutido. */
+  languageName?: string;
+  /** Idiomas extras gerados no mesmo job (tradução do texto e dos metadados; a narração só com `translateNarration`). */
+  translateTo?: string[];
+  /** Narra também as traduções (padrão do formulário: igual a `narration`). */
+  translateNarration?: boolean;
+  /** Job só de traduções de uma história existente (createTranslationJob). */
+  translationOnly?: boolean;
   /** Geração só de narração (renarrar a história inteira com as vozes atuais). */
   narrationOnly?: boolean;
   /** Geração só do som ambiente de uma história existente (generateAmbient). */
@@ -88,7 +99,16 @@ export type PartDraft = {
   image_place?: string;
   /** Objetos concretos da passagem ilustrada, em inglês (caderno, faiança, vapor nos canos…). Ausente em partes antigas. */
   image_props?: string;
+  /** Cor e luz dominante do momento ilustrado (hora do dia, luz e cor), em inglês. Ausente em partes antigas. */
+  image_mood_light?: string;
 };
+
+const PT_PROFILE = languageProfile("pt-BR");
+
+/** Perfil do idioma de escrita da geração (padrão pt-BR; idioma sem perfil embutido usa o nome cadastrado). */
+export function settingsLanguage(settings: Pick<GenerationSettings, "language" | "languageName">): LanguageProfile {
+  return languageProfile(settings.language, { name: settings.languageName });
+}
 
 const INTENSITY_GUIDE: Record<Intensity, string> = {
   leve: "Cenas de sexo presentes, mas sensuais e sugestivas: os momentos mais íntimos ficam insinuados (elipse, corte de cena), com linguagem elegante, sem baixo calão e sem descrição anatômica.",
@@ -97,18 +117,40 @@ const INTENSITY_GUIDE: Record<Intensity, string> = {
 };
 
 /**
+ * Guia da intensidade no idioma de escrita (mesma gradação nos idiomas: intensa explícita e direta, média polida, leve só
+ * insinuada). No pt-BR é exatamente INTENSITY_GUIDE.
+ */
+export function intensityGuide(intensity: Intensity, profile: LanguageProfile = PT_PROFILE): string {
+  if (intensity !== "intensa" || profile.code === "pt-BR") return INTENSITY_GUIDE[intensity];
+  return INTENSITY_GUIDE.intensa.replace("em linguagem direta e coloquial do português do Brasil", `em linguagem direta e coloquial, em ${profile.writing}`);
+}
+
+/**
  * Estilo do TEXTO da cena íntima por intensidade (vocabulário e nível de detalhe). Só o texto ganha detalhe: as
  * imagens seguem sanitizadas (lib/venice/intimate-prompt.ts) e nunca recebem este vocabulário. Nenhum item enfraquece
  * as SAFETY_RULES: só adultos, consentimento claro e entusiasmado, sem coerção.
  */
+export function sceneStyleFor(intensity: Intensity, profile: LanguageProfile = PT_PROFILE): string {
+  const media = profile.vocabulary.media ? `(${profile.vocabulary.media})` : "(use o equivalente natural e polido nesse idioma)";
+  const intensa = profile.vocabulary.intensa ? `(ex.: ${profile.vocabulary.intensa})` : "(use o equivalente natural e direto nesse idioma)";
+  if (intensity === "leve") {
+    return `Estilo da cena íntima (leve): sensual e sugestivo. Beijos, toques, pele, respiração, olhares; os momentos mais íntimos ficam INSINUADOS (elipse, corte de cena, "a noite seguiu"), sem descrever o ato sexual em detalhe. Linguagem elegante: sem baixo calão e sem termos anatômicos diretos.`;
+  }
+  if (intensity === "media") {
+    return `Estilo da cena íntima (média): sensual e explícito com moderação. Descreva com clareza o que cada um faz com o outro, com sensorialidade e emoção, em vocabulário direto porém polido ${media}, sem palavrões pesados.`;
+  }
+  return `Estilo da cena íntima (intensa): sexo explícito, descrito com clareza e sem rodeios, em ${profile.writing} coloquial, com baixo calão MODERADO na narração e nas falas ${intensa}. O palavrão expressa tesão e entrega, nunca desprezo: sem xingamento humilhante e sem exagero. Descreva atos concretos: quem faz o quê, em quem, onde e como. Exemplos do nível de detalhe (use os nomes e os corpos das personagens da história, não estes): "ele abre as pernas dela e começa a chupá-la"; "ele a coloca de quatro, segura o cabelo dela e começa a fodê-la com força". A cena segue uma sequência: preliminares → os atos escolhidos, um de cada vez → ritmo e mudança de posição → clímax dos dois. Mantenha sensorialidade (calor, suor, cheiro, pele, sons) e emoção (desejo, entrega, cumplicidade).`;
+}
+
+/** Estilo da cena íntima em pt-BR (o padrão histórico; os demais idiomas: sceneStyleFor). */
 export const SCENE_STYLE: Record<Intensity, string> = {
-  leve: `Estilo da cena íntima (leve): sensual e sugestivo. Beijos, toques, pele, respiração, olhares; os momentos mais íntimos ficam INSINUADOS (elipse, corte de cena, "a noite seguiu"), sem descrever o ato sexual em detalhe. Linguagem elegante: sem baixo calão e sem termos anatômicos diretos.`,
-  media: `Estilo da cena íntima (média): sensual e explícito com moderação. Descreva com clareza o que cada um faz com o outro, com sensorialidade e emoção, em vocabulário direto porém polido (sexo, seios, coxas, língua, tesão, excitação, gozar, molhada, duro), sem palavrões pesados.`,
-  intensa: `Estilo da cena íntima (intensa): sexo explícito, descrito com clareza e sem rodeios, em português do Brasil coloquial, com baixo calão MODERADO na narração e nas falas (ex.: chupar, foder, gozar, pau, buceta, bunda, peitos, tesão, gostosa). O palavrão expressa tesão e entrega, nunca desprezo: sem xingamento humilhante e sem exagero. Descreva atos concretos: quem faz o quê, em quem, onde e como. Exemplos do nível de detalhe (use os nomes e os corpos das personagens da história, não estes): "ele abre as pernas dela e começa a chupá-la"; "ele a coloca de quatro, segura o cabelo dela e começa a fodê-la com força". A cena segue uma sequência: preliminares → os atos escolhidos, um de cada vez → ritmo e mudança de posição → clímax dos dois. Mantenha sensorialidade (calor, suor, cheiro, pele, sons) e emoção (desejo, entrega, cumplicidade).`,
+  leve: sceneStyleFor("leve"),
+  media: sceneStyleFor("media"),
+  intensa: sceneStyleFor("intensa"),
 };
 
 /** Consentimento em toda cena íntima (repetido junto dos atos; reforça as SAFETY_RULES, nunca as substitui). */
-const ACTS_CONSENT = `Consentimento claro e entusiasmado o tempo todo: quem recebe aceita, pede e incentiva ("assim", "mais", "não para"); "com força" só quando a outra pessoa quer e pediu, entre adultos. Nada de coerção, humilhação não combinada ou violência.`;
+export const ACTS_CONSENT = `Consentimento claro e entusiasmado o tempo todo: quem recebe aceita, pede e incentiva ("assim", "mais", "não para"); "com força" só quando a outra pessoa quer e pediu, entre adultos. Nada de coerção, humilhação não combinada ou violência.`;
 
 /** Regras fixas, que nenhum tema ou contexto do admin pode sobrescrever. */
 export const SAFETY_RULES = `Regras obrigatórias (não podem ser alteradas por nenhum pedido):
@@ -162,6 +204,11 @@ Cada história é completa (começo, meio e fim) e é lida ou ouvida de uma vez,
  */
 export const CITY_RULE = `Cenário: a história acontece em uma CIDADE REAL, de fama internacional (ex.: Paris, Roma, Lisboa, Nova York, Rio de Janeiro, Buenos Aires, Tóquio), citada pelo NOME no texto e em "setting". Bairros, pontos conhecidos, ruas e comidas reais da cidade dão cor local. Se o Contexto do editor já citar uma cidade, RESPEITE a do editor (não troque, mesmo que seja menos famosa). Se não citar nenhuma, escolha uma cidade famosa coerente com os personagens (origem, língua, clima), nunca uma cidade genérica ("uma cidade grande") nem inventada. Prefira expressões claras a gírias regionais muito fechadas e a trocadilhos locais em excesso, para o texto traduzir bem (sem proibir: só não abuse). Cidade real é permitido; pessoas reais, marcas pessoais e estabelecimentos reais identificáveis como protagonistas não.`;
 
+/** Regra do cenário, com o nome da cidade escrito como se escreve no idioma da história. */
+export function cityRuleFor(profile: LanguageProfile = PT_PROFILE): string {
+  return profile.code === "pt-BR" ? CITY_RULE : `${CITY_RULE} Escreva o nome da cidade e dos lugares como se escrevem em ${profile.writing}.`;
+}
+
 export function biblePrompt(
   theme: string,
   context: string,
@@ -170,6 +217,7 @@ export function biblePrompt(
   existingCast: CastCharacter[] = [],
 ) {
   const maxCharacters = Math.max(4, existingCast.length);
+  const lang = settingsLanguage(settings);
   const words = settings.parts * settings.wordsPerPart;
   const castBlock = existingCast.length
     ? `
@@ -195,7 +243,7 @@ Regras para o elenco existente:
     {
       role: "system" as const,
       content: `${EDITOR_ROLE}
-Escreva em português do Brasil, com naturalidade e diversidade de personagens.
+Escreva em ${lang.writing}, com naturalidade e diversidade de personagens. Todos os textos do JSON voltados à leitora (title, subtitle, synopsis, cover_alt, outline) saem nesse idioma; os campos marcados "em INGLÊS" ficam em inglês.
 ${SAFETY_RULES}
 Responda somente com JSON válido no formato pedido.`,
     },
@@ -207,25 +255,26 @@ Tema: ${theme}
 Contexto e orientações do editor: ${context || "(nenhum)"}
 Duração: cerca de ${settings.targetMinutes} minutos de narração (≈ ${words} palavras no total).
 Número de partes do roteiro: ${settings.parts}
-Intensidade: ${settings.intensity} — ${INTENSITY_GUIDE[settings.intensity]}
+Idioma da história: ${lang.writing}. Convenção de diálogo: ${lang.dialogueRule}.
+Intensidade: ${settings.intensity} — ${intensityGuide(settings.intensity, lang)}
 ${settings.intensity === "intensa" ? intensaStructure(settings) : ""}${actsBlock}${tagsBlock}${castBlock}
-${CITY_RULE}
+${cityRuleFor(lang)}
 
 Devolva JSON com:
 - "title": título curto e marcante (até 40 caracteres).
-- "subtitle": chamada de uma frase (até 110 caracteres), como "Um encontro improvável em um bar de São Paulo e tudo o que vem depois."
+- "subtitle": chamada de uma frase (até 110 caracteres), como "Um encontro improvável em um bar de São Paulo e tudo o que vem depois." (exemplo em português: escreva a sua em ${lang.writing}).
 - "synopsis": sinopse de 2 a 3 frases, sem spoilers do final.
 - "tags": slugs escolhidos SOMENTE desta lista: ${tagSlugs.join(", ")}. Inclua ao menos uma representação, um estilo e exatamente uma intensidade${chosenTags.length ? ", mais todas as tags escolhidas pelo editor" : ""}.
 - "setting": a cidade real e famosa (nomeada) e o lugar específico nela, mais a época.
 - "tone": tom e estilo da narração (pessoa do narrador, ritmo).
-- "art_direction": em INGLÊS, a paleta e a direção de arte das ILUSTRAÇÕES em aquarela desta história, derivadas do LUGAR e do CLIMA (não use uma paleta romântica padrão de vinho/ameixa/âmbar): 4 a 6 cores com nome de pigmento e onde aparecem, mais a luz típica do lugar. Ex.: Santos, armazém no porto → "sea-mist blues, oxidized rust, dull teal, sun-bleached cream, flat grey-white morning light off the water"; Lille no inverno → "rain greys, wet ochre, brick red, slate blue, pale diffuse daylight"; Detroit → "snow blue, tungsten yellow, steel grey, soot black, cold fluorescent and street light". Uma frase só.${
+- "art_direction": em INGLÊS, a paleta-base das ILUSTRAÇÕES desta história (cada imagem ainda ajusta cor e luz ao seu momento), derivada do LUGAR e do CLIMA (não use uma paleta romântica padrão de vinho/ameixa/âmbar): 4 a 6 cores com nome de pigmento e onde aparecem, mais a luz típica do lugar. Ex.: Santos, armazém no porto → "sea-mist blues, oxidized rust, dull teal, sun-bleached cream, flat grey-white morning light off the water"; Lille no inverno → "rain greys, wet ochre, brick red, slate blue, pale diffuse daylight"; Detroit → "snow blue, tungsten yellow, steel grey, soot black, cold fluorescent and street light". Uma frase só.${
     settings.artDirection?.trim()
       ? ` O editor JÁ definiu a direção de arte (use-a, sem trocar as cores): ${settings.artDirection.trim()}`
       : ""
   }
 - "characters": 2 a ${maxCharacters} personagens com "name", "age" (18 ou mais), "description" (personalidade, desejo, conflito nesta história), "visual" (traços FIXOS da aparência em INGLÊS, para ilustração consistente: idade aparente, tom de pele, cabelo, olhos, corpo, marcas; NÃO inclua roupa, calçado nem acessórios, porque o figurino muda a cada cena) e "existing_slug" (slug do elenco existente, ou null se for personagem nova).
 - "cover_brief": em INGLÊS, a cena da capa: personagens (aparência), lugar, momento, luz. Sem texto na imagem.
-- "cover_alt": descrição da capa em português para leitores de tela (até 150 caracteres).
+- "cover_alt": descrição da capa em ${lang.writing} para leitores de tela (até 150 caracteres).
 - "parts": lista com ${settings.parts} ${settings.parts === 1 ? "item" : "itens"} em ordem: "number" e "outline" (3 a 6 frases: o que acontece nesse trecho e o clima; ao citar os atos da cena íntima use termos neutros e curtos, como "sexo oral" ou "de quatro", sem vocabulário chulo). É UM texto contínuo dividido só para a escrita: as partes não são capítulos, não têm título nem gancho. A história começa na parte 1 e o arco se fecha, de forma satisfatória, na parte ${settings.parts}.${settings.intensity === "intensa" ? " Siga a estrutura obrigatória acima (abertura curta, cena de sexo longa no meio, desfecho curto)." : ""}`,
     },
   ];
@@ -280,7 +329,7 @@ export const bibleSchema = {
  * atos desta parte NA ORDEM (os das partes anteriores não se repetem e os das próximas não se antecipam).
  */
 export function partActsBlock(settings: GenerationSettings, number: number, total: number): string {
-  const style = SCENE_STYLE[settings.intensity];
+  const style = sceneStyleFor(settings.intensity, settingsLanguage(settings));
   const acts = settings.acts ?? [];
   if (!acts.length) return `Se este trecho tiver cena íntima: ${style} ${ACTS_CONSENT}`;
   const { before, current, after } = actsForPart(acts, number, total, settings.intensity);
@@ -298,6 +347,7 @@ ${ACTS_CONSENT}`;
 /** Escreve a parte `number` de `settings.parts` do texto único. */
 export function partPrompt(bible: Bible, settings: GenerationSettings, number: number, previousSummaries: string[], previousEnding: string) {
   const part = bible.parts.find((p) => p.number === number);
+  const lang = settingsLanguage(settings);
   const total = settings.parts;
   const single = total === 1;
   const last = number === total;
@@ -306,8 +356,8 @@ export function partPrompt(bible: Bible, settings: GenerationSettings, number: n
   return [
     {
       role: "system" as const,
-      content: `Você é romancista brasileira e escreve histórias eróticas completas para adultos, que também são narradas em áudio.
-Português do Brasil, prosa literária e envolvente, diálogos com travessão (—), parágrafos curtos para leitura no celular.
+      content: `Você é ${lang.code === "pt-BR" ? "romancista brasileira" : "romancista"} e escreve histórias eróticas completas para adultos, que também são narradas em áudio.
+${lang.code === "pt-BR" ? "Português do Brasil" : `Escreva em ${lang.writing}`}, prosa literária e envolvente, ${lang.dialogueRule}, parágrafos curtos para leitura no celular.
 ${SAFETY_RULES}
 Responda somente com JSON válido no formato pedido.`,
     },
@@ -316,9 +366,9 @@ Responda somente com JSON válido no formato pedido.`,
       content: `Bíblia da história:
 ${JSON.stringify({ title: bible.title, setting: bible.setting, tone: bible.tone, characters: bible.characters.map((c) => ({ name: c.name, age: c.age, description: c.description })), parts: bible.parts }, null, 1)}
 
-Intensidade: ${settings.intensity} — ${INTENSITY_GUIDE[settings.intensity]}
+Intensidade: ${settings.intensity} — ${intensityGuide(settings.intensity, lang)}
 ${partActsBlock(settings, number, total)}
-${CITY_RULE}
+${cityRuleFor(lang)}
 ${previousSummaries.length ? `O que já aconteceu nas partes anteriores:\n${previousSummaries.map((s, i) => `${i + 1}. ${s}`).join("\n")}` : "Esta é a abertura: apresente os personagens e o cenário."}
 ${previousEnding ? `Final do trecho anterior (continue EXATAMENTE daqui, sem repetir nem resumir):\n"""${previousEnding}"""` : ""}
 
@@ -342,6 +392,7 @@ Devolva JSON com:
 - "image_outfit": em INGLÊS, a roupa e os acessórios de CADA personagem de "image_cast" NAQUELA passagem, conforme o texto (ex.: ao sair da balada, "Helena in a fitted black cocktail dress and heels; Rafael in a dark shirt and jacket"). Se o texto não diz a roupa, escolha um figurino coerente com o lugar, a hora e a ocasião da passagem — nunca "roupa casual genérica" (camiseta, bermuda, descalço) fora de contexto. Só os traços FIXOS (cabelo, cor, idade, corpo) vêm da bíblia.
 - "image_place": em INGLÊS, o lugar exato, a hora do dia e a luz DESSE momento, conforme o texto (ex.: "wet street outside a Manhattan nightclub at 2 a.m., neon signs and streetlights"), não o cenário geral da história.
 - "image_props": em INGLÊS, 3 a 5 objetos CONCRETOS e específicos do lugar e do momento, tirados do texto desta passagem (ex.: "a spiral notebook on the crate, chipped enamel mugs, steam rising from the pipes"). Nada genérico (nada de "furniture", "decor"); só objetos citados ou naturais naquele lugar. Sem nenhum objeto sexual.
+- "image_mood_light": em INGLÊS, até 120 caracteres: a hora do dia, a luz e a cor dominante DESSE momento, para ajustar a paleta da história à cena (ex.: "rainy night, cold blues with a single amber lamp glow"; "late afternoon, golden low sun, warm ochres"; "grey overcast morning, cool neutral greys"). Só cor e luz; nada de pessoas, atos ou texto.
 - "ambient_prompt": em INGLÊS, o som ambiente do lugar principal, sem vozes nem música com letra (ex.: "quiet late-night bar ambience, soft jazz piano far away, glasses clinking, rain on window").`,
     },
   ];
@@ -352,7 +403,7 @@ export const partSchema = {
   schema: {
     type: "object",
     additionalProperties: false,
-    required: ["body", "summary", "image_prompt", "image_cast", "image_outfit", "image_place", "image_props", "ambient_prompt"],
+    required: ["body", "summary", "image_prompt", "image_cast", "image_outfit", "image_place", "image_props", "image_mood_light", "ambient_prompt"],
     properties: {
       body: { type: "string" },
       summary: { type: "string" },
@@ -361,6 +412,7 @@ export const partSchema = {
       image_outfit: { type: "string" },
       image_place: { type: "string" },
       image_props: { type: "string" },
+      image_mood_light: { type: "string" },
       ambient_prompt: { type: "string" },
     },
   },
@@ -376,6 +428,8 @@ export type SceneLookInput = {
   place?: string;
   /** Objetos concretos da passagem (caderno, faiança, vapor nos canos…), em inglês. */
   props?: string;
+  /** Cor e luz dominante deste momento (`mood_light`, inglês curto): ajusta a paleta-base da história nesta imagem. */
+  mood?: string;
   /** Enquadramento/câmera desta imagem (compositionFor, lib/ai/art-direction.ts); vazio = sem direção de câmera. */
   shot?: string;
 };
@@ -404,9 +458,10 @@ export function sceneImagePrompt(
     format === "square"
       ? "Square editorial illustration for a romance story, 1:1 frame, the subject stays clear."
       : "Horizontal editorial illustration for a romance story, wide frame.",
-    WATERCOLOR_STYLE,
+    DRAWN_STYLE,
     "Characters with emotion and personality, intimate and narrative mood.",
-    paletteSentence(bible.art_direction),
+    CINEMATIC_LIGHT,
+    paletteSentence(bible.art_direction, look.mood),
     NATURAL_IMPERFECTION,
     compositionSentence(look.shot),
     "All characters are clearly adults. Tasteful and sensual, no explicit nudity. No text, no letters, no watermark.",
@@ -466,7 +521,8 @@ ${poseCatalogText()}`;
   const poseRuleMany = poseRule.replace("Use só ids desta lista.", "Cada imagem usa uma posição DIFERENTE das outras. Use só ids desta lista.");
   // O texto da história é explícito; a imagem não: nada do vocabulário nem do ato entra no "image_prompt".
   const noExplicit = `O texto da história é explícito, mas a ILUSTRAÇÃO não: o "image_prompt" NÃO descreve o ato sexual nem repete o vocabulário do texto — só gestos de carinho, expressão, olhar, lugar, luz e quem está em quadro. O lugar e a luz seguem os parágrafos daquele momento (não o cenário geral).`;
-  const nudity = `${noExplicit} Pode ter nudez total (corpos nus por inteiro, inclusive o sexo visível de forma natural, como num desenho erótico artístico) e poses eróticas do casal (carícias, beijos pelo corpo, corpos entrelaçados, preliminares), mas SEM close-up dos genitais, sem penetração em primeiro plano e sem fluidos. Todos claramente adultos, afetuosos e consentindo. Use a aparência das personagens: ${input.characters.map((c) => `${c.name}: ${c.visual}`).join("; ")}. Lugar: ${input.setting}.`;
+  const moodRule = `Cada momento também leva "mood_light": em INGLÊS, até 120 caracteres, a hora do dia, a luz e a cor dominante daquele momento, em tons quentes e luz baixa (ex.: "late night, low amber lamp glow, warm rose shadows"; "rainy dusk, warm lamplight against cool blue windows"). Só cor e luz; nada de pessoas, atos ou texto.`;
+  const nudity = `${noExplicit} ${moodRule} Pode ter nudez total (corpos nus por inteiro, inclusive o sexo visível de forma natural, como num desenho erótico artístico) e poses eróticas do casal (carícias, beijos pelo corpo, corpos entrelaçados, preliminares), mas SEM close-up dos genitais, sem penetração em primeiro plano e sem fluidos. Todos claramente adultos, afetuosos e consentindo. Use a aparência das personagens: ${input.characters.map((c) => `${c.name}: ${c.visual}`).join("; ")}. Lugar: ${input.setting}.`;
   const momentsTask = perAct
     ? `4. "moments": EXATAMENTE ${images} momentos, UM POR ATO, na ordem dos atos (o 1º momento mostra o 1º ato da lista, o 2º o 2º, e assim por diante): cada imagem é uma ilustração artística e sensual DAQUELE ato. Cada um com "paragraph" (número do parágrafo DENTRO da cena em que aquele ato acontece no texto; a imagem entra logo depois dele; os parágrafos crescem junto com os atos), "act" (o id do ato daquele momento, exatamente como na lista), "image_prompt" (em INGLÊS, a descrição visual daquele momento: gestos, expressões, lugar, luz — sem descrever o ato), ${actRule} e ${poseRuleMany} A pose de cada imagem é uma das recomendadas para o ato dela. ${nudity}`
     : images === 2
@@ -513,10 +569,12 @@ export const intimateSceneSchema = {
         items: {
           type: "object",
           additionalProperties: false,
-          required: ["paragraph", "image_prompt", "act", "pose"],
+          required: ["paragraph", "image_prompt", "act", "pose", "mood_light"],
           properties: {
             paragraph: { type: "integer" },
             image_prompt: { type: "string" },
+            /** Cor e luz do momento (inglês curto, sanitizado no servidor). */
+            mood_light: { type: "string" },
             /** Id do ato (lib/ai/acts.ts) que o momento mostra; "" sem atos. Validado no servidor. */
             act: { type: "string" },
             pose: { type: "string", enum: INTIMATE_POSES.map((p) => p.id) },
@@ -600,7 +658,7 @@ export function speakerPrompt(items: { id: number; before: string; line: string;
   return [
     {
       role: "system" as const,
-      content: `Você revisa um trecho de ficção adulta em português para identificar quem diz cada fala. Não reescreva nada.
+      content: `Você revisa um trecho de ficção adulta (em qualquer idioma) para identificar quem diz cada fala. Não reescreva nada.
 Responda somente com JSON válido no formato pedido.`,
     },
     {
@@ -706,6 +764,7 @@ Cada momento tem:
 - "outfit": em INGLÊS, a roupa de cada personagem de "characters" NAQUELA passagem, conforme o texto (ex.: saindo da balada → vestido/roupa de balada; em casa à noite → roupa de dormir). Se o texto não diz, escolha um figurino coerente com o lugar, a hora e a ocasião — nunca "roupa casual genérica" fora de contexto. Para "kind": "intimate", "".
 - "place": em INGLÊS, o lugar exato, a hora do dia e a luz DAQUELA passagem (ex.: "rainy street outside a nightclub at 2 a.m., neon reflections"), não o cenário geral.
 - "props": em INGLÊS, 3 a 5 objetos CONCRETOS e específicos daquele lugar e momento, tirados do texto (ex.: "a spiral notebook, chipped enamel mugs, steam rising from the pipes"); nada genérico, nenhum objeto sexual. Para "kind": "intimate", "".
+- "mood_light": em INGLÊS, até 120 caracteres: a hora do dia, a luz e a cor dominante DAQUELA passagem, para ajustar a paleta da história à cena (ex.: "rainy night, cold blues with a single amber lamp glow"; "late afternoon, golden low sun, warm ochres"; "grey overcast morning, cool neutral greys"). Para "kind": "intimate": tons quentes e luz baixa. Só cor e luz; nada de pessoas, atos ou texto.
 - "pose": ${poseRule}`,
     },
   ];
@@ -723,7 +782,7 @@ export const listenMomentsSchema = {
         items: {
           type: "object",
           additionalProperties: false,
-          required: ["paragraph", "kind", "prompt", "characters", "outfit", "place", "props", "pose"],
+          required: ["paragraph", "kind", "prompt", "characters", "outfit", "place", "props", "mood_light", "pose"],
           properties: {
             paragraph: { type: "integer" },
             kind: { type: "string", enum: ["scene", "intimate"] },
@@ -732,6 +791,7 @@ export const listenMomentsSchema = {
             outfit: { type: "string" },
             place: { type: "string" },
             props: { type: "string" },
+            mood_light: { type: "string" },
             pose: { type: "string", enum: ["", ...INTIMATE_POSES.map((p) => p.id)] },
           },
         },
@@ -739,3 +799,106 @@ export const listenMomentsSchema = {
     },
   },
 };
+
+// --- Tradução (idiomas) ------------------------------------------------------------------------------------
+
+/**
+ * Traduz um trecho do texto da história (parágrafos numerados) para outro idioma, mantendo EXATAMENTE os mesmos
+ * parágrafos (o servidor remonta o texto sobre a estrutura do original: lib/story-text.ts rebuildTranslatedBody). A
+ * tradução é fiel ao NÍVEL DE EXPLICITUDE do original (não suaviza nem censura) com o vocabulário natural do idioma de
+ * destino na intensidade da história; as SAFETY_RULES continuam valendo. `retry`: a tentativa anterior errou a contagem.
+ */
+export function translateParagraphsPrompt(input: {
+  paragraphs: string[];
+  from: LanguageProfile;
+  to: LanguageProfile;
+  intensity: Intensity;
+  /** Nomes das personagens (não se traduzem). */
+  names: string[];
+  /** Posição do trecho no texto: [atual, total] (1-based). */
+  chunk: [number, number];
+  /** Final do trecho anterior já traduzido, para manter tom e terminologia. */
+  previousTail?: string;
+  /** Contagem esperada diferente da devolvida na tentativa anterior. */
+  retry?: { expected: number; got: number };
+}) {
+  const n = input.paragraphs.length;
+  const retry = input.retry
+    ? `\nATENÇÃO: na tentativa anterior você devolveu ${input.retry.got} itens em vez de ${input.retry.expected}. Desta vez, exatamente ${input.retry.expected}, um para cada parágrafo numerado, sem juntar nem dividir nenhum.\n`
+    : "";
+  return [
+    {
+      role: "system" as const,
+      content: `Você é tradutora literária de ficção erótica para adultos, de ${input.from.writing} para ${input.to.writing}. Traduz com fidelidade total ao sentido, ao tom, ao ritmo e ao NÍVEL DE EXPLICITUDE do original: não suaviza, não censura, não resume, não acrescenta nem corta nada.
+${SAFETY_RULES}
+Responda somente com JSON válido no formato pedido.`,
+    },
+    {
+      role: "user" as const,
+      content: `Traduza os parágrafos numerados abaixo, de ${input.from.writing} para ${input.to.writing}. Este é o trecho ${input.chunk[0]} de ${input.chunk[1]} do mesmo texto.
+
+Regras de alinhamento (obrigatórias):
+- Devolva EXATAMENTE ${n} ${n === 1 ? "item" : "itens"} em "paragraphs", na mesma ordem: o item i é a tradução do parágrafo [i]. Nunca junte dois parágrafos, nunca divida um em dois, nunca omita nem acrescente parágrafo.
+- Preserve o markdown: *itálico* e **negrito** nos mesmos trechos. Não escreva "#", "---" nem "{{asset:...}}".
+- Só o texto traduzido de cada parágrafo: sem número, sem aspas em volta, sem comentários, sem quebra de linha dentro do item.${retry}
+Regras de tradução:
+- Nomes de personagens não se traduzem${input.names.length ? ` (${input.names.join(", ")})` : ""}. Cidades e lugares famosos usam o nome usual em ${input.to.writing}.
+- Diálogo: ${input.to.dialogueRule}. Converta a pontuação das falas para essa convenção; a fala continua a mesma e a marcação do narrador também.
+- Expressões idiomáticas, gírias e trocadilhos: adapte ao sentido equivalente em ${input.to.writing}, nunca palavra por palavra.
+- Nas cenas íntimas, mantenha o mesmo nível de explicitude do original, com o vocabulário natural do idioma de destino (não acrescente nem retire atos). Referência do registro da intensidade desta história: ${sceneStyleFor(input.intensity, input.to)}
+- Idades e consentimento das personagens ficam exatamente como no original.
+${input.previousTail ? `\nFinal do trecho anterior, já traduzido (só contexto; não traduza de novo):\n"""${input.previousTail}"""\n` : ""}
+Parágrafos:
+${input.paragraphs.map((p, i) => `[${i}] ${p}`).join("\n")}
+
+Devolva JSON: {"paragraphs": ["<tradução do [0]>", "<tradução do [1]>", ...]}`,
+    },
+  ];
+}
+
+export const translateParagraphsSchema = {
+  name: "historia_traducao",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["paragraphs"],
+    properties: { paragraphs: { type: "array", items: { type: "string" } } },
+  },
+};
+
+/**
+ * Traduz campos curtos (título, chamada, sinopse, alt da capa; nome e descrição de categoria, série, personagem, tag) de
+ * uma vez. Devolve JSON com as MESMAS chaves de `fields`.
+ */
+export function translateFieldsPrompt(input: { fields: Record<string, string>; from: LanguageProfile; to: LanguageProfile; context: string }) {
+  const keys = Object.keys(input.fields);
+  return [
+    {
+      role: "system" as const,
+      content: `Você é tradutora e editora de uma plataforma de ficção romântica e erótica para adultos. Traduz textos curtos de vitrine de ${input.from.writing} para ${input.to.writing}, com fidelidade ao sentido e ao tom, soando natural e atraente.
+${SAFETY_RULES}
+Responda somente com JSON válido no formato pedido.`,
+    },
+    {
+      role: "user" as const,
+      content: `${input.context}
+
+Traduza cada campo abaixo, de ${input.from.writing} para ${input.to.writing}. Devolva JSON com EXATAMENTE as mesmas chaves (${keys.map((k) => `"${k}"`).join(", ")}), cada uma com a tradução do campo. Mantenha tamanho parecido com o original; nomes próprios de pessoas não se traduzem; campo vazio continua vazio. Sem markdown, sem aspas extras.
+
+${keys.map((k) => `${k}: ${JSON.stringify(input.fields[k])}`).join("\n")}`,
+    },
+  ];
+}
+
+/** Esquema do JSON de translateFieldsPrompt: um texto por chave. */
+export function translateFieldsSchema(keys: string[]) {
+  return {
+    name: "traducao_campos",
+    schema: {
+      type: "object",
+      additionalProperties: false,
+      required: keys,
+      properties: Object.fromEntries(keys.map((k) => [k, { type: "string" }])),
+    },
+  };
+}

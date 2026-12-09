@@ -167,7 +167,7 @@ export function buildEditImagePrompt(input: EditPromptInput): string {
   const people = input.people ?? [];
   const current = input.currentImage ?? true;
   const style = input.intimate
-    ? "the same fine-art erotic watercolor and ink style, square 1:1 frame"
+    ? "the same fine-art erotic digital painting style, square 1:1 frame"
     : "the same illustration style, square 1:1 frame";
   const tail = input.intimate ? [INTIMATE_EDIT_RULES, INTIMATE_EDIT_AVOID] : [COMMON_EDIT_RULES, COMMON_EDIT_AVOID];
 
@@ -175,7 +175,7 @@ export function buildEditImagePrompt(input: EditPromptInput): string {
     const look = lookParts(input, current, lookMax);
     if (!people.length) {
       const base = input.intimate
-        ? "Edit the input image, keeping the same fine-art erotic watercolor and ink style, square 1:1 frame, the same characters, faces, hair and body types, and the same overall scene."
+        ? "Edit the input image, keeping the same fine-art erotic digital painting style, square 1:1 frame, the same characters, faces, hair and body types, and the same overall scene."
         : "Edit the input image, keeping the same illustration style, square 1:1 frame, the same characters, faces, hair and setting.";
       return [base, ...look, "Apply only this change:"].join(" ");
     }

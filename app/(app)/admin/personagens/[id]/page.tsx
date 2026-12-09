@@ -9,6 +9,7 @@ import { buttonStyles } from "@/components/ui";
 import { CharacterForm } from "../character-form";
 import { AvatarPanel } from "./avatar-panel";
 import { DeleteCharacterButton } from "./delete-button";
+import { TaxonomyTranslationsPanel } from "@/components/admin-taxonomy-panel";
 
 export const metadata: Metadata = { title: "Editar personagem" };
 
@@ -77,6 +78,8 @@ export default async function EditCharacterPage({ params }: PageProps<"/admin/pe
           </ul>
         )}
       </section>
+
+      <TaxonomyTranslationsPanel kind="character" id={c.id} />
 
       <DeleteCharacterButton id={c.id} name={c.name} />
     </div>

@@ -1,7 +1,9 @@
 import Link from "next/link";
 import type { StoryRow } from "@/lib/data";
 import { StoryCover } from "@/components/story-cover";
-import { DurationPill, FreeBadge, freeKind, freeRing, IntensityFlames } from "@/components/story-meta";
+import { freeKind, freeRing } from "@/components/story-meta";
+import { DurationPill, FreeBadge, IntensityFlames } from "@/components/story-badges";
+import { getT } from "@/lib/i18n/server";
 import { Icon } from "@/components/ui";
 
 export type StoryCardStory = Pick<
@@ -17,7 +19,8 @@ export type StoryCardStory = Pick<
  * Selo no canto: "Grátis" (sempre grátis, lilás) ou "Grátis do mês" (âmbar); com selo, sem cadeado.
  * Abaixo da capa: duração (fone quando há narração), intensidade em corações em chamas e, opcionalmente, um rodapé (progresso, motivo).
  */
-export function StoryCard({ story, locked, footer }: { story: StoryCardStory; locked?: boolean; footer?: React.ReactNode }) {
+export async function StoryCard({ story, locked, footer }: { story: StoryCardStory; locked?: boolean; footer?: React.ReactNode }) {
+  const t = await getT();
   const free = freeKind(story) !== null;
   return (
     <Link
@@ -32,9 +35,9 @@ export function StoryCard({ story, locked, footer }: { story: StoryCardStory; lo
           </span>
         )}
         {locked && !free && (
-          <span className="absolute right-2 top-2 rounded-full bg-night/85 p-1.5 text-cream" title="Só a amostra grátis">
+          <span className="absolute right-2 top-2 rounded-full bg-night/85 p-1.5 text-cream" title={t("common.sampleOnly")}>
             <Icon name="lock" className="size-4" />
-            <span className="sr-only">Só a amostra grátis</span>
+            <span className="sr-only">{t("common.sampleOnly")}</span>
           </span>
         )}
       </div>
@@ -43,7 +46,7 @@ export function StoryCard({ story, locked, footer }: { story: StoryCardStory; lo
           <DurationPill story={story} narrated={story.has_narration} />
           <IntensityFlames tags={story.tags} size="xs" />
         </span>
-        {locked && !free && <span className="text-[11px] text-muted">Amostra</span>}
+        {locked && !free && <span className="text-[11px] text-muted">{t("common.sample")}</span>}
       </div>
       {footer && <div className="flex">{footer}</div>}
     </Link>

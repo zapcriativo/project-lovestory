@@ -6,21 +6,27 @@ import type { InlineImage } from "@/lib/data";
 import { AudioPlayer } from "@/components/audio-player";
 import { IntimateImage } from "@/components/intimate-image";
 import { Icon } from "@/components/ui";
+import { createT, type Translator } from "@/lib/i18n/translate";
+import ptBR from "@/messages/pt-BR";
+
+// Este componente roda no servidor (leitor) e no client (editor do admin, que é em português). Por isso o tradutor
+// vem por prop: o leitor passa o `getT()`; sem ele, vale o português.
+const defaultT = createT(ptBR, "pt-BR");
 
 /** `intimate`: imagem íntima do casal — aparece desfocada até a leitora tocar para ver. */
 export type ResolvedAsset = { kind: "image" | "audio" | "ambient"; url: string; caption: string | null; intimate?: boolean };
 
 /** Imagem do modo ouvir no meio do texto, quadrada 1:1, logo depois do parágrafo que ela ilustra. */
-function InlineImageFigure({ image }: { image: InlineImage }) {
+function InlineImageFigure({ image, t }: { image: InlineImage; t: Translator }) {
   if (image.locked || !image.url) {
     // Íntima sem acesso completo: só o cadeado, nunca o arquivo.
     return (
       <figure className="my-8 -mx-4 font-sans md:mx-0">
         <div className="flex aspect-square w-full flex-col items-center justify-center gap-3 bg-wine px-6 text-center md:rounded-2xl">
           <Icon name="lock" className="size-8 text-amber" />
-          <p className="text-sm text-cream/90">Vire Premium para desbloquear a imagem</p>
+          <p className="text-sm text-cream/90">{t("storyBody.unlockImage")}</p>
           <Link href="/assinatura" className="text-sm font-semibold text-rose underline underline-offset-4 hover:text-cream">
-            Ver a assinatura
+            {t("storyBody.seeSubscription")}
           </Link>
         </div>
       </figure>
@@ -29,7 +35,7 @@ function InlineImageFigure({ image }: { image: InlineImage }) {
   if (image.kind === "intimate") return <IntimateImage src={image.url} caption={null} />;
   return (
     <figure className="my-8 -mx-4 md:mx-0">
-      <img src={image.url} alt="Ilustração da história" loading="lazy" className="aspect-square w-full bg-wine object-cover md:rounded-2xl" />
+      <img src={image.url} alt={t("storyBody.storyIllustration")} loading="lazy" className="aspect-square w-full bg-wine object-cover md:rounded-2xl" />
     </figure>
   );
 }
@@ -38,7 +44,17 @@ function InlineImageFigure({ image }: { image: InlineImage }) {
  * `inline`: imagens do modo ouvir sem marcador no texto (na amostra, todas as que vierem). As com marcador
  * {{asset}} já saem pelo `assets`, então a página não as repete aqui.
  */
-export function StoryBody({ blocks, assets, inline = [] }: { blocks: Block[]; assets: Record<string, ResolvedAsset>; inline?: InlineImage[] }) {
+export function StoryBody({
+  blocks,
+  assets,
+  inline = [],
+  t = defaultT,
+}: {
+  blocks: Block[];
+  assets: Record<string, ResolvedAsset>;
+  inline?: InlineImage[];
+  t?: Translator;
+}) {
   // Ordem das imagens íntimas no texto (a intensa tem 2): o selo mostra "1 de 2", "2 de 2".
   const intimateIds = blocks.flatMap((b) => (b.type === "asset" && assets[b.id]?.kind === "image" && assets[b.id]?.intimate ? [b.id] : []));
   // Numeração dos parágrafos igual à de storyParagraphs (lib/story-text.ts): parágrafos e intertítulos com texto.
@@ -59,7 +75,7 @@ export function StoryBody({ blocks, assets, inline = [] }: { blocks: Block[]; as
           <Fragment key={i}>
             {node}
             {extra.map((img) => (
-              <InlineImageFigure key={img.assetId} image={img} />
+              <InlineImageFigure key={img.assetId} image={img} t={t} />
             ))}
           </Fragment>
         );
@@ -91,7 +107,7 @@ export function StoryBody({ blocks, assets, inline = [] }: { blocks: Block[]; as
             if (!asset || asset.kind === "ambient") return null;
             if (asset.kind === "image" && asset.intimate) {
               const position = intimateIds.indexOf(block.id) + 1;
-              const label = intimateIds.length > 1 && position > 0 ? `Imagem íntima ${position} de ${intimateIds.length}` : undefined;
+              const label = intimateIds.length > 1 && position > 0 ? t("storyBody.intimateOf", { position, total: intimateIds.length }) : undefined;
               return <IntimateImage key={i} src={asset.url} caption={asset.caption} label={label} />;
             }
             if (asset.kind === "image") {
@@ -104,7 +120,7 @@ export function StoryBody({ blocks, assets, inline = [] }: { blocks: Block[]; as
             }
             return (
               <div key={i} className="my-8 font-sans">
-                <AudioPlayer src={asset.url} label={asset.caption ?? "Som da cena"} compact />
+                <AudioPlayer src={asset.url} label={asset.caption ?? t("audio.sceneSound")} compact />
               </div>
             );
           }

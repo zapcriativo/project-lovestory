@@ -1,6 +1,8 @@
 import type { Metadata, Viewport } from "next";
 import { Fraunces, Inter } from "next/font/google";
 import { ServiceWorkerRegister } from "@/components/service-worker-register";
+import { I18nProvider } from "@/lib/i18n/client";
+import { getLocale, getMessages, getT } from "@/lib/i18n/server";
 import "./globals.css";
 
 const inter = Inter({ variable: "--font-inter", subsets: ["latin"] });
@@ -10,13 +12,16 @@ const fraunces = Fraunces({
   style: ["normal", "italic"],
 });
 
-export const metadata: Metadata = {
-  title: { default: "Entrelinhas", template: "%s · Entrelinhas" },
-  description: "Histórias completas para maiores de 18 anos, para ler e ouvir, em português.",
-  applicationName: "Entrelinhas",
-  appleWebApp: { capable: true, title: "Entrelinhas", statusBarStyle: "black-translucent" },
-  robots: { index: false, follow: false },
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getT();
+  return {
+    title: { default: "Entrelinhas", template: "%s · Entrelinhas" },
+    description: t("meta.description"),
+    applicationName: "Entrelinhas",
+    appleWebApp: { capable: true, title: "Entrelinhas", statusBarStyle: "black-translucent" },
+    robots: { index: false, follow: false },
+  };
+}
 
 export const viewport: Viewport = {
   themeColor: "#1a0f16",
@@ -25,11 +30,16 @@ export const viewport: Viewport = {
   viewportFit: "cover",
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+// O idioma vem do cookie/Accept-Language (lib/i18n/server.ts): ler isso torna toda rota dinâmica, o que já valia
+// para as telas logadas. O <html lang> e o provider dos client components seguem o mesmo idioma.
+export default async function RootLayout({ children }: LayoutProps<"/">) {
+  const [locale, messages] = await Promise.all([getLocale(), getMessages()]);
   return (
-    <html lang="pt-BR" className={`${inter.variable} ${fraunces.variable} h-full antialiased`}>
+    <html lang={locale} className={`${inter.variable} ${fraunces.variable} h-full antialiased`}>
       <body className="min-h-full flex flex-col">
-        {children}
+        <I18nProvider locale={locale} messages={messages}>
+          {children}
+        </I18nProvider>
         <ServiceWorkerRegister />
       </body>
     </html>

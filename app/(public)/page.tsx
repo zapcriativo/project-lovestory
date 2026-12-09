@@ -1,42 +1,44 @@
 import Link from "next/link";
 import { buttonStyles, Icon } from "@/components/ui";
-import { signupsOpen, SIGNUPS_CLOSED_SHORT } from "@/lib/signups";
+import { getT } from "@/lib/i18n/server";
+import { rich } from "@/lib/i18n/rich";
+import { signupsOpen } from "@/lib/signups";
 
-const points = [
-  { title: "Histórias inteiras, para ler ou ouvir", text: "Contos completos, de poucos minutos a uma noite inteira, com narração e uma voz para cada personagem." },
-  { title: "Comece de graça", text: "Com a conta grátis você lê o começo de todas as histórias, algumas delas inteiras com narração e, todo mês, mais uma." },
-  { title: "Premium abre tudo", text: "Assinatura mensal libera o catálogo completo, texto e áudio. Cancelou? Seu progresso fica guardado." },
-];
-
-export default function LandingPage() {
+export default async function LandingPage() {
+  const t = await getT();
   const open = signupsOpen();
+  const points = [
+    { title: t("landing.point1Title"), text: t("landing.point1Text") },
+    { title: t("landing.point2Title"), text: t("landing.point2Text") },
+    { title: t("landing.point3Title"), text: t("landing.point3Text") },
+  ];
   return (
     <div className="grid flex-1 items-center gap-12 py-8 lg:grid-cols-[1.1fr_1fr]">
       <section className="space-y-7">
-        <p className="text-xs font-semibold tracking-[0.25em] text-rose">HISTÓRIAS PARA MAIORES DE 18</p>
+        <p className="text-xs font-semibold tracking-[0.25em] text-rose">{t("landing.kicker")}</p>
         <h1 className="font-serif text-5xl leading-[1.05] text-cream md:text-6xl">
-          Histórias para ler <em className="text-rose">nas entrelinhas</em>.
+          {rich(t("landing.title"), { em: (c) => <em className="text-rose">{c}</em> })}
         </h1>
         <p className="max-w-lg text-lg text-muted">
-          Romance, desejo e encontros improváveis, em português, para ler de uma vez ou ouvir com a luz apagada.
+          {t("landing.subtitle")}
         </p>
         <div className="flex flex-wrap gap-3">
           {open ? (
             <Link href="/cadastro" className={buttonStyles.primary}>
-              Criar conta grátis <Icon name="arrow-right" />
+              {t("landing.createFree")} <Icon name="arrow-right" />
             </Link>
           ) : (
             <button type="button" disabled aria-disabled="true" aria-describedby="cadastros-aviso" className={buttonStyles.primary}>
-              Cadastros em breve
+              {t("landing.signupsSoonButton")}
             </button>
           )}
           <Link href="/entrar" className={buttonStyles.outline}>
-            Já tenho conta
+            {t("landing.haveAccount")}
           </Link>
         </div>
         {!open && (
           <p id="cadastros-aviso" role="status" className="text-sm text-muted">
-            {SIGNUPS_CLOSED_SHORT}
+            {t("landing.signupsSoonNote")}
           </p>
         )}
       </section>

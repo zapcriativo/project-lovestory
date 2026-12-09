@@ -7,6 +7,7 @@
 // limpa os textos pelo mesmo sanitizador das imagens e os passa a sceneImagePrompt (prompts.ts).
 
 import { sanitizeIntimateScene } from "@/lib/venice/intimate-prompt";
+import { cleanMoodLight } from "@/lib/ai/art-direction";
 
 export type SceneLook = {
   /** Nomes (como na bíblia) das personagens que aparecem; vazio = não deu para saber (todas). */
@@ -15,6 +16,8 @@ export type SceneLook = {
   place: string;
   /** Objetos concretos da passagem (caderno, faiança, vapor nos canos…), em inglês; vazio = não disse. */
   props: string;
+  /** Cor e luz dominante DAQUELE momento (`mood_light`, inglês, até ~120 caracteres); vazio = usa a paleta da história. */
+  mood: string;
 };
 
 const fold = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
@@ -60,9 +63,9 @@ export function resolvePresent(raw: unknown, cast: readonly { name: string }[], 
 
 /** Monta o SceneLook de uma imagem a partir dos campos da IA e do trecho do texto. */
 export function buildSceneLook(
-  raw: { characters?: unknown; outfit?: unknown; place?: unknown; props?: unknown },
+  raw: { characters?: unknown; outfit?: unknown; place?: unknown; props?: unknown; mood_light?: unknown },
   cast: readonly { name: string }[],
   passage = "",
 ): SceneLook {
-  return { present: resolvePresent(raw.characters, cast, passage), outfit: cleanLookField(raw.outfit), place: cleanLookField(raw.place), props: cleanLookField(raw.props) };
+  return { present: resolvePresent(raw.characters, cast, passage), outfit: cleanLookField(raw.outfit), place: cleanLookField(raw.place), props: cleanLookField(raw.props), mood: cleanMoodLight(raw.mood_light) };
 }

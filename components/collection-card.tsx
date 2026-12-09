@@ -38,7 +38,3 @@ export function CollectionCard({
     </Link>
   );
 }
-
-export function storiesCountLabel(n: number) {
-  return `${n} ${n === 1 ? "história" : "histórias"}`;
-}

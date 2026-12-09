@@ -4,15 +4,22 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { auth } from "@/lib/auth";
-import { clearEmailBucket, enforceAuthRateLimit, RateLimitedError, TOO_MANY_MESSAGE } from "@/lib/auth-rate-limit";
+import { clearEmailBucket, enforceAuthRateLimit, RateLimitedError } from "@/lib/auth-rate-limit";
 import { clientIpFromHeaders } from "@/lib/client-ip";
 import { signInErrorMessage, signUpErrorMessage } from "@/lib/auth-errors";
 import { AGE_GATE_COOKIE } from "@/lib/constants";
 import { isAdult } from "@/lib/age";
-import { signupsOpen, SIGNUPS_CLOSED_MESSAGE } from "@/lib/signups";
+import { signupsOpen } from "@/lib/signups";
+import { asErrorCode, type ErrorCode, type SuccessCode } from "@/lib/error-codes";
 
 /** `values`: campos NÃO sensíveis devolvidos para repreencher o formulário após erro (nunca a senha). */
 export type FormState = { error?: string; success?: string; values?: Record<string, string> } | null;
+
+/**
+ * Estado das actions de conta (cadastro, login, nome): `error`/`success` são CÓDIGOS (lib/error-codes.ts), não texto; a tela
+ * traduz pelo catálogo de mensagens. Continua compatível com FormState.
+ */
+export type AccountFormState = { error?: ErrorCode; success?: SuccessCode; values?: Record<string, string> } | null;
 
 const text = (formData: FormData, name: string) => {
   const v = formData.get(name);
@@ -32,27 +39,27 @@ export async function confirmAge(formData: FormData) {
 }
 
 const signUpSchema = z.object({
-  display_name: z.string().trim().min(2, "Conte como quer ser chamada(o).").max(40),
-  email: z.email("E-mail inválido."),
-  password: z.string().min(8, "A senha precisa de pelo menos 8 caracteres."),
-  birth_date: z.iso.date("Informe sua data de nascimento."),
-  terms: z.literal("on", { error: "É preciso aceitar os termos e confirmar a maioridade." }),
+  display_name: z.string().trim().min(2, "display_name_required").max(40),
+  email: z.email("invalid_email"),
+  password: z.string().min(8, "password_too_short"),
+  birth_date: z.iso.date("birth_date_required"),
+  terms: z.literal("on", { error: "terms_required" }),
 });
 
-export async function signUp(_prev: FormState, formData: FormData): Promise<FormState> {
+export async function signUp(_prev: AccountFormState, formData: FormData): Promise<AccountFormState> {
   const values = {
     display_name: text(formData, "display_name"),
     email: text(formData, "email"),
     birth_date: text(formData, "birth_date"),
     terms: text(formData, "terms") === "on" ? "on" : "",
   };
-  if (!signupsOpen()) return { error: SIGNUPS_CLOSED_MESSAGE, values };
+  if (!signupsOpen()) return { error: "signups_closed", values };
   const parsed = signUpSchema.safeParse(Object.fromEntries(formData));
-  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Confira os dados.", values };
+  if (!parsed.success) return { error: asErrorCode(parsed.error.issues[0]?.message), values };
   const { display_name, email, password, birth_date } = parsed.data;
 
   if (!isAdult(birth_date)) {
-    return { error: "O Entrelinhas é exclusivo para maiores de 18 anos.", values };
+    return { error: "underage", values };
   }
 
   const requestHeaders = await headers();
@@ -63,21 +70,21 @@ export async function signUp(_prev: FormState, formData: FormData): Promise<Form
       headers: requestHeaders,
     });
   } catch (e) {
-    if (e instanceof RateLimitedError) return { error: TOO_MANY_MESSAGE, values };
+    if (e instanceof RateLimitedError) return { error: "too_many_attempts", values };
     return { error: signUpErrorMessage(e), values };
   }
   redirect(safeNext(formData.get("next")));
 }
 
 const signInSchema = z.object({
-  email: z.email("E-mail inválido."),
-  password: z.string().min(1, "Informe a senha."),
+  email: z.email("invalid_email"),
+  password: z.string().min(1, "password_required"),
 });
 
-export async function signIn(_prev: FormState, formData: FormData): Promise<FormState> {
+export async function signIn(_prev: AccountFormState, formData: FormData): Promise<AccountFormState> {
   const values = { email: text(formData, "email") };
   const parsed = signInSchema.safeParse(Object.fromEntries(formData));
-  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Confira os dados.", values };
+  if (!parsed.success) return { error: asErrorCode(parsed.error.issues[0]?.message), values };
 
   const requestHeaders = await headers();
   const ip = clientIpFromHeaders(requestHeaders);
@@ -85,7 +92,7 @@ export async function signIn(_prev: FormState, formData: FormData): Promise<Form
     await enforceAuthRateLimit("signin", parsed.data.email, ip);
     await auth.api.signInEmail({ body: parsed.data, headers: requestHeaders });
   } catch (e) {
-    if (e instanceof RateLimitedError) return { error: TOO_MANY_MESSAGE, values };
+    if (e instanceof RateLimitedError) return { error: "too_many_attempts", values };
     return { error: signInErrorMessage(e), values };
   }
   await clearEmailBucket("signin", parsed.data.email, ip);

@@ -73,7 +73,7 @@ export type AmbientPlanDraft = { segments: AmbientSegment[]; fallback: boolean }
 // Sons que não são ambiente: voz humana e tudo que soa sexual (nunca texto explícito em prompt de áudio).
 // Só FORMAS EXATAS das palavras, com fronteira de letra Unicode (o \b do JS não enxerga acento): "sight",
 // "sextant", "breathable", "gema" (pedra) ou "canto" (de sala) ficam; "sighing", "sexual", "gemendo" saem.
-// Inglês e português do Brasil. Os termos anatômicos/atos explícitos já saem antes, em sanitizeIntimateScene.
+// Inglês, português do Brasil, espanhol e francês. Os termos anatômicos/atos explícitos já saem antes, em sanitizeIntimateScene.
 const FORBIDDEN_WORDS = [
   // inglês
   "moan(?:s|ed|ing)?", "groan(?:s|ed|ing)?", "gasp(?:s|ed|ing)?", "pant(?:ed|ing)?", "sigh(?:s|ed|ing)?",
@@ -91,6 +91,14 @@ const FORBIDDEN_WORDS = [
   "nu|nua|nuas|nus|nudez", "pelad[oa]s?", "er[óo]tic[oa]s?", "orgasmos?", "excita(?:[çc](?:[ãa]o)|do|da|dos|das|r|ndo)",
   "cl[íi]max", "beij(?:o|os|a|am|ar|ou|ando|ava|avam)", "transa(?:r|ndo|m|ram|u)?", "tes[ãa]o", "seios?", "mamas",
   "lamb(?:er|e|eu|endo|ida|idas)", "fazendo amor|fazer amor|fez amor|fizeram amor",
+  // espanhol (histórias originais em es: o texto pode vazar para o prompt do ambiente)
+  "gemid(?:o|os)", "gem(?:ir|ia|ido|ir[áa]|iendo)", "suspir(?:o|os|ar|aba|ando|[óo])", "jadeo|jadeos|jadear|jadeando", "susurr(?:o|os|ar|aba|ando|[óo])",
+  "voz|voces", "cantando|cantar|canta|cantan|canci[óo]n", "risas?|risitas?|carcajadas?|re[ií]r|riendo", "hablando|hablar|habla|hablan", "sexo|sexual|sexuales|sensualidad",
+  "desnud[oa]s?|desnudez", "er[óo]tic[oa]s?", "orgasmos?", "excitaci[óo]n|excitad[oa]s?", "besos?|besando|besar", "hacer el amor|haciendo el amor",
+  // francês
+  "g[ée]missement(?:s)?", "g[ée]mir|g[ée]missait|g[ée]missant", "soupir(?:s|er|ait|ant)?", "halet(?:er|ant|ait|ements?)", "chuchot(?:er|ait|ant|ements?)",
+  "voix", "chant(?:er|ait|ant|e|ent)", "chanson", "rires?|rire|riant|ricanement", "parl(?:er|ant|e|ait|ent)", "sexe|sexuel(?:le|s|les)?|sensualit[ée]",
+  "nu|nue|nus|nues|nudit[ée]", "[ée]rotique(?:s)?", "orgasmes?", "excitation|excit[ée](?:e|s|es)?", "baisers?|embrass(?:er|ant|ait)", "faire l'amour|faisant l'amour",
 ];
 const AMBIENT_FORBIDDEN = new RegExp(`(?<![\\p{L}\\p{N}])(?:${FORBIDDEN_WORDS.join("|")})(?![\\p{L}\\p{N}])`, "giu");
 

@@ -6,8 +6,11 @@
 //   node scripts/prod/copy-content.mjs --apply      # grava (pede o host) — só confirma se a conferência bater
 //   --include-drafts: copia também os rascunhos (padrão: só histórias publicadas)
 //
-// Copia: tags, characters, character_members, stories, categories, series, story_contents, story_assets, story_tags,
-// story_characters, story_categories, series_stories e monthly_free_stories (created_by vira NULL: não copiamos perfis).
+// Copia: languages, tags, characters, character_members, stories, categories, series, story_contents, story_assets, story_tags,
+// story_characters, story_categories, series_stories e monthly_free_stories (created_by vira NULL: não copiamos perfis), mais as
+// traduções: story_translations, story_translation_contents, category_translations, series_translations, character_translations
+// e tag_translations (só das histórias/categorias/séries/personagens/tags do escopo). `languages` é copiada inteira: a origem
+// manda (um idioma ativado/desativado ou com outro código de TTS lá também muda no destino).
 // Categorias e séries: só as publicadas (todas com --include-drafts); os vínculos só entram quando os dois lados estão no escopo. Mantém UUIDs, status, publish_at e always_free.
 // NÃO copia: usuárias, perfis, sessões, assinaturas, biblioteca, progresso, generation_jobs/steps/custos.
 // Idempotente (upsert por chave primária; vínculos que sumiram na origem são removidos no destino, só dentro do escopo).
@@ -25,6 +28,8 @@ if (srcU.hostname === dst.host && (srcU.port || "5432") === dst.port && srcU.pat
 // ordem respeita as FKs e os gatilhos (casal valida os dois lados). `ids` pode ser uma lista de escopos: os UUIDs de tabelas
 // diferentes nunca colidem, então vínculos de duas pontas (story_categories, series_stories) usam a união dos dois.
 const TABLES = [
+  // sem escopo de ids (todas as linhas); vem primeiro porque stories.original_language e as traduções referenciam languages
+  { t: "languages", pk: ["code"], scope: "true", ids: [] },
   { t: "tags", pk: ["id"], scope: "id = any($1::uuid[])", ids: "tags" },
   { t: "characters", pk: ["id"], scope: "id = any($1::uuid[])", ids: "characters" },
   { t: "stories", pk: ["id"], scope: "id = any($1::uuid[])", ids: "stories" },
@@ -32,6 +37,13 @@ const TABLES = [
   { t: "series", pk: ["id"], scope: "id = any($1::uuid[])", ids: "series" },
   { t: "character_members", pk: ["couple_id", "member_id"], scope: "couple_id = any($1::uuid[]) and member_id = any($1::uuid[])", ids: "characters", prune: true },
   { t: "story_contents", pk: ["story_id"], scope: "story_id = any($1::uuid[])", ids: "stories" },
+  // tradução: metadados antes do corpo (FK composta); `sample` do corpo é coluna gerada e fica fora do INSERT
+  { t: "story_translations", pk: ["story_id", "language"], scope: "story_id = any($1::uuid[])", ids: "stories", prune: true },
+  { t: "story_translation_contents", pk: ["story_id", "language"], scope: "story_id = any($1::uuid[])", ids: "stories", prune: true },
+  { t: "category_translations", pk: ["category_id", "language"], scope: "category_id = any($1::uuid[])", ids: "categories", prune: true },
+  { t: "series_translations", pk: ["series_id", "language"], scope: "series_id = any($1::uuid[])", ids: "series", prune: true },
+  { t: "character_translations", pk: ["character_id", "language"], scope: "character_id = any($1::uuid[])", ids: "characters", prune: true },
+  { t: "tag_translations", pk: ["tag_id", "language"], scope: "tag_id = any($1::uuid[])", ids: "tags", prune: true },
   { t: "story_assets", pk: ["id"], scope: "story_id = any($1::uuid[])", ids: "stories", prune: true },
   { t: "story_tags", pk: ["story_id", "tag_id"], scope: "story_id = any($1::uuid[])", ids: "stories", prune: true },
   { t: "story_characters", pk: ["story_id", "character_id"], scope: "story_id = any($1::uuid[])", ids: "stories", prune: true },
@@ -43,6 +55,9 @@ const IGNORED_IN_HASH = ["updated_at"]; // gatilhos *_updated_at renovam a data 
 const BATCH = 100;
 const colInfo = async (c, t) => (await c.query("select column_name, is_generated = 'ALWAYS' as gen from information_schema.columns where table_schema='public' and table_name=$1 order by ordinal_position", [t])).rows;
 const cols = async (c, t) => (await colInfo(c, t)).map((r) => r.column_name);
+
+// `languages` não tem escopo de ids: a consulta não usa $1 (e o pg recusa parâmetro não referenciado)
+const scopeParams = (scope, ids) => (scope.includes("$1") ? [ids] : []);
 
 const hashSql = (t, pk, scope, nullify = []) => {
   const drop = [...IGNORED_IN_HASH, ...nullify].map((c) => `- '${c}'`).join(" ");
@@ -70,7 +85,7 @@ try {
     const dc = await cols(dstDb, spec.t);
     if (sc.join() !== dc.join()) die(`Colunas de ${spec.t} diferem entre origem e destino. Origem: ${sc.join(",")} | Destino: ${dc.join(",")}. Aplique as migrations (setup-db).`);
 
-    const rows = (await src.query(`select coalesce(jsonb_agg(to_jsonb(x) order by ${spec.pk.map((c) => `x.${c}::text`).join(", ")}), '[]'::jsonb) r from public.${spec.t} x where ${spec.scope}`, [ids])).rows[0].r;
+    const rows = (await src.query(`select coalesce(jsonb_agg(to_jsonb(x) order by ${spec.pk.map((c) => `x.${c}::text`).join(", ")}), '[]'::jsonb) r from public.${spec.t} x where ${spec.scope}`, scopeParams(spec.scope, ids))).rows[0].r;
     if (spec.nullify) for (const r of rows) for (const c of spec.nullify) r[c] = null;
 
     if (spec.t === "tags") {
@@ -114,8 +129,8 @@ try {
     }
 
     // as colunas anuladas (created_by) ficam fora do hash dos dois lados
-    const a = (await src.query(hashSql(spec.t, spec.pk, spec.scope, spec.nullify), [ids])).rows[0];
-    const b = (await dstDb.query(hashSql(spec.t, spec.pk, spec.scope, spec.nullify), [ids])).rows[0];
+    const a = (await src.query(hashSql(spec.t, spec.pk, spec.scope, spec.nullify), scopeParams(spec.scope, ids))).rows[0];
+    const b = (await dstDb.query(hashSql(spec.t, spec.pk, spec.scope, spec.nullify), scopeParams(spec.scope, ids))).rows[0];
     const same = a.n === b.n && a.h === b.h;
     if (!same) failed = true;
     report.push({ tabela: spec.t, origem: a.n, destino: b.n, novas: inserted, atualizadas: updated, removidas: pruned, hash: same ? "ok" : "DIVERGE" });

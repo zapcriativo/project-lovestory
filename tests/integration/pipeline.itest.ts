@@ -51,6 +51,7 @@ let pipeline: typeof import("@/lib/ai/pipeline");
 let generation: typeof import("@/lib/actions/generation");
 let listen: typeof import("@/lib/actions/listen");
 let storage: typeof import("@/lib/storage");
+let translations: typeof import("@/lib/actions/translations");
 
 const run = Date.now();
 const RUN = String(run);
@@ -63,6 +64,8 @@ const veniceCalls: string[] = [];
 const imagePrompts: string[] = [];
 /** Pedidos à fila de áudio (som ambiente): prompt e modelo, na ordem em que saíram. */
 const audioQueue: { model: string; prompt: string }[] = [];
+/** Pedidos de TTS (idioma enviado e voz), na ordem em que saíram. */
+const speechCalls: { language: string | null; voice: string }[] = [];
 const heldTransactions: string[] = [];
 let txCheckAvailable = false;
 const realFetch = globalThis.fetch;
@@ -106,6 +109,10 @@ beforeAll(async () => {
       if (!url.startsWith(`http://127.0.0.1:${MOCK_PORT}`)) throw new Error("Chamada fora do mock da Venice");
       veniceCalls.push(url.replace(VENICE_BASE, ""));
       if (url.endsWith("/image/generate") && typeof init?.body === "string") imagePrompts.push(String(JSON.parse(init.body).prompt ?? ""));
+      if (url.endsWith("/audio/speech") && typeof init?.body === "string") {
+        const b = JSON.parse(init.body);
+        speechCalls.push({ language: b.language ?? null, voice: String(b.voice ?? "") });
+      }
       if (url.endsWith("/audio/queue") && typeof init?.body === "string") {
         const b = JSON.parse(init.body);
         audioQueue.push({ model: String(b.model ?? ""), prompt: String(b.prompt ?? "") });
@@ -121,6 +128,7 @@ beforeAll(async () => {
   generation = await import("@/lib/actions/generation");
   listen = await import("@/lib/actions/listen");
   storage = await import("@/lib/storage");
+  translations = await import("@/lib/actions/translations");
   await ensureBucket();
   const { Pool } = await import("pg");
   authPool = new Pool({ connectionString: authUrl, max: 1 });
@@ -935,3 +943,222 @@ describe("pipeline de ponta a ponta com a Venice falsa", () => {
     }
   }, 120_000);
 });
+
+describe("traduções: texto e narração por idioma (Venice falsa)", () => {
+  let tStory = "";
+  const mockTranslate = async (mismatch: string) => {
+    const r = await realFetch(`http://127.0.0.1:${MOCK_PORT}/__mock/translate`, { method: "POST", body: JSON.stringify({ mismatch }) });
+    expect(r.status).toBe(200);
+  };
+  const body = async (lang?: string) =>
+    lang
+      ? (await svc((tx) => tx.select({ b: schema.story_translation_contents.body }).from(schema.story_translation_contents).where(and(eq(schema.story_translation_contents.story_id, tStory), eq(schema.story_translation_contents.language, lang)))))[0]?.b
+      : (await svc((tx) => tx.select({ b: schema.story_contents.body }).from(schema.story_contents).where(eq(schema.story_contents.story_id, tStory))))[0]?.b;
+  const trow = async (lang: string) =>
+    (await svc((tx) => tx.select().from(schema.story_translations).where(and(eq(schema.story_translations.story_id, tStory), eq(schema.story_translations.language, lang)))))[0];
+
+  it("a geração com translate_to: texto original, narração original e só depois traduz e narra o inglês, com o idioma certo no TTS", async () => {
+    session.userId = adminId;
+    await mockTranslate("");
+    const created = await pipeline.createGenerationJob({
+      theme: `Tradução ponta a ponta ${RUN}`,
+      context: "",
+      userId: adminId,
+      settings: { targetMinutes: 5, parts: 1, wordsPerPart: 750, intensity: "media", images: false, narration: true, ambient: false, textModel: "mock", language: "pt-BR", translateTo: ["en"], translateNarration: true },
+    });
+    tStory = created.storyId;
+    const steps = await svc((tx) => tx.select().from(schema.generation_steps).where(eq(schema.generation_steps.job_id, created.jobId)).orderBy(schema.generation_steps.position));
+    const kinds = steps.map((s) => `${s.kind}${s.language ? `:${s.language}` : ""}`);
+    expect(kinds.slice(-4)).toEqual(["narration", "translate_text:en", "translate_meta:en", "narration:en"]);
+    const [story0] = await svc((tx) => tx.select().from(schema.stories).where(eq(schema.stories.id, tStory)));
+    expect(story0.original_language).toBe("pt-BR");
+
+    const before = speechCalls.length;
+    const { out } = await drive(created.jobId);
+    expect(out).toEqual({ state: "done" });
+    const calls = speechCalls.slice(before);
+    expect(calls.some((c) => c.language === "pt-BR")).toBe(true);
+    expect(calls.some((c) => c.language === "en")).toBe(true);
+    // as vozes são as mesmas nos dois idiomas (mesmo elenco)
+    expect(new Set(calls.filter((c) => c.language === "en").map((c) => c.voice))).toEqual(new Set(calls.filter((c) => c.language === "pt-BR").map((c) => c.voice).filter((v) => calls.some((c) => c.language === "en" && c.voice === v))));
+
+    const original = await body();
+    const en = await body("en");
+    const { checkTranslationAlignment } = await import("@/lib/story-text");
+    expect(checkTranslationAlignment(original!, en!)).toEqual({ ok: true });
+    expect(en).toMatch(/^\[|\n\[/); // o mock prefixa cada parágrafo com o idioma de destino
+    const row = await trow("en");
+    const { createHash } = await import("node:crypto");
+    expect(row).toMatchObject({ text_ready: true, source_hash: createHash("md5").update(original!).digest("hex") });
+    expect(row.word_count).toBeGreaterThan(50);
+    expect(row.title).toMatch(/^\[/);
+    expect(row.narration_path).toMatch(new RegExp(`^${tStory}/en/narracao-`));
+    expect(row.narration_seconds).toBeGreaterThan(3);
+    const seconds = (await svc((tx) => tx.select().from(schema.story_translation_contents).where(and(eq(schema.story_translation_contents.story_id, tStory), eq(schema.story_translation_contents.language, "en")))))[0].paragraph_seconds as number[] | null;
+    expect(Array.isArray(seconds)).toBe(true);
+    // o original não mudou: título, narração original e o texto continuam os mesmos
+    const [story1] = await svc((tx) => tx.select().from(schema.stories).where(eq(schema.stories.id, tStory)));
+    expect(story1.narration_path).toMatch(new RegExp(`^${tStory}/narracao-`));
+    expect(story1.title).not.toMatch(/^\[/);
+    expect((await storage.storage("story-media").head(row.narration_path!)).data).toBeTruthy();
+    if (txCheckAvailable) expect(heldTransactions).toEqual([]);
+  }, 180_000);
+
+  it("estimateTranslations mostra o custo por idioma; generateTranslations exige a confirmação do valor e recusa idioma inválido", async () => {
+    const est = await translations.estimateTranslations(tStory, ["es", "fr"], { text: true, narration: true });
+    expect(est.ok).toBe(true);
+    if (!est.ok) return;
+    expect(est.estimate.perLanguage.map((l) => l.language)).toEqual(["es", "fr"]);
+    expect(est.estimate.totalUsd).toBeGreaterThan(0);
+    expect(est.estimate.perLanguage[0].narrationUsd).toBeGreaterThan(0);
+
+    const wrong = await translations.generateTranslations(tStory, ["es", "fr"], { text: true, narration: true, confirmedCostUsd: 0 });
+    expect(wrong).toMatchObject({ ok: false });
+    expect(!wrong.ok && wrong.error).toMatch(/custo mudou/);
+    expect(await translations.generateTranslations(tStory, ["pt-BR"], { text: true, narration: false, confirmedCostUsd: 0 })).toMatchObject({ ok: false, error: expect.stringMatching(/idioma original/) });
+    expect(await translations.generateTranslations(tStory, ["xx"], { text: true, narration: false, confirmedCostUsd: 0 })).toMatchObject({ ok: false, error: expect.stringMatching(/desconhecido/) });
+    expect(await translations.estimateTranslations(tStory, ["es"], { text: false, narration: false })).toMatchObject({ ok: false });
+    // narração sem texto traduzido no idioma: recusa com o motivo
+    const onlyNarr = await translations.estimateTranslations(tStory, ["es"], { text: false, narration: true });
+    expect(onlyNarr.ok).toBe(true);
+    const refused = await translations.generateTranslations(tStory, ["es"], { text: false, narration: true, confirmedCostUsd: onlyNarr.ok ? onlyNarr.estimate.totalUsd : 0 });
+    expect(refused).toMatchObject({ ok: false, error: expect.stringMatching(/Falta o texto traduzido/) });
+    // leitora comum não gera
+    session.userId = readerId;
+    await expect(translations.estimateTranslations(tStory, ["es"], { text: true, narration: false })).rejects.toThrow();
+    session.userId = adminId;
+  });
+
+  it("só texto (es) com a IA errando a contagem na 1ª tentativa: refaz o trecho, grava e soma o custo das duas chamadas", async () => {
+    await mockTranslate("1");
+    const est = await translations.estimateTranslations(tStory, ["es"], { text: true, narration: false });
+    const total = est.ok ? est.estimate.totalUsd : -1;
+    const started = await translations.generateTranslations(tStory, ["es"], { text: true, narration: false, confirmedCostUsd: total });
+    expect(started.ok).toBe(true);
+    const jobId = started.ok ? started.jobId : "";
+    // mesmo pedido de novo (job em andamento): devolve o mesmo
+    const again = await translations.generateTranslations(tStory, ["es"], { text: true, narration: false, confirmedCostUsd: total });
+    expect(again).toMatchObject({ ok: true, jobId, reused: true });
+    const [job0] = await svc((tx) => tx.select().from(schema.generation_jobs).where(eq(schema.generation_jobs.id, jobId)));
+    expect(job0.settings).toMatchObject({ translationOnly: true, translateTo: ["es"], narration: false });
+    const { out } = await drive(jobId);
+    expect(out).toEqual({ state: "done" });
+    const steps = await svc((tx) => tx.select().from(schema.generation_steps).where(eq(schema.generation_steps.job_id, jobId)).orderBy(schema.generation_steps.position));
+    expect(steps.map((s) => s.kind)).toEqual(["translate_text", "translate_meta"]);
+    expect(steps[0].result).toMatchObject({ language: "es", retries: 1 });
+    const [job] = await svc((tx) => tx.select().from(schema.generation_jobs).where(eq(schema.generation_jobs.id, jobId)));
+    expect(Number(job.cost_usd)).toBeGreaterThan(0.0089); // 2 chamadas de texto + metadados
+    expect((await trow("es")).text_ready).toBe(true);
+    expect((await trow("es")).narration_path).toBeNull();
+    await mockTranslate("");
+  }, 120_000);
+
+  it("a IA insiste na contagem errada: o passo falha com mensagem clara, o custo entra no job e nada é gravado", async () => {
+    await mockTranslate("always");
+    const est = await translations.estimateTranslations(tStory, ["fr"], { text: true, narration: false });
+    const started = await translations.generateTranslations(tStory, ["fr"], { text: true, narration: false, confirmedCostUsd: est.ok ? est.estimate.totalUsd : -1 });
+    expect(started.ok).toBe(true);
+    const { out } = await drive(started.ok ? started.jobId : "");
+    expect(out.state).toBe("failed");
+    expect(out.message).toMatch(/mesmos parágrafos.*esperava \d+, veio \d+/);
+    const [job] = await svc((tx) => tx.select().from(schema.generation_jobs).where(eq(schema.generation_jobs.id, started.ok ? started.jobId : "")));
+    expect(Number(job.cost_usd)).toBeGreaterThan(0.007); // as duas tentativas foram pagas
+    expect(await trow("fr")).toBeUndefined();
+    await mockTranslate("");
+  }, 120_000);
+
+  it("só narração (es) de um texto já traduzido: narra no idioma, sem traduzir de novo, e guarda o arquivo na pasta do idioma", async () => {
+    const before = speechCalls.length;
+    const est = await translations.estimateTranslations(tStory, ["es"], { text: false, narration: true });
+    const started = await translations.generateTranslations(tStory, ["es"], { text: false, narration: true, confirmedCostUsd: est.ok ? est.estimate.totalUsd : -1 });
+    expect(started.ok).toBe(true);
+    const jobId = started.ok ? started.jobId : "";
+    const { out } = await drive(jobId);
+    expect(out).toEqual({ state: "done" });
+    const steps = await svc((tx) => tx.select().from(schema.generation_steps).where(eq(schema.generation_steps.job_id, jobId)));
+    expect(steps.map((s) => s.kind)).toEqual(["narration"]);
+    expect(speechCalls.slice(before).every((c) => c.language === "es")).toBe(true);
+    const row = await trow("es");
+    expect(row.narration_path).toMatch(new RegExp(`^${tStory}/es/narracao-`));
+    // renarrar troca o arquivo e apaga o antigo
+    const old = row.narration_path!;
+    const again = await translations.generateTranslations(tStory, ["es"], { text: false, narration: true, confirmedCostUsd: est.ok ? est.estimate.totalUsd : -1 });
+    expect(again.ok).toBe(true);
+    expect((await drive(again.ok ? again.jobId : "")).out).toEqual({ state: "done" });
+    const fresh = await trow("es");
+    expect(fresh.narration_path).not.toBe(old);
+    expect((await storage.storage("story-media").head(old)).data).toBeFalsy();
+    expect((await storage.storage("story-media").head(fresh.narration_path!)).data).toBeTruthy();
+  }, 120_000);
+
+  it("saveTranslationText: recusa texto desalinhado (com o motivo) e aceita o alinhado, atualizando source_hash e devolvendo a amostra", async () => {
+    const original = (await body())!;
+    const bad = await translations.saveTranslationText(tStory, "es", "Um parágrafo só.");
+    expect(bad).toMatchObject({ ok: false, error: expect.stringMatching(/mesmos blocos/) });
+    const { translatableParagraphs, rebuildTranslatedBody } = await import("@/lib/story-text");
+    const mine = rebuildTranslatedBody(original, translatableParagraphs(original).map((p, i) => `Párrafo ${i + 1} editado a mano.`))!;
+    await svc((tx) => tx.update(schema.story_translations).set({ source_hash: "velho" }).where(and(eq(schema.story_translations.story_id, tStory), eq(schema.story_translations.language, "es"))));
+    const ok = await translations.saveTranslationText(tStory, "es", mine);
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.words).toBeGreaterThan(5);
+      expect(ok.sample).toMatch(/Párrafo 1/);
+      expect(ok.sample.length).toBeLessThanOrEqual(mine.length);
+    }
+    const { createHash } = await import("node:crypto");
+    expect((await trow("es")).source_hash).toBe(createHash("md5").update(original).digest("hex"));
+    expect(await body("es")).toBe(mine);
+    // o idioma original não aceita tradução
+    expect(await translations.saveTranslationText(tStory, "pt-BR", mine)).toMatchObject({ ok: false });
+  });
+
+  it("saveTranslationMeta exige o título e grava os campos; removeTranslation apaga texto, narração e o arquivo", async () => {
+    expect(await translations.saveTranslationMeta(tStory, "es", { title: " " })).toMatchObject({ ok: false });
+    expect(await translations.saveTranslationMeta(tStory, "es", { title: "Marea de Paraty", tagline: "Un reencuentro", synopsis: "Dos adultos.", coverAlt: "Portada" })).toEqual({ ok: true });
+    expect(await trow("es")).toMatchObject({ title: "Marea de Paraty", tagline: "Un reencuentro", cover_alt: "Portada" });
+
+    const row = await trow("es");
+    expect(row.narration_path).toBeTruthy();
+    // só a narração
+    const narrOnly = await translations.removeTranslation(tStory, "es", { narrationOnly: true });
+    expect(narrOnly).toMatchObject({ ok: true, removedNarration: true });
+    expect((await trow("es")).narration_path).toBeNull();
+    expect((await trow("es")).text_ready).toBe(true);
+    expect((await storage.storage("story-media").head(row.narration_path!)).data).toBeFalsy();
+    // tudo
+    const enRow = await trow("en");
+    expect(await translations.removeTranslation(tStory, "en")).toMatchObject({ ok: true, removedNarration: true });
+    expect(await trow("en")).toBeUndefined();
+    expect(await body("en")).toBeUndefined();
+    expect((await storage.storage("story-media").head(enRow.narration_path!)).data).toBeFalsy();
+    expect(await translations.removeTranslation(tStory, "en")).toMatchObject({ ok: false });
+  });
+
+  it("taxonomia: 'Traduzir com IA' exige a confirmação do custo, grava, pula o que já existe e a edição manual valida os campos", async () => {
+    const [cat] = await svc((tx) => tx.insert(schema.categories).values({ slug: `itest-pipe-${RUN}-trad`, name: "Reencontros", description: "Amores que voltam", published: true }).returning({ id: schema.categories.id }));
+    const est = await translations.estimateTaxonomyTranslation("category", cat.id, ["en", "es"]);
+    expect(est.ok && est.perLanguage.map((l) => l.language)).toEqual(["en", "es"]);
+    const total = est.ok ? est.totalUsd : -1;
+    expect(await translations.translateTaxonomy("category", cat.id, ["en", "es"], { confirmedCostUsd: 0 })).toMatchObject({ ok: false, error: expect.stringMatching(/custo mudou/) });
+    expect(await translations.translateTaxonomy("category", cat.id, ["pt-BR"], { confirmedCostUsd: 0 })).toMatchObject({ ok: false });
+    const done = await translations.translateTaxonomy("category", cat.id, ["en", "es"], { confirmedCostUsd: total });
+    expect(done.ok).toBe(true);
+    const rows = await svc((tx) => tx.select().from(schema.category_translations).where(eq(schema.category_translations.category_id, cat.id)));
+    expect(rows.map((r) => r.language).sort()).toEqual(["en", "es"]);
+    expect(rows[0].name).toMatch(/^\[/);
+    expect(rows[0].cover_alt).toBeNull(); // campo vazio no original fica vazio
+    // de novo sem overwrite: pula
+    const skip = await translations.translateTaxonomy("category", cat.id, ["en"], { confirmedCostUsd: translateCost(1) });
+    expect(skip).toMatchObject({ ok: true, skipped: ["en"], translated: [] });
+    // manual
+    expect(await translations.saveTaxonomyTranslation("category", cat.id, "en", { name: " ", description: "x" })).toMatchObject({ ok: false });
+    expect(await translations.saveTaxonomyTranslation("category", cat.id, "en", { name: "Reunions", bogus: "x" })).toMatchObject({ ok: false, error: expect.stringMatching(/Campo inválido/) });
+    expect(await translations.saveTaxonomyTranslation("category", cat.id, "en", { name: "Reunions", description: "Loves that return" })).toEqual({ ok: true });
+    expect((await svc((tx) => tx.select().from(schema.category_translations).where(and(eq(schema.category_translations.category_id, cat.id), eq(schema.category_translations.language, "en")))))[0]).toMatchObject({ name: "Reunions", description: "Loves that return" });
+    expect(await translations.removeTaxonomyTranslationAction("category", cat.id, "es")).toEqual({ ok: true });
+    expect(await translations.removeTaxonomyTranslationAction("category", cat.id, "es")).toMatchObject({ ok: false });
+  }, 60_000);
+});
+
+/** Custo de traduzir campos curtos para `n` idiomas (mesma conta da action; US$ 0,002 por idioma). */
+const translateCost = (n: number) => 0.002 * n;

@@ -10,6 +10,7 @@ import { StoryCover } from "@/components/story-cover";
 import { storyPublishState } from "@/components/story-meta";
 import { buttonStyles, Icon } from "@/components/ui";
 import { SeriesForm } from "../series-form";
+import { TaxonomyTranslationsPanel } from "@/components/admin-taxonomy-panel";
 import { SeriesStoriesManager, type SeriesStoryRow } from "../series-stories-manager";
 
 export const metadata: Metadata = { title: "Editar série" };
@@ -72,6 +73,8 @@ export default async function EditSeriesPage({ params }: PageProps<"/admin/serie
       </div>
 
       <SeriesStoriesManager seriesId={s.id} stories={stories.map((x) => row({ id: x.story_id, ...x }))} available={availableStories.map(row)} />
+
+      <TaxonomyTranslationsPanel kind="series" id={s.id} />
 
       <AdminDeleteForm
         action={deleteSeries}

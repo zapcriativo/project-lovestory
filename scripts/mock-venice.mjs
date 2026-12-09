@@ -79,6 +79,7 @@ const parseBlur = (spec) =>
       .map(([k, n]) => [k, Number(n || 1)]),
   );
 let blurLeft = parseBlur(process.env.MOCK_VENICE_BLUR);
+let translateMismatch = process.env.MOCK_VENICE_TRANSLATE_MISMATCH ?? "";
 /** Consome 1 da regra `key` (se houver) e diz se ela vale para esta chamada. */
 const take = (key) => {
   if ((blurLeft[key] ?? 0) <= 0) return false;
@@ -184,6 +185,11 @@ createServer(async (req, res) => {
     }
     return json(res, { ok: true, ...audioCfg });
   }
+  if (path === "/__mock/translate") {
+    // Troca em tempo de teste o erro de contagem da tradução: "" (certo), "1" (só a 1ª tentativa de cada trecho) ou "always".
+    translateMismatch = String(body.mismatch ?? "");
+    return json(res, { ok: true, translateMismatch });
+  }
   if (path === "/__mock/blur") {
     blurLeft = parseBlur(body.spec);
     return json(res, { ok: true, blurLeft });
@@ -196,6 +202,26 @@ createServer(async (req, res) => {
   if (path === "/chat/completions") {
     const prompt = body.messages.map((m) => m.content).join("\n");
     const isBible = prompt.includes("Crie a bíblia");
+    if (prompt.includes("Traduza os parágrafos numerados abaixo")) {
+      // Tradução do texto: devolve cada parágrafo prefixado pelo idioma de destino (mesma contagem). Com
+      // MOCK_VENICE_TRANSLATE_MISMATCH=1, a 1ª tentativa de cada trecho vem com um parágrafo a menos (prova o "tenta de novo");
+      // com =always, vem sempre errada (prova a falha com mensagem clara).
+      const items = [...prompt.split("\nParágrafos:\n")[1].matchAll(/^\[(\d+)\] (.*)$/gm)].map((m) => m[2]);
+      const to = prompt.match(/de .+? para (.+?)\. Este é o trecho/)?.[1] ?? "?";
+      const retry = prompt.includes("na tentativa anterior você devolveu");
+      const mode = translateMismatch;
+      const broken = mode === "always" || (mode === "1" && !retry);
+      const out = items.map((t) => `[${to}] ${t}`);
+      console.log(`  tradução: ${items.length} parágrafos → ${to}${broken ? " (contagem errada de propósito)" : ""}`);
+      return json(res, { choices: [{ message: { content: JSON.stringify({ paragraphs: broken ? out.slice(0, -1) : out }) }, finish_reason: "stop" }], cost: { usd: 0.004 } });
+    }
+    if (prompt.includes("Traduza cada campo abaixo")) {
+      const to = prompt.match(/de .+? para (.+?)\. Devolva JSON/)?.[1] ?? "?";
+      const fields = Object.fromEntries([...prompt.split("\n\n").pop().matchAll(/^([a-z_]+): (".*")$/gm)].map((m) => [m[1], JSON.parse(m[2])]));
+      const out = Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, v ? `[${to}] ${v}` : ""]));
+      console.log(`  tradução de campos: ${Object.keys(out).join(",")} → ${to}`);
+      return json(res, { choices: [{ message: { content: JSON.stringify(out) }, finish_reason: "stop" }], cost: { usd: 0.001 } });
+    }
     if (prompt.includes("Ache a PRINCIPAL cena de sexo")) {
       // Análise da cena íntima: cena começando em ~55% do texto (até 8 parágrafos depois), com efeitos das
       // duas primeiras personagens e os momentos que viram imagem (1 ou 2). MOCK_VENICE_SCENE_LEN muda o tamanho da cena (padrão 8).
@@ -220,6 +246,7 @@ createServer(async (req, res) => {
         ? Array.from({ length: perAct }, (_, k) => ({
             paragraph: Math.min(end, start + step * (k + 1)),
             image_prompt: `Two adult women embraced on white sheets, candlelight, tender moment ${k + 1}`,
+            mood_light: "late night, low amber lamp glow, warm rose shadows",
             act: actIds[k] ?? "",
           }))
         : two
@@ -281,6 +308,7 @@ createServer(async (req, res) => {
           characters: [],
           outfit: intimate ? "" : "a light summer dress and sandals",
           place: intimate ? "a bedroom at night, candlelight" : "a seaside promenade at dusk, golden light",
+          mood_light: intimate ? "late night, low amber lamp glow, warm rose shadows" : "late afternoon, golden low sun, warm ochres",
         };
       });
       console.log(`  momentos do modo ouvir: alvos=${targets.join(",")} cena=${range ? `${from}-${to}` : "nenhuma"}`);
@@ -311,6 +339,7 @@ createServer(async (req, res) => {
           image_outfit: `${prompt.match(/"name": "([^"]+)"/)?.[1] ?? "She"} in an elegant black evening dress and heels`,
           image_place: "rainy street outside a seaside bar at night, neon reflections on the wet pavement",
           image_props: "a half-empty glass of cachaça, a wet umbrella, neon sign reflections",
+          image_mood_light: "rainy night, cold blues with a single amber neon glow",
           ambient_prompt: "waves on a quiet beach at night, distant samba",
         };
     return json(res, { choices: [{ message: { content: "```json\n" + JSON.stringify(content) + "\n```" }, finish_reason: "stop" }], cost: { usd: 0.004 } });
@@ -388,7 +417,7 @@ createServer(async (req, res) => {
     }
     const tags = input.match(/\[(breath|inhale|exhale|sigh|moan)\]/g) ?? [];
     const soft = input.includes("<soft>") ? " <soft>" : "";
-    console.log(`  speech voice=${body.voice} format=${body.response_format} chars=${input.length} pausas=${pauses}${soft}${tags.length ? ` efeitos=${tags.join("")} «${input.slice(0, 60)}»` : ""}`);
+    console.log(`  speech voice=${body.voice} language=${body.language ?? "-"} format=${body.response_format} chars=${input.length} pausas=${pauses}${soft}${tags.length ? ` efeitos=${tags.join("")} «${input.slice(0, 60)}»` : ""}`);
     if (body.response_format === "wav") {
       res.writeHead(200, { "content-type": "audio/wav", ...rate.headers });
       return res.end(fakeSpeechWav(input));

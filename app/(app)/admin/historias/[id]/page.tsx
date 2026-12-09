@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
-import { getAmbientForAdmin, getImageEditModelsForAdmin, getListenImagesForAdmin, getAdminCategories, getAdminCharacters, getAdminSeries, getAdminStory, getFreeMonthWindows, getTags } from "@/lib/data";
+import { getAmbientForAdmin, getImageEditModelsForAdmin, getListenImagesForAdmin, getAdminCategories, getAdminCharacters, getAdminSeries, getAdminStory, getFreeMonthWindows, getLanguages, getTags } from "@/lib/data";
 import { isoToBrtInput } from "@/lib/datetime";
 import { formatDuration } from "@/lib/format";
 import { monthWindow } from "@/lib/schedule";
@@ -26,6 +26,10 @@ import { AmbientPanel } from "./ambient-panel";
 import { MusicPanel } from "./music-panel";
 import { ListenImagesPanel } from "./listen-images-panel";
 import { DeleteStoryButton } from "./delete-story-button";
+import { LanguagesPanel } from "./languages-panel";
+import { TranslatePicker } from "./translate-picker";
+import { TranslationMetaForms, type MetaLanguage } from "./translation-meta-forms";
+import { buildLanguageRows } from "@/components/admin-translations";
 
 export const metadata: Metadata = { title: "Editar história" };
 
@@ -49,7 +53,7 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
   const [{ id }, sp] = await Promise.all([params, searchParams]);
   if (!z.uuid().safeParse(id).success) notFound();
 
-  const [data, tags, characters, categories, allSeries, allWindows, voices, renarration, listenEstimate, listenImages, editModels, ambient, ambientEstimate] = await Promise.all([
+  const [data, tags, characters, categories, allSeries, allWindows, voices, renarration, listenEstimate, listenImages, editModels, ambient, ambientEstimate, allLanguages] = await Promise.all([
     getAdminStory(id),
     getTags(),
     getAdminCharacters(),
@@ -63,6 +67,7 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
     getImageEditModelsForAdmin(),
     getAmbientForAdmin(id),
     estimateAmbient(id),
+    getLanguages(),
   ]);
   if (!data) notFound();
   const { story, tagIds, categoryIds, seriesLink, cast, body, sample, sampleRatio, freeWindows, mediaUrls } = data;
@@ -88,6 +93,14 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
     .reverse();
   const current = monthWindow(now);
   const currentMonth = isoToBrtInput(current.startsAt).slice(0, 7);
+
+  const languageRows = buildLanguageRows(allLanguages, story.original_language, data.translations, { hasText, hasNarration: Boolean(story.narration_path) });
+  const metaLanguages: MetaLanguage[] = languageRows
+    .filter((r) => !r.original)
+    .map((r) => {
+      const t = data.translations.find((x) => x.language === r.code);
+      return { code: r.code, name: r.name, hasRow: Boolean(t), values: { title: t?.title ?? "", tagline: t?.tagline ?? "", synopsis: t?.synopsis ?? "", coverAlt: t?.cover_alt ?? "" } };
+    });
 
   const estimatedCostUsd = renarration.ok ? renarration.estimatedCostUsd : 0;
   // Mais recente, caso haja mais de um (assets vêm por created_at).
@@ -176,9 +189,19 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
         {story.narration_path && mediaUrls[story.narration_path] && (
           <audio controls preload="none" src={mediaUrls[story.narration_path]} className="w-full" aria-label="Ouvir narração atual" />
         )}
+        <TranslatePicker storyId={story.id} mode="text" rows={languageRows} hasOriginalText={hasText} veniceEnabled={veniceEnabled()} />
       </section>
 
-      <VoicesPanel storyId={story.id} load={voices} estimatedCostUsd={estimatedCostUsd} wordCount={story.word_count} hasNarration={Boolean(story.narration_path)} />
+      <LanguagesPanel storyId={story.id} rows={languageRows} />
+
+      <VoicesPanel
+        storyId={story.id}
+        load={voices}
+        estimatedCostUsd={estimatedCostUsd}
+        wordCount={story.word_count}
+        hasNarration={Boolean(story.narration_path)}
+        otherLanguages={<TranslatePicker storyId={story.id} mode="narration" rows={languageRows} hasOriginalText={hasText} veniceEnabled={veniceEnabled()} />}
+      />
 
       <AmbientPanel
         storyId={story.id}
@@ -228,6 +251,11 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
             <CoverPanel storyId={story.id} initialBrief={story.cover_brief ?? ""} veniceEnabled={veniceEnabled()} />
           </aside>
         </div>
+        <TranslationMetaForms
+          storyId={story.id}
+          original={{ title: story.title, tagline: story.tagline ?? "", synopsis: story.synopsis, coverAlt: story.cover_alt ?? "" }}
+          languages={metaLanguages}
+        />
       </section>
 
       <DeleteStoryButton id={story.id} title={story.title} />

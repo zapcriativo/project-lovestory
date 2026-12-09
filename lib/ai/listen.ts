@@ -13,6 +13,7 @@ import type { TtsRequest } from "@/lib/ai/narration";
 import type { Intensity } from "@/lib/ai/prompts";
 import { pickPose } from "@/lib/ai/poses";
 import { cleanLookField } from "@/lib/ai/scene-look";
+import { cleanMoodLight } from "@/lib/ai/art-direction";
 
 /** Mínimo de imagens de uma história no modo ouvir (narração curta ainda ganha 3). */
 export const LISTEN_MIN_IMAGES = 3;
@@ -202,6 +203,8 @@ export type ListenMoment = {
   place?: string;
   /** Objetos concretos da passagem, em inglês (só nas imagens `scene`). Ausente em momentos antigos. */
   props?: string;
+  /** Cor e luz dominante da passagem (`mood_light`, inglês curto, sanitizado): ajusta a paleta da história. Ausente em momentos antigos. */
+  mood?: string;
 };
 
 export type MainSceneRange = { start: number; end: number };
@@ -284,7 +287,7 @@ export function spreadPositions(desired: readonly number[], fixed: readonly numb
   return [];
 }
 
-type RawMoment = { paragraph?: unknown; kind?: unknown; prompt?: unknown; pose?: unknown; characters?: unknown; outfit?: unknown; place?: unknown; props?: unknown };
+type RawMoment = { paragraph?: unknown; kind?: unknown; prompt?: unknown; pose?: unknown; characters?: unknown; outfit?: unknown; place?: unknown; props?: unknown; mood_light?: unknown };
 
 /**
  * Trata a resposta da IA (momentos das imagens novas) e devolve até `count` momentos crescentes:
@@ -335,6 +338,7 @@ export function normalizeListenMoments(
       outfit: cleanLookField(m?.outfit),
       place: cleanLookField(m?.place),
       props: cleanLookField(m?.props),
+      mood: cleanMoodLight(m?.mood_light),
     }))
     .filter((m) => Number.isFinite(m.paragraph) && m.prompt)
     .map((m) => ({ ...m, paragraph: Math.max(0, Math.min(o.total - 1, m.paragraph)) }))
@@ -377,6 +381,8 @@ export function normalizeListenMoments(
       ...(!intimate && !converted && source.outfit ? { outfit: source.outfit } : {}),
       ...(source.place ? { place: source.place } : {}),
       ...(!intimate && source.props ? { props: source.props } : {}),
+      // Convertida em cena (vestida): o tom quente e baixo da íntima não serve; fica a paleta da história.
+      ...(!converted && source.mood ? { mood: source.mood } : {}),
     };
     if (!intimate) return base;
     // Posições distintas entre todas as imagens íntimas da história: a pose pedida só vale se ainda não saiu.

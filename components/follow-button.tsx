@@ -4,6 +4,7 @@ import { useState, useTransition } from "react";
 import { followStory, unfollowStory } from "@/lib/actions/library";
 import { buttonStyles, cx, Icon } from "@/components/ui";
 import { redirectIfSessionExpired } from "@/components/session-expired";
+import { useT } from "@/lib/i18n/client";
 
 export function FollowButton({
   storyId,
@@ -14,6 +15,7 @@ export function FollowButton({
   following: boolean;
   variant?: "icon" | "full";
 }) {
+  const t = useT();
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
@@ -23,17 +25,17 @@ export function FollowButton({
       if (following) {
         const removed = await unfollowStory(storyId);
         if (redirectIfSessionExpired(removed)) return;
-        if (!removed.ok) setError(removed.error === "not_signed_in" ? "Entre na sua conta para continuar." : "Não foi possível remover agora.");
+        if (!removed.ok) setError(removed.error === "not_signed_in" ? t("follow.signInToContinue") : t("follow.removeError"));
         return;
       }
       const result = await followStory(storyId);
       if (redirectIfSessionExpired(result)) return;
       if (!result.ok) {
-        setError(result.error === "not_signed_in" ? "Entre na sua conta para salvar." : "Não foi possível salvar agora.");
+        setError(result.error === "not_signed_in" ? t("follow.signInToSave") : t("follow.saveError"));
       }
     });
 
-  const label = following ? "Remover da biblioteca" : "Salvar na biblioteca";
+  const label = following ? t("follow.remove") : t("follow.save");
 
   return (
     <div className="relative">
@@ -52,7 +54,7 @@ export function FollowButton({
       ) : (
         <button type="button" onClick={toggle} disabled={pending} aria-pressed={following} className={buttonStyles.outline}>
           <Icon name={following ? "check" : "bookmark"} />
-          {following ? "Na biblioteca" : "Salvar na biblioteca"}
+          {following ? t("follow.inLibrary") : t("follow.save")}
         </button>
       )}
       {error && (

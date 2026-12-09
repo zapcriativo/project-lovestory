@@ -293,7 +293,7 @@ describe("(e) isolamento entre pessoas", () => {
 
     const fd = new FormData();
     fd.set("display_name", "Nova Free");
-    expect(await updateDisplayName({}, fd)).toEqual({ success: "Nome atualizado." });
+    expect(await updateDisplayName({}, fd)).toEqual({ success: "name_updated" });
     expect((await data.getViewer())?.profile.display_name).toBe("Nova Free");
     session.userId = ids.free2;
     expect((await data.getViewer())?.profile.display_name).toBe("free2");

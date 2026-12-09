@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef } from "react";
 import { signOut } from "@/lib/actions/auth";
 import { Icon } from "@/components/ui";
+import { useT } from "@/lib/i18n/client";
 
 /**
  * Menu da conta no topo. Usa <details> (funciona sem JS), mas fecha ao tocar fora, ao apertar Esc (devolvendo o
@@ -22,6 +23,7 @@ export function AccountMenu({
   planLabel: string;
   planLinkLabel: string;
 }) {
+  const t = useT();
   const ref = useRef<HTMLDetailsElement>(null);
 
   useEffect(() => {
@@ -52,7 +54,7 @@ export function AccountMenu({
     <details ref={ref} className="group relative">
       <summary
         className="flex cursor-pointer list-none items-center rounded-lg p-2.5 text-cream hover:bg-wine focus-visible:outline-2 focus-visible:outline-rose [&::-webkit-details-marker]:hidden"
-        aria-label="Menu da conta"
+        aria-label={t("accountMenu.aria")}
       >
         <Icon name="user" className="size-6" />
         {hasPremium && <span className="absolute right-1.5 top-1.5 size-2 rounded-full bg-amber" aria-hidden />}
@@ -66,8 +68,9 @@ export function AccountMenu({
           {planLinkLabel}
         </Link>
         <Link href="/conta" onClick={close} className="block px-4 py-2.5 text-sm hover:bg-wine">
-          Conta
+          {t("accountMenu.account")}
         </Link>
+        {/* O admin continua em português (e a palavra é a mesma em todos os idiomas). */}
         {isAdmin && (
           <Link href="/admin" onClick={close} className="block px-4 py-2.5 text-sm text-amber hover:bg-wine">
             Admin
@@ -75,7 +78,7 @@ export function AccountMenu({
         )}
         <form action={signOut} className="border-t border-line/70">
           <button type="submit" className="w-full px-4 py-2.5 text-left text-sm text-muted hover:bg-wine hover:text-cream">
-            Sair
+            {t("accountMenu.signOut")}
           </button>
         </form>
       </div>

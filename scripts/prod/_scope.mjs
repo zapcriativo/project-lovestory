@@ -69,6 +69,10 @@ export async function readFileRefs(client, scope) {
   for (const r of (await client.query("select id, path from public.story_assets where story_id = any($1::uuid[])", [scope.stories])).rows) {
     add("story-media", r.path, `story_assets.path ${r.id}`);
   }
+  // narrações das traduções: story-media/<story_id>/<lang>/narracao-xxxx.mp3
+  for (const r of (await client.query("select story_id, language, narration_path from public.story_translations where story_id = any($1::uuid[])", [scope.stories])).rows) {
+    add("story-media", r.narration_path, `story_translations.narration_path ${r.story_id}/${r.language}`);
+  }
   for (const r of (await client.query("select id, avatar_path from public.characters where id = any($1::uuid[])", [scope.characters])).rows) {
     add("character-avatars", r.avatar_path, `characters.avatar_path ${r.id}`);
   }

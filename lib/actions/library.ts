@@ -68,6 +68,11 @@ const progressSchema = z
     position: z.number().min(0).max(1).optional(),
     /** Segundos ouvidos da narração. */
     audioSeconds: z.number().min(0).max(24 * 3600).optional(),
+    /**
+     * Idioma da narração a que `audioSeconds` se refere (código de `languages`). Omitido junto com `audioSeconds` =
+     * a narração do idioma original da história. Só vale com `audioSeconds`.
+     */
+    audioLanguage: z.string().regex(/^[a-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$/).max(35).optional(),
   })
   .refine((v) => v.position !== undefined || v.audioSeconds !== undefined, "Informe position ou audioSeconds.");
 
@@ -75,12 +80,13 @@ export type SaveProgressResult = { ok: true } | { ok: false; error: "invalid" | 
 
 /**
  * Salva onde a pessoa parou (leitura e/ou escuta). Chamado com debounce pelo leitor/player.
- * Só o que vier é atualizado (mandar só `audioSeconds` não zera a leitura).
+ * Só o que vier é atualizado (mandar só `audioSeconds` não zera a leitura). `position` é a fração do texto e vale em qualquer
+ * idioma; `audioSeconds` vai com o `audioLanguage` da narração que está tocando (idioma desconhecido: "invalid"/"not_allowed").
  */
-export async function saveProgress(input: { storyId: string; position?: number; audioSeconds?: number }): Promise<SaveProgressResult> {
+export async function saveProgress(input: { storyId: string; position?: number; audioSeconds?: number; audioLanguage?: string }): Promise<SaveProgressResult> {
   const parsed = progressSchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: "invalid" };
-  const { storyId, position, audioSeconds } = parsed.data;
+  const { storyId, position, audioSeconds, audioLanguage } = parsed.data;
   const userId = await getSessionUserId();
   if (!userId) return { ok: false, error: "not_signed_in" };
 
@@ -88,7 +94,8 @@ export async function saveProgress(input: { storyId: string; position?: number; 
   const changes = {
     updated_at: new Date().toISOString(),
     ...(position !== undefined ? { position: String(Math.round(position * 10000) / 10000) } : {}),
-    ...(audioSeconds !== undefined ? { audio_seconds: String(Math.round(audioSeconds * 100) / 100) } : {}),
+    // `audio_seconds` só vale na narração do mesmo idioma: grava junto o idioma dela (nulo = a do idioma original).
+    ...(audioSeconds !== undefined ? { audio_seconds: String(Math.round(audioSeconds * 100) / 100), audio_language: audioLanguage ?? null } : {}),
   };
   try {
     // RLS: só da própria pessoa e de história que ela enxerga (amostra ou completa).

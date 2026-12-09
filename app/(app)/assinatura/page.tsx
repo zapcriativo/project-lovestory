@@ -2,26 +2,17 @@ import type { Metadata } from "next";
 import { requireViewer } from "@/lib/data";
 import { isFakeBilling, premiumPriceCents } from "@/lib/billing";
 import { cancelSubscription, fakeExpireSubscription, resumeSubscription, startCheckout } from "@/lib/actions/billing";
-import { formatDate, priceLabel } from "@/lib/format";
+import { formatDateLong, formatPrice } from "@/lib/i18n/format";
+import { getT } from "@/lib/i18n/server";
+import { rich } from "@/lib/i18n/rich";
 import { buttonStyles, FormMessage, Icon } from "@/components/ui";
 
-export const metadata: Metadata = { title: "Premium" };
-
-const messages: Record<string, string> = {
-  ativa: "Pronto! Seu Premium está ativo. Boa leitura.",
-  cancelada: "Assinatura cancelada. Você continua com acesso até o fim do período pago.",
-  reativada: "Que bom ter você de volta! A renovação automática foi reativada.",
-  expirada: "Período encerrado (simulação). As histórias voltaram para a amostra grátis; o progresso continua salvo.",
-};
-
-const benefits = [
-  "Todas as histórias do catálogo inteiras, do começo ao fim",
-  "Narração com vozes para cada personagem",
-  "Histórias novas assim que são lançadas",
-  "Cancelou? O progresso fica guardado para quando voltar",
-];
+export async function generateMetadata(): Promise<Metadata> {
+  return { title: (await getT())("meta.premium") };
+}
 
 export default async function SubscriptionPage({ searchParams }: PageProps<"/assinatura">) {
+  const t = await getT();
   const viewer = await requireViewer();
   const { ok } = await searchParams;
   const sub = viewer.subscription;
@@ -29,23 +20,31 @@ export default async function SubscriptionPage({ searchParams }: PageProps<"/ass
   const granted = viewer.premiumSource === "grant";
   const active = viewer.premiumSource === "subscription";
   const canceled = active && sub?.cancel_at_period_end;
+  const flash = {
+    ativa: t("subscription.flashActive"),
+    cancelada: t("subscription.flashCanceled"),
+    reativada: t("subscription.flashResumed"),
+    expirada: t("subscription.flashExpired"),
+  } as Record<string, string>;
+  const benefits = [t("subscription.benefit1"), t("subscription.benefit2"), t("subscription.benefit3"), t("subscription.benefit4")];
+  const strong = (c: string) => <strong>{c}</strong>;
 
   return (
     <div className="mx-auto max-w-2xl space-y-8 pt-8">
       <div className="space-y-3 text-center">
-        <p className="text-xs font-semibold tracking-[0.25em] text-amber">ENTRELINHAS PREMIUM</p>
-        <h1 className="font-serif text-4xl text-cream md:text-5xl">O catálogo inteiro, sem cadeado</h1>
+        <p className="text-xs font-semibold tracking-[0.25em] text-amber">{t("subscription.eyebrow")}</p>
+        <h1 className="font-serif text-4xl text-cream md:text-5xl">{t("subscription.title")}</h1>
       </div>
 
-      <FormMessage success={typeof ok === "string" ? messages[ok] : null} />
+      <FormMessage success={typeof ok === "string" ? (flash[ok] ?? null) : null} />
 
       <section className="space-y-6 rounded-2xl border border-amber/40 bg-gradient-to-b from-wine to-plum p-6 md:p-8">
         <div className="flex items-baseline justify-between gap-4">
-          <p className="font-serif text-2xl text-cream">{granted ? "Premium" : "Mensal"}</p>
+          <p className="font-serif text-2xl text-cream">{granted ? t("subscription.premium") : t("subscription.monthly")}</p>
           {!granted && (
             <p className="text-cream">
-              <span className="font-serif text-4xl">{priceLabel(premiumPriceCents())}</span>
-              <span className="text-muted">/mês</span>
+              <span className="font-serif text-4xl">{formatPrice(premiumPriceCents(), t.locale)}</span>
+              <span className="text-muted">{t("subscription.perMonth")}</span>
             </p>
           )}
         </div>
@@ -59,28 +58,26 @@ export default async function SubscriptionPage({ searchParams }: PageProps<"/ass
 
         {granted ? (
           <div className="border-t border-line/60 pt-5">
-            <p className="text-sm text-cream">Seu Premium está ativo.</p>
+            <p className="text-sm text-cream">{t("subscription.grantActive")}</p>
           </div>
         ) : active && sub ? (
           <div className="space-y-4 border-t border-line/60 pt-5">
             <p className="text-sm text-cream">
-              {canceled ? (
-                <>Cancelada. Acesso até <strong>{formatDate(sub.current_period_end)}</strong>.</>
-              ) : (
-                <>Ativa. Renova em <strong>{formatDate(sub.current_period_end)}</strong>.</>
-              )}
+              {canceled
+                ? rich(t("subscription.canceledUntil", { date: formatDateLong(sub.current_period_end, t.locale) }), { strong })
+                : rich(t("subscription.activeRenews", { date: formatDateLong(sub.current_period_end, t.locale) }), { strong })}
             </p>
             <div className="flex flex-wrap gap-3">
               {canceled ? (
                 <form action={resumeSubscription}>
                   <button type="submit" className={buttonStyles.primary}>
-                    Reativar renovação
+                    {t("subscription.resume")}
                   </button>
                 </form>
               ) : (
                 <form action={cancelSubscription}>
                   <button type="submit" className={buttonStyles.outline}>
-                    Cancelar assinatura
+                    {t("subscription.cancel")}
                   </button>
                 </form>
               )}
@@ -89,9 +86,9 @@ export default async function SubscriptionPage({ searchParams }: PageProps<"/ass
         ) : (
           <form action={startCheckout} className="border-t border-line/60 pt-5">
             <button type="submit" className={`${buttonStyles.primary} w-full`}>
-              {sub ? "Reativar Premium" : "Assinar Premium"} <Icon name="arrow-right" />
+              {sub ? t("common.reactivate") : t("common.subscribe")} <Icon name="arrow-right" />
             </button>
-            {sub && <p className="mt-3 text-center text-sm text-muted">Você retoma cada história de onde parou.</p>}
+            {sub && <p className="mt-3 text-center text-sm text-muted">{t("subscription.resumeNote")}</p>}
           </form>
         )}
       </section>

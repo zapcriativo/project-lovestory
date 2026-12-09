@@ -31,6 +31,9 @@ export default async function AdminLayout({ children }: LayoutProps<"/admin">) {
         <Link href="/admin/usuarias" className="text-sm text-cream hover:text-rose">
           Usuárias
         </Link>
+        <Link href="/admin/configuracoes" className="text-sm text-cream hover:text-rose">
+          Configurações
+        </Link>
       </div>
       {children}
     </div>

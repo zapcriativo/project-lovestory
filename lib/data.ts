@@ -10,11 +10,11 @@ import {
   desc,
   eq,
   gt,
-  ilike,
   inArray,
   lte,
   or,
   sql,
+  type AnyColumn,
   type InferSelectModel,
   type InferSelectViewModel,
   type SQL,
@@ -30,18 +30,22 @@ import {
   act_references,
   categories,
   category_catalog,
+  category_translations,
   character_catalog,
   character_follows,
   character_members,
+  character_translations,
   characters,
   generation_jobs,
   generation_steps,
+  languages,
   library_entries,
   monthly_free_stories,
   profiles,
   reading_progress,
   series_catalog,
   series_stories,
+  series_translations,
   stories,
   story_assets,
   story_catalog,
@@ -49,13 +53,16 @@ import {
   story_characters,
   story_contents,
   story_tags,
+  story_translation_contents,
+  story_translations,
   subscriptions,
+  tag_translations,
   tags,
 } from "@/lib/db/schema";
 import { orderIntimateImages, sampleCut, storyParagraphs, type ReaderIntimateImage } from "@/lib/story-text";
 import { resolveMainScene, type ReaderMainScene } from "@/lib/ai/intimate";
 import { resolveAmbientTracks, type ReaderAmbientTrack } from "@/lib/ai/ambient";
-import { buildListenReading, parseListenPlan, type ListenReading } from "@/lib/ai/listen";
+import { buildListenReading, paragraphTiming, parseListenPlan, type ListenReading } from "@/lib/ai/listen";
 import { layoutListenImages, type AdminListenImage } from "@/lib/ai/edit-image";
 
 export type { ReaderIntimateImage };
@@ -93,6 +100,147 @@ export function characterAvatarUrl(path: string | null | undefined): string | nu
  */
 export async function withSessionDb<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
   return withViewer(await getSessionUserId(), fn);
+}
+
+// --- Idiomas ---------------------------------------------------------------------------------
+//
+// Modelo aditivo: `stories`/`story_contents` são o idioma ORIGINAL (`original_language`); as traduções vivem em
+// `story_translations` (metadados, legíveis por quem enxerga a história) e `story_translation_contents` (corpo, só com
+// acesso completo). Uma história é VISÍVEL no idioma L se o original é L OU existe tradução em L com texto pronto
+// (`text_ready`). Todas as consultas abaixo recebem `lang` (opcional): sem `lang`, nada é filtrado e tudo vem no original.
+// Campo traduzido vazio cai no original; título, sinopse etc. vêm da tradução quando existe.
+
+export type LanguageRow = InferSelectModel<typeof languages>;
+
+async function loadLanguages(tx: Tx, enabledOnly = false): Promise<LanguageRow[]> {
+  return tx
+    .select()
+    .from(languages)
+    .where(enabledOnly ? eq(languages.enabled, true) : undefined)
+    .orderBy(asc(languages.sort_order), asc(languages.code));
+}
+
+const languagesOnce = cache(async (enabledOnly: boolean) => withViewer(await getSessionUserId(), (tx) => loadLanguages(tx, enabledOnly)));
+
+/**
+ * Idiomas cadastrados (visitante também lê), por `sort_order` e código. `enabledOnly: true` = só os ativos (seletor da
+ * leitora); sem a opção, todos (tela de Configurações do admin). Cacheado por request.
+ */
+export async function getLanguages({ enabledOnly = false }: { enabledOnly?: boolean } = {}): Promise<LanguageRow[]> {
+  return languagesOnce(enabledOnly);
+}
+
+const nonBlank = (v: string | null | undefined): string | null => (v && v.trim() ? v : null);
+
+/** Idiomas em ordem de `sort_order` (códigos desconhecidos por último, em ordem alfabética), sem repetidos. */
+function sortLanguageCodes(codes: Iterable<string>, order: ReadonlyMap<string, number>): string[] {
+  return [...new Set(codes)].sort((a, b) => (order.get(a) ?? 1e9) - (order.get(b) ?? 1e9) || a.localeCompare(b));
+}
+
+/** Condição SQL: a história (linha de story_catalog) tem texto no idioma `lang` (original nele ou tradução pronta). Sem `lang`: sem filtro. */
+function inLanguage(lang: string | undefined): SQL | undefined {
+  return lang ? sql`(${story_catalog.original_language} = ${lang} or ${lang} = any(${story_catalog.translated_languages}))` : undefined;
+}
+
+/** O que cada item de história traz sobre idiomas (junto dos campos de StoryRow já traduzidos). */
+export type StoryLanguageInfo = {
+  /** Idioma em que `title`/`tagline`/`synopsis`/`cover_alt`/`word_count`/`has_narration`/`narration_seconds` estão: o pedido, se há texto nele; senão o original. */
+  language: string;
+  /** Idiomas ATIVOS com texto pronto (o original + traduções prontas), na ordem de `languages.sort_order`. */
+  languages: string[];
+  /** Idiomas ATIVOS com narração, na mesma ordem. */
+  narration_languages: string[];
+  /** Há narração no idioma PEDIDO (`lang`; sem `lang`, no original). Em fallback ao original é falso mesmo que o original tenha áudio. */
+  audio_available: boolean;
+};
+
+type LocalizableStory = Pick<
+  StoryRow,
+  "id" | "title" | "tagline" | "synopsis" | "cover_alt" | "has_narration" | "narration_seconds" | "word_count" | "original_language" | "translated_languages"
+>;
+
+type StoryTranslationMeta = Pick<
+  InferSelectModel<typeof story_translations>,
+  "story_id" | "language" | "title" | "tagline" | "synopsis" | "cover_alt" | "word_count" | "narration_path" | "narration_seconds"
+>;
+
+/** Metadados de todas as traduções (de qualquer idioma) das histórias dadas, por história. O RLS esconde o que a pessoa não pode ver. */
+async function loadStoryTranslations(tx: Tx, storyIds: string[]) {
+  const map = new Map<string, StoryTranslationMeta[]>();
+  if (!storyIds.length) return map;
+  const rows = await tx
+    .select({
+      story_id: story_translations.story_id,
+      language: story_translations.language,
+      title: story_translations.title,
+      tagline: story_translations.tagline,
+      synopsis: story_translations.synopsis,
+      cover_alt: story_translations.cover_alt,
+      word_count: story_translations.word_count,
+      narration_path: story_translations.narration_path,
+      narration_seconds: story_translations.narration_seconds,
+    })
+    .from(story_translations)
+    .where(and(inArray(story_translations.story_id, storyIds), eq(story_translations.text_ready, true)));
+  for (const r of rows) map.set(r.story_id, [...(map.get(r.story_id) ?? []), r]);
+  return map;
+}
+
+/**
+ * Aplica o idioma às histórias: textos da tradução (se há texto pronto em `lang`; senão o original), `has_narration` e
+ * `narration_seconds` relativos ao idioma mostrado, `languages[]`, `narration_languages[]` e `audio_available`.
+ * Não filtra (quem filtra é `inLanguage` na consulta); história sem texto em `lang` cai no original (`language` mostra qual).
+ */
+async function localizeStories<T extends LocalizableStory>(tx: Tx, rows: T[], lang?: string): Promise<(T & StoryLanguageInfo)[]> {
+  if (!rows.length) return [];
+  const all = await loadLanguages(tx);
+  const order = new Map(all.map((l) => [l.code, l.sort_order]));
+  const enabled = new Set(all.filter((l) => l.enabled).map((l) => l.code));
+  const byStory = await loadStoryTranslations(tx, rows.map((r) => r.id));
+  return rows.map((row) => {
+    const original = row.original_language;
+    const translations = (byStory.get(row.id) ?? []).filter((t) => row.translated_languages.includes(t.language));
+    const byLang = new Map(translations.map((t) => [t.language, t]));
+    const wanted = lang ?? original;
+    const shown = wanted === original || !byLang.has(wanted) ? original : wanted;
+    const t = shown === original ? undefined : byLang.get(shown);
+
+    const narrated = new Set<string>(row.has_narration ? [original] : []);
+    for (const tr of translations) if (tr.narration_path) narrated.add(tr.language);
+
+    const patch = t
+      ? {
+          title: nonBlank(t.title) ?? row.title,
+          tagline: nonBlank(t.tagline) ?? row.tagline,
+          synopsis: nonBlank(t.synopsis) ?? row.synopsis,
+          cover_alt: nonBlank(t.cover_alt) ?? row.cover_alt,
+          word_count: t.word_count,
+          has_narration: Boolean(t.narration_path),
+          narration_seconds: t.narration_path ? t.narration_seconds : null,
+        }
+      : {};
+    return {
+      ...row,
+      ...patch,
+      language: shown,
+      languages: sortLanguageCodes([original, ...row.translated_languages].filter((c) => enabled.has(c)), order),
+      narration_languages: sortLanguageCodes([...narrated].filter((c) => enabled.has(c)), order),
+      audio_available: narrated.has(wanted),
+    } as T & StoryLanguageInfo;
+  });
+}
+
+/** Idioma de texto que vale para a história: o pedido se for o original ou tiver tradução pronta (metadados, sem o corpo); senão o original. null = história invisível. */
+async function effectiveTextLanguage(tx: Tx, storyId: string, lang?: string): Promise<{ original: string; language: string } | null> {
+  const [story] = await tx.select({ original: stories.original_language }).from(stories).where(eq(stories.id, storyId)).limit(1);
+  if (!story) return null;
+  if (!lang || lang === story.original) return { original: story.original, language: story.original };
+  const [t] = await tx
+    .select({ language: story_translations.language })
+    .from(story_translations)
+    .where(and(eq(story_translations.story_id, storyId), eq(story_translations.language, lang), eq(story_translations.text_ready, true)))
+    .limit(1);
+  return { original: story.original, language: t ? lang : story.original };
 }
 
 /** Quem está lendo, com tudo que a interface precisa para decidir cadeados. Cacheado por request. */
@@ -172,26 +320,44 @@ export function accessFor(
   );
 }
 
-async function loadTags(tx: Tx) {
-  return tx.select().from(tags).orderBy(asc(tags.sort_order));
+/** Nomes traduzidos das tags no idioma `lang` (só os não vazios), por id da tag. */
+async function tagNamesIn(tx: Tx, lang: string | undefined, tagIds?: string[]) {
+  const map = new Map<string, string>();
+  if (!lang || (tagIds && !tagIds.length)) return map;
+  const rows = await tx
+    .select({ tag_id: tag_translations.tag_id, name: tag_translations.name })
+    .from(tag_translations)
+    .where(and(eq(tag_translations.language, lang), tagIds ? inArray(tag_translations.tag_id, tagIds) : undefined));
+  for (const r of rows) if (nonBlank(r.name)) map.set(r.tag_id, r.name);
+  return map;
 }
 
-/** Visitante (anon) não tem permissão de leitura em nenhuma tabela de conteúdo: as leituras devolvem vazio/null sem ir ao banco. */
-export const getTags = cache(async () => ((await getSessionUserId()) ? withSessionDb(loadTags) : []));
+async function loadTags(tx: Tx, lang?: string) {
+  const rows = await tx.select().from(tags).orderBy(asc(tags.sort_order));
+  const names = await tagNamesIn(tx, lang);
+  return rows.map((t) => (names.has(t.id) ? { ...t, name: names.get(t.id)! } : t));
+}
+
+/**
+ * Tags (com o nome no idioma `lang` quando há tradução). Visitante (anon) não tem permissão de leitura em nenhuma
+ * tabela de conteúdo: as leituras devolvem vazio/null sem ir ao banco.
+ */
+export const getTags = cache(async (lang?: string) => ((await getSessionUserId()) ? withSessionDb((tx) => loadTags(tx, lang)) : []));
 
 type TagLite = Pick<TagRow, "slug" | "name" | "kind">;
 
 /** Tags de cada história (substitui o embed `story_tags(tags(...))` do PostgREST). */
-async function tagsByStory(tx: Tx, storyIds: string[]) {
+async function tagsByStory(tx: Tx, storyIds: string[], lang?: string) {
   const map = new Map<string, TagLite[]>();
   if (!storyIds.length) return map;
   const rows = await tx
-    .select({ story_id: story_tags.story_id, slug: tags.slug, name: tags.name, kind: tags.kind })
+    .select({ story_id: story_tags.story_id, tag_id: tags.id, slug: tags.slug, name: tags.name, kind: tags.kind })
     .from(story_tags)
     .innerJoin(tags, eq(tags.id, story_tags.tag_id))
     .where(inArray(story_tags.story_id, storyIds))
     .orderBy(asc(tags.sort_order), asc(tags.slug));
-  for (const { story_id, ...tag } of rows) map.set(story_id, [...(map.get(story_id) ?? []), tag]);
+  const names = await tagNamesIn(tx, lang, [...new Set(rows.map((r) => r.tag_id))]);
+  for (const { story_id, tag_id, ...tag } of rows) map.set(story_id, [...(map.get(story_id) ?? []), { ...tag, name: names.get(tag_id) ?? tag.name }]);
   return map;
 }
 
@@ -250,22 +416,61 @@ function sortCircles<T extends { sort_order: number | null; latest_publish_at: s
   );
 }
 
-/** Resumos visíveis (publicadas com ao menos uma história lançada) entre os ids dados, já ordenados como os círculos. */
-async function visibleSummaries(tx: Tx, ids: string[]) {
+/** Contagens de histórias lançadas por personagem NO idioma `lang` (public.character_story_counts); null sem `lang` (vale a view). */
+async function characterCountsIn(tx: Tx, lang: string | undefined) {
+  if (!lang) return null;
+  const { rows } = await tx.execute<{ character_id: string; published_stories: number | null; protagonist_stories: number | null }>(
+    sql`select character_id, published_stories, protagonist_stories from public.character_story_counts(${lang})`,
+  );
+  return new Map(rows.map((r) => [r.character_id, { published: Number(r.published_stories ?? 0), protagonist: Number(r.protagonist_stories ?? 0) }]));
+}
+
+/** Nome e texto alternativo do avatar no idioma `lang` (só os campos preenchidos na tradução); sem tradução, o original. */
+async function localizeSummaryRows<T extends { id: string; name: string | null; avatar_alt: string | null }>(tx: Tx, rows: T[], lang?: string): Promise<T[]> {
+  if (!lang || !rows.length) return rows;
+  const found = await tx
+    .select({ character_id: character_translations.character_id, name: character_translations.name, avatar_alt: character_translations.avatar_alt })
+    .from(character_translations)
+    .where(and(eq(character_translations.language, lang), inArray(character_translations.character_id, rows.map((r) => r.id))));
+  const byId = new Map(found.map((t) => [t.character_id, t]));
+  return rows.map((r) => {
+    const t = byId.get(r.id);
+    return t ? { ...r, name: nonBlank(t.name) ?? r.name, avatar_alt: nonBlank(t.avatar_alt) ?? r.avatar_alt } : r;
+  });
+}
+
+/**
+ * Resumos visíveis (publicadas com ao menos uma história lançada) entre os ids dados, já ordenados como os círculos.
+ * Com `lang`: "lançada" passa a significar "lançada e com texto neste idioma" e `published_stories` conta só essas.
+ */
+async function visibleSummaries(tx: Tx, ids: string[], lang?: string) {
   if (!ids.length) return [];
+  const counts = await characterCountsIn(tx, lang);
   const rows = await tx
     .select(summaryColumns)
     .from(character_catalog)
-    .where(and(inArray(character_catalog.id, ids), eq(character_catalog.status, "published"), gt(character_catalog.published_stories, 0)));
-  return sortCircles(rows);
+    .where(and(inArray(character_catalog.id, ids), eq(character_catalog.status, "published"), counts ? undefined : gt(character_catalog.published_stories, 0)));
+  const list = counts
+    ? rows.filter((r) => (counts.get(r.id)?.published ?? 0) > 0).map((r) => ({ ...r, published_stories: counts.get(r.id)!.published }))
+    : rows;
+  return localizeSummaryRows(tx, sortCircles(list), lang);
 }
 
-async function loadCharacters(tx: Tx, { origin, protagonistsOnly = false }: { origin?: string; protagonistsOnly?: boolean }) {
-  const conditions: (SQL | undefined)[] = [eq(character_catalog.status, "published"), gt(character_catalog.published_stories, 0)];
-  if (protagonistsOnly) conditions.push(gt(character_catalog.protagonist_stories, 0));
+async function loadCharacters(tx: Tx, { origin, protagonistsOnly = false, lang }: { origin?: string; protagonistsOnly?: boolean; lang?: string }) {
+  const counts = await characterCountsIn(tx, lang);
+  const conditions: (SQL | undefined)[] = [eq(character_catalog.status, "published"), counts ? undefined : gt(character_catalog.published_stories, 0)];
+  if (protagonistsOnly && !counts) conditions.push(gt(character_catalog.protagonist_stories, 0));
   if (origin) conditions.push(arrayContains(character_catalog.origins, [origin.toUpperCase()]));
   const rows = await tx.select(summaryColumns).from(character_catalog).where(and(...conditions));
-  return sortCircles(rows).map(toSummary);
+  const list = counts
+    ? rows
+        .filter((r) => {
+          const c = counts.get(r.id);
+          return (c?.published ?? 0) > 0 && (!protagonistsOnly || (c?.protagonist ?? 0) > 0);
+        })
+        .map((r) => ({ ...r, published_stories: counts.get(r.id)!.published }))
+    : rows;
+  return (await localizeSummaryRows(tx, sortCircles(list), lang)).map(toSummary);
 }
 
 /**
@@ -274,7 +479,7 @@ async function loadCharacters(tx: Tx, { origin, protagonistsOnly = false }: { or
  * história lançada (coluna protagonist_stories da view, que filtra a visibilidade
  * explicitamente, então admin não vê protagonistas de rascunho/agendada).
  */
-export async function getCharacters(opts: { origin?: string; protagonistsOnly?: boolean } = {}): Promise<CharacterSummary[]> {
+export async function getCharacters(opts: { origin?: string; protagonistsOnly?: boolean; lang?: string } = {}): Promise<CharacterSummary[]> {
   if (!(await getSessionUserId())) return [];
   return withSessionDb((tx) => loadCharacters(tx, opts));
 }
@@ -283,10 +488,10 @@ export async function getCharacters(opts: { origin?: string; protagonistsOnly?: 
  * Origens das personagens visíveis, com quantas personagens (círculos) há em cada uma. Mais comuns primeiro.
  * Com `protagonistsOnly` (/descobrir) conta só os mesmos círculos de getCharacters({ protagonistsOnly: true }).
  */
-export async function getOrigins({ protagonistsOnly = false }: { protagonistsOnly?: boolean } = {}): Promise<
+export async function getOrigins({ protagonistsOnly = false, lang }: { protagonistsOnly?: boolean; lang?: string } = {}): Promise<
   { code: string; count: number }[]
 > {
-  const characters = await getCharacters({ protagonistsOnly });
+  const characters = await getCharacters({ protagonistsOnly, lang });
   const counts = new Map<string, number>();
   for (const c of characters) for (const code of c.origins) counts.set(code, (counts.get(code) ?? 0) + 1);
   return [...counts].map(([code, count]) => ({ code, count })).sort((a, b) => b.count - a.count || a.code.localeCompare(b.code));
@@ -309,10 +514,15 @@ export type CatalogFilters = {
   origin?: string;
   /** Slugs de categorias (/buscar, /categoria): basta uma delas (OU dentro do grupo); E com os demais filtros. */
   categories?: string[];
+  /**
+   * Idioma (código de `languages`): só histórias com texto nele (original nele ou tradução pronta); título, sinopse,
+   * tags e elenco vêm no idioma; a busca (`q`) olha o texto do idioma, sem acento. Sem `lang`: tudo, no original.
+   */
+  lang?: string;
 };
 
-/** Personagens do elenco de cada história (só as visíveis), protagonistas primeiro. */
-async function castByStory(tx: Tx, storyIds: string[]) {
+/** Personagens do elenco de cada história (só as visíveis; com `lang`, nomes traduzidos), protagonistas primeiro. */
+async function castByStory(tx: Tx, storyIds: string[], lang?: string) {
   const result = new Map<string, StoryCastMember[]>();
   if (!storyIds.length) return result;
   const links = await tx
@@ -320,7 +530,7 @@ async function castByStory(tx: Tx, storyIds: string[]) {
     .from(story_characters)
     .where(inArray(story_characters.story_id, storyIds));
   const charIds = [...new Set(links.map((l) => l.character_id))];
-  const rows = await visibleSummaries(tx, charIds);
+  const rows = await visibleSummaries(tx, charIds, lang);
   const visible = new Map(rows.map((r, i) => [r.id, { row: r, i }]));
   for (const l of links) {
     const hit = visible.get(l.character_id);
@@ -385,11 +595,25 @@ async function loadCatalog(tx: Tx, viewer: Viewer | null, filters: CatalogFilter
   const conditions: (SQL | undefined)[] = [eq(story_catalog.status, "published"), lte(story_catalog.publish_at, new Date().toISOString())];
   if (filters.freeNow) conditions.push(eq(story_catalog.is_free_now, true));
   if (filters.alwaysFree) conditions.push(eq(story_catalog.always_free, true));
+  conditions.push(inLanguage(filters.lang));
   if (filters.q) {
     const term = stripControlChars(filters.q).replace(/[%_,()\\]/g, " ").trim();
     if (term) {
       const pattern = `%${term}%`;
-      conditions.push(or(ilike(story_catalog.title, pattern), ilike(story_catalog.synopsis, pattern), ilike(story_catalog.tagline, pattern)));
+      // Sem acento nem caixa: "coracao" acha "coração". Original: colunas da história; tradução: as do idioma (campo vazio = o original).
+      const like = (col: SQL | AnyColumn) => sql`extensions.unaccent(${col}) ilike extensions.unaccent(${pattern})`;
+      const original = or(like(story_catalog.title), like(story_catalog.synopsis), like(story_catalog.tagline));
+      conditions.push(
+        filters.lang
+          ? sql`(case when ${story_catalog.original_language} = ${filters.lang} then ${original} else exists (
+              select 1 from public.story_translations t
+              where t.story_id = ${story_catalog.id} and t.language = ${filters.lang} and t.text_ready
+                and (${like(sql`coalesce(nullif(btrim(t.title), ''), ${story_catalog.title})`)}
+                  or ${like(sql`coalesce(nullif(btrim(t.synopsis), ''), ${story_catalog.synopsis})`)}
+                  or ${like(sql`coalesce(nullif(btrim(t.tagline), ''), ${story_catalog.tagline}, '')`)})
+            ) end)`
+          : original,
+      );
     }
   }
 
@@ -406,8 +630,8 @@ async function loadCatalog(tx: Tx, viewer: Viewer | null, filters: CatalogFilter
     .where(and(...conditions))
     .orderBy(desc(story_catalog.featured), desc(story_catalog.publish_at));
 
-  const tagMap = await tagsByStory(tx, rows.map((r) => r.id));
-  let list = rows.map((story) => ({ ...story, tags: tagMap.get(story.id) ?? [] }));
+  const tagMap = await tagsByStory(tx, rows.map((r) => r.id), filters.lang);
+  let list = (await localizeStories(tx, rows, filters.lang)).map((story) => ({ ...story, tags: tagMap.get(story.id) ?? [] }));
 
   if (filters.tags?.length) {
     const allTags = await loadTags(tx);
@@ -421,13 +645,15 @@ async function loadCatalog(tx: Tx, viewer: Viewer | null, filters: CatalogFilter
     list = list.filter((s) => [...byKind.values()].every((wanted) => s.tags.some((t) => wanted.has(t.slug))));
   }
 
-  const cast = await castByStory(tx, list.map((s) => s.id));
+  const cast = await castByStory(tx, list.map((s) => s.id), filters.lang);
   return list.map((s) => ({ ...s, cast: (cast.get(s.id) ?? []) as CharacterSummary[], access: accessFor(viewer, s) }));
 }
 
 /**
  * Catálogo lançado (publicada e publish_at <= agora) com tags, elenco e o acesso da pessoa (`access`).
  * Filtros por tag são "E" entre tipos diferentes e "OU" dentro do mesmo tipo. Admin também só vê lançadas aqui.
+ * Com `filters.lang`, só histórias com texto naquele idioma, já traduzidas (ver CatalogFilters.lang e StoryLanguageInfo:
+ * `language`, `languages[]`, `narration_languages[]`, `has_narration` e `audio_available` relativos ao idioma).
  */
 export async function getCatalog(filters: CatalogFilters = {}, only?: { storyIds: string[] }) {
   const viewer = await getViewer();
@@ -441,23 +667,30 @@ export type CatalogStory = Awaited<ReturnType<typeof loadCatalog>>[number];
  * Página da história: metadados, tags, elenco e o acesso da pessoa. null quando ela não enxerga
  * (rascunho/agendada para leitoras; admin vê tudo). O texto vem de getStoryReading.
  * Cacheado por request (a página e o generateMetadata chamam os dois).
+ *
+ * Com `lang`: textos da tradução quando há texto pronto nele. A página NÃO some se a história não existe nesse idioma
+ * (link compartilhado, biblioteca): cai no original, e `language` diz qual idioma veio (`isFallback` = difere do pedido).
+ * `story.languages` / `story.narration_languages` alimentam os chips "Também disponível em" e o menu de áudio.
  */
-export const getStoryBySlug = cache(async (rawSlug: string) => {
+export const getStoryBySlug = cache(async (rawSlug: string, lang?: string) => {
   const slug = stripControlChars(rawSlug);
   const viewer = await getViewer();
   if (!viewer) return null;
   return withViewer(viewer.id, async (tx) => {
-    const [story] = await tx.select().from(story_catalog).where(eq(story_catalog.slug, slug)).limit(1);
-    if (!story) return null;
+    const [row] = await tx.select().from(story_catalog).where(eq(story_catalog.slug, slug)).limit(1);
+    if (!row) return null;
+    const [story] = await localizeStories(tx, [row], lang);
 
-    const cast = await castByStory(tx, [story.id]);
-    const tagMap = await tagsByStory(tx, [story.id]);
+    const cast = await castByStory(tx, [story.id], story.language);
+    const tagMap = await tagsByStory(tx, [story.id], story.language);
     const kindOrder = { representation: 0, style: 1, intensity: 2 } as const;
     const access = accessFor(viewer, story);
     // Fração do texto completo que a amostra cobre (para mostrar o progresso relativo à amostra).
     let sampleRatio: number | null = null;
     if (access.level === "sample") {
-      const ratio = Number((await tx.execute<{ sample_ratio: number }>(sql`select sample_ratio from public.story_sample(${story.id}::uuid)`)).rows[0]?.sample_ratio ?? 0);
+      const ratio = Number(
+        (await tx.execute<{ sample_ratio: number }>(sql`select sample_ratio from public.story_sample(${story.id}::uuid, ${story.language}::text)`)).rows[0]?.sample_ratio ?? 0,
+      );
       sampleRatio = ratio > 0 ? ratio : null;
     }
     return {
@@ -465,8 +698,12 @@ export const getStoryBySlug = cache(async (rawSlug: string) => {
       tags: (tagMap.get(story.id) ?? []).sort((a, b) => kindOrder[a.kind] - kindOrder[b.kind]),
       cast: cast.get(story.id) ?? [],
       access,
-      /** Só quando `access.level === "sample"`: fração (0–1) do texto completo coberta pela amostra; senão null. */
+      /** Só quando `access.level === "sample"`: fração (0–1) do texto completo coberta pela amostra (no idioma mostrado); senão null. */
       sampleRatio,
+      /** Idioma em que o texto veio (o pedido, se há texto nele; senão o original). */
+      language: story.language,
+      /** O idioma pedido não tem texto nesta história: veio o original. */
+      isFallback: Boolean(lang && lang !== story.language),
     };
   });
 });
@@ -494,31 +731,53 @@ export function readerAssetKind(kind: StoryAssetRow["kind"]): ResolvedStoryAsset
  */
 export type InlineImageRow = { asset_id: string; source: "text" | "listen"; paragraph: number; intimate: boolean; path: string | null; locked: boolean };
 
+/** Uma narração da história (a do original ou a de uma tradução) com os tempos por parágrafo DELA. */
+export type StoryNarration = {
+  language: string;
+  path: string;
+  seconds: number | null;
+  /** Segundos em que cada parágrafo começa nesta narração (traduções: `story_translation_contents.paragraph_seconds`; original: dentro de listen_plan). */
+  paragraphSeconds: number[] | null;
+};
+
 /** O que o banco entrega para a pessoa sobre o texto de uma história (antes de assinar URLs de mídia). */
 export type StoryTextFromDb =
   | {
       mode: "full";
-      content: { body: string; main_scene: unknown; listen_plan: unknown; ambient_plan: unknown };
+      /** `body` = o texto que a pessoa lê (no idioma `language`); `originalBody` = o do idioma original (estrutura: marcadores, planos por índice de parágrafo). */
+      content: { body: string; originalBody: string; main_scene: unknown; listen_plan: unknown; ambient_plan: unknown };
+      /** Idioma do `body` (o pedido, se há texto pronto nele; senão o original) e o idioma original da história. */
+      language: string;
+      originalLanguage: string;
       assets: StoryAssetRow[];
+      /** Narração do original (compatibilidade); as de todos os idiomas estão em `narrations`. */
       story: { narration_path: string | null; narration_seconds: number | null } | null;
+      /** Narrações existentes (original + traduções), na ordem: original primeiro. */
+      narrations: StoryNarration[];
       inline: InlineImageRow[];
     }
-  | { mode: "sample"; sample: string; ratio: number; inline: InlineImageRow[] };
+  | { mode: "sample"; sample: string; ratio: number; language: string; originalLanguage: string; inline: InlineImageRow[] };
 
-/** Imagens no meio do texto que o banco libera para a pessoa da transação (RLS/papel dela). */
-async function readInlineImages(tx: Tx, storyId: string): Promise<InlineImageRow[]> {
+/** Imagens no meio do texto que o banco libera para a pessoa da transação (RLS/papel dela), com a amostra do idioma. */
+async function readInlineImages(tx: Tx, storyId: string, lang?: string): Promise<InlineImageRow[]> {
   const { rows } = await tx.execute<InlineImageRow>(
-    sql`select asset_id, source, paragraph, intimate, path, locked from public.story_inline_images(${storyId}::uuid)`,
+    sql`select asset_id, source, paragraph, intimate, path, locked from public.story_inline_images(${storyId}::uuid, ${lang ?? null}::text)`,
   );
   return rows.map((r) => ({ ...r, asset_id: String(r.asset_id).toLowerCase(), paragraph: Number(r.paragraph) }));
 }
 
+const isSecondsList = (v: unknown): v is number[] => Array.isArray(v) && v.length > 0 && v.every((n) => typeof n === "number" && Number.isFinite(n));
+
 /**
- * Lê do banco, sob o RLS de `userId`, o texto que a pessoa pode ver: completo (RLS de story_contents) ou, se não,
- * a amostra (função story_sample). null = nada (visitante, não lançada). Separado de getStoryReading para
- * que a regra de acesso seja testável sem Storage.
+ * Lê do banco, sob o RLS de `userId`, o texto que a pessoa pode ver: completo (RLS de story_contents e de
+ * story_translation_contents) ou, se não, a amostra do idioma (função story_sample). null = nada (visitante, não
+ * lançada). Separado de getStoryReading para que a regra de acesso seja testável sem Storage.
+ * `lang`: idioma pedido (sem tradução pronta, cai no original; `language` diz qual veio). Sem `lang`, o original.
  */
-export async function readStoryTextFromDb(tx: Tx, storyId: string): Promise<StoryTextFromDb | null> {
+export async function readStoryTextFromDb(tx: Tx, storyId: string, lang?: string): Promise<StoryTextFromDb | null> {
+  const effective = await effectiveTextLanguage(tx, storyId, lang);
+  if (!effective) return null;
+  const { original, language } = effective;
   const [content] = await tx
     .select({ body: story_contents.body, main_scene: story_contents.main_scene, listen_plan: story_contents.listen_plan, ambient_plan: story_contents.ambient_plan })
     .from(story_contents)
@@ -531,14 +790,52 @@ export async function readStoryTextFromDb(tx: Tx, storyId: string): Promise<Stor
       .from(stories)
       .where(eq(stories.id, storyId))
       .limit(1);
-    return { mode: "full", content, assets, story: story ?? null, inline: await readInlineImages(tx, storyId) };
+
+    // Corpo traduzido e tempos de cada narração (RLS: só com acesso completo, que é onde estamos).
+    const translated = await tx
+      .select({ language: story_translation_contents.language, body: story_translation_contents.body, paragraph_seconds: story_translation_contents.paragraph_seconds })
+      .from(story_translation_contents)
+      .where(eq(story_translation_contents.story_id, storyId));
+    const trMeta = await tx
+      .select({ language: story_translations.language, narration_path: story_translations.narration_path, narration_seconds: story_translations.narration_seconds })
+      .from(story_translations)
+      .where(eq(story_translations.story_id, storyId));
+    const translatedBody = language === original ? null : translated.find((t) => t.language === language)?.body;
+    const body = translatedBody?.trim() ? translatedBody : content.body;
+    const shown = body === translatedBody ? language : original;
+
+    const narrations: StoryNarration[] = [];
+    if (story?.narration_path) {
+      const plan = content.listen_plan as { paragraphSeconds?: unknown } | null;
+      narrations.push({
+        language: original,
+        path: story.narration_path,
+        seconds: story.narration_seconds ?? null,
+        paragraphSeconds: isSecondsList(plan?.paragraphSeconds) ? plan.paragraphSeconds : null,
+      });
+    }
+    for (const m of trMeta) {
+      if (!m.narration_path) continue;
+      const seconds = translated.find((t) => t.language === m.language)?.paragraph_seconds;
+      narrations.push({ language: m.language, path: m.narration_path, seconds: m.narration_seconds ?? null, paragraphSeconds: isSecondsList(seconds) ? seconds : null });
+    }
+    return {
+      mode: "full",
+      content: { ...content, body, originalBody: content.body },
+      language: shown,
+      originalLanguage: original,
+      assets,
+      story: story ?? null,
+      narrations,
+      inline: await readInlineImages(tx, storyId, shown),
+    };
   }
   const { rows } = await tx.execute<{ sample: string | null; sample_ratio: number }>(
-    sql`select sample, sample_ratio from public.story_sample(${storyId}::uuid)`,
+    sql`select sample, sample_ratio from public.story_sample(${storyId}::uuid, ${language}::text)`,
   );
   const row = rows[0];
   if (!row) return null;
-  return { mode: "sample", sample: row.sample ?? "", ratio: Number(row.sample_ratio ?? 0), inline: await readInlineImages(tx, storyId) };
+  return { mode: "sample", sample: row.sample ?? "", ratio: Number(row.sample_ratio ?? 0), language, originalLanguage: original, inline: await readInlineImages(tx, storyId, language) };
 }
 
 /**
@@ -573,34 +870,54 @@ export function toInlineImages(rows: readonly InlineImageRow[], signed: Readonly
 
 /**
  * URLs assinadas (S3) de `story-media` para a pessoa da sessão. O acesso é checado no banco ANTES de assinar
- * (`can_read_story_media` sob o papel dela; ver `lib/story-media.ts`): sem acesso completo, nada é devolvido.
+ * (`readable_story_media` sob o papel dela; ver `lib/story-media.ts`): sem acesso completo, nada é devolvido.
+ * `lang`: idioma do texto em tela (a amostra grátis, que decide quais imagens saem, é calculada por idioma).
  */
-async function signStoryMedia(paths: string[], ttl = SIGNED_URL_TTL_SECONDS): Promise<Map<string, string>> {
+async function signStoryMedia(paths: string[], ttl = SIGNED_URL_TTL_SECONDS, lang?: string): Promise<Map<string, string>> {
   if (!paths.length) return new Map();
-  return signStoryMediaFor(await getSessionUserId(), paths, ttl);
+  return signStoryMediaFor(await getSessionUserId(), paths, ttl, lang);
 }
 
 /**
- * O que a pessoa pode ler/ouvir agora. O banco decide (RLS em story_contents + story_sample + Storage):
+ * O que a pessoa pode ler/ouvir agora. O banco decide (RLS em story_contents/story_translation_contents + story_sample + Storage):
  *  - "full": texto completo, mídias (URLs assinadas por 1h), narração, som ambiente, música da cena e onde a
  *    cena íntima principal começa/termina (parágrafos e segundos da narração);
- *  - "sample": amostra (~25%, sem áudio) e `ratio` = fração do texto completo que ela cobre; só as imagens comuns
- *    (não íntimas) que caem dentro dela, em `inlineImages`;
+ *  - "sample": amostra (~25% do texto do idioma, sem áudio) e `ratio` = fração do texto completo que ela cobre; só as
+ *    imagens comuns (não íntimas) que caem dentro dela, em `inlineImages`;
  *  - null: não pode ler nada (não lançada, sem conta).
  * Se a interface achava "full" mas o banco negou (ex.: grátis do mês acabou agora), cai para a amostra.
+ *
+ * Idiomas: `lang` = idioma do TEXTO (sem tradução pronta, cai no original; `language` diz qual veio). `audioLang` =
+ * idioma da NARRAÇÃO (padrão: o do texto); a narração de qualquer idioma toca com o texto de outro, porque os blocos são
+ * alinhados 1:1 (imagens, cena principal e ambiente seguem por índice de parágrafo; só os segundos são da narração tocada).
+ * Sem narração no `audioLang`, `narrationUrl` vem null (a interface mostra "Áudio não disponível no seu idioma").
  */
-export async function getStoryReading(storyId: string): Promise<StoryReading | null> {
+export async function getStoryReading(storyId: string, lang?: string, audioLang?: string): Promise<StoryReading | null> {
   if (!(await getSessionUserId())) return null;
-  const fromDb = await withSessionDb((tx) => readStoryTextFromDb(tx, storyId));
+  const fromDb = await withSessionDb((tx) => readStoryTextFromDb(tx, storyId, lang));
   if (!fromDb) return null;
   if (fromDb.mode === "sample") {
     // Amostra: só as imagens comuns dentro dela ganham URL (o banco confere de novo ao assinar); íntimas vêm trancadas.
-    const signedSample = await signStoryMedia(fromDb.inline.flatMap((r) => (r.path && !r.locked ? [r.path] : [])));
-    return { mode: "sample", body: fromDb.sample, ratio: fromDb.ratio, inlineImages: toInlineImages(fromDb.inline, signedSample) };
+    const signedSample = await signStoryMedia(
+      fromDb.inline.flatMap((r) => (r.path && !r.locked ? [r.path] : [])),
+      undefined,
+      fromDb.language,
+    );
+    return {
+      mode: "sample",
+      body: fromDb.sample,
+      ratio: fromDb.ratio,
+      language: fromDb.language,
+      originalLanguage: fromDb.originalLanguage,
+      inlineImages: toInlineImages(fromDb.inline, signedSample),
+    };
   }
 
-  const { content, assets, story } = fromDb;
-  const signed = await signStoryMedia([...assets.map((a) => a.path), ...(story?.narration_path ? [story.narration_path] : [])]);
+  const { content, assets, narrations } = fromDb;
+  const original = fromDb.originalLanguage;
+  // Narração escolhida: a do `audioLang` (padrão, o idioma do texto). O resto das narrações só aparece em `narrationLanguages`.
+  const audio = narrations.find((n) => n.language === (audioLang ?? fromDb.language)) ?? null;
+  const signed = await signStoryMedia([...assets.map((a) => a.path), ...(audio ? [audio.path] : [])], undefined, fromDb.language);
   const urlFor = (path: string) => signed.get(path) ?? null;
 
   const resolved: Record<string, ResolvedStoryAsset> = {};
@@ -610,31 +927,59 @@ export async function getStoryReading(storyId: string): Promise<StoryReading | n
     // faixas do ambiente por trecho vão em `ambientTracks`.
     if (url && a.kind !== "music" && a.kind !== "listen_image" && a.kind !== "ambient_scene") resolved[a.id] = { kind: readerAssetKind(a.kind), url, caption: a.caption, ...(a.kind === "intimate_image" ? { intimate: true } : {}) };
   }
+  // Estrutura (marcadores, âncoras, planos por índice de parágrafo) sempre pelo texto ORIGINAL: os blocos da tradução são
+  // alinhados 1:1, então os mesmos índices valem no texto em tela. Só os segundos vêm da narração escolhida.
+  const structure = content.originalBody;
+  const audioIsOriginal = audio?.language === original;
+  const listenPlan =
+    audio && !audioIsOriginal
+      ? { ...(content.listen_plan && typeof content.listen_plan === "object" ? (content.listen_plan as object) : {}), paragraphSeconds: audio.paragraphSeconds, estimated: false }
+      : content.listen_plan;
+  const narrationSeconds = audio ? audio.seconds : null;
+
   const ambient = assets.find((a) => a.kind === "ambient");
   const ambientTracks = readerAmbientTracks({
     plan: content.ambient_plan,
-    body: content.body,
-    listenPlan: content.listen_plan,
-    narrationSeconds: story?.narration_path ? (story.narration_seconds ?? null) : null,
+    body: structure,
+    listenPlan,
+    narrationSeconds,
     sceneUrls: new Map(assets.flatMap((a) => (a.kind === "ambient_scene" && urlFor(a.path) ? [[a.id.toLowerCase(), urlFor(a.path)!] as const] : []))),
   });
   const music = assets.filter((a) => a.kind === "music").sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+
+  const paragraphs = storyParagraphs(structure);
+  let mainScene = resolveMainScene(content.main_scene, paragraphs, audioIsOriginal ? audio?.path : null);
+  if (mainScene && audio && !audioIsOriginal) {
+    // A marcação gravada tem os segundos da narração original: com outra narração, saem dos tempos dela.
+    const timing = paragraphTiming(parseListenPlan(listenPlan), paragraphs, audio.seconds);
+    const start = timing.paragraphSeconds?.[mainScene.startParagraph] ?? null;
+    const end = timing.paragraphSeconds?.[mainScene.endParagraph + 1] ?? audio.seconds ?? null;
+    if (start !== null && end !== null && end >= start) mainScene = { ...mainScene, startSeconds: start, endSeconds: end, estimated: timing.estimated };
+  }
+
+  const known = await getLanguages();
+  const enabled = new Set(known.filter((l) => l.enabled).map((l) => l.code));
+  const order = new Map(known.map((l) => [l.code, l.sort_order]));
   return {
     mode: "full",
     body: content.body,
+    language: fromDb.language,
+    originalLanguage: original,
     assets: resolved,
-    intimateImages: orderIntimateImages(content.body, resolved),
-    narrationUrl: story?.narration_path ? urlFor(story.narration_path) : null,
-    narrationSeconds: story?.narration_seconds ?? null,
+    intimateImages: orderIntimateImages(structure, resolved),
+    narrationUrl: audio ? urlFor(audio.path) : null,
+    narrationSeconds: audio?.seconds ?? null,
+    audioLanguage: audio?.language ?? null,
+    narrationLanguages: sortLanguageCodes(narrations.map((n) => n.language).filter((c) => enabled.has(c)), order),
     ambientUrl: ambient ? urlFor(ambient.path) : null,
     ambientTracks,
     musicUrl: music ? urlFor(music.path) : null,
-    mainScene: resolveMainScene(content.main_scene, storyParagraphs(content.body), story?.narration_path),
+    mainScene,
     listen: buildListenReading({
-      body: content.body,
+      body: structure,
       assets: new Map(assets.flatMap((a) => (urlFor(a.path) ? [[a.id.toLowerCase(), { url: urlFor(a.path)!, kind: a.kind }] as const] : []))),
-      listenPlan: content.listen_plan,
-      narrationSeconds: story?.narration_path ? (story.narration_seconds ?? null) : null,
+      listenPlan,
+      narrationSeconds,
     }),
     inlineImages: toInlineImages(fromDb.inline, signed),
   };
@@ -662,12 +1007,21 @@ export function readerAmbientTracks(o: { plan: unknown; body: string; listenPlan
 export type StoryReading =
   | {
       mode: "full";
+      /** O texto que a pessoa lê, no idioma `language`. */
       body: string;
+      /** Idioma do `body` (o pedido, se há texto pronto nele; senão o original) e o idioma original da história. */
+      language: string;
+      originalLanguage: string;
       assets: Record<string, ResolvedStoryAsset>;
       /** Imagens íntimas na ordem do texto (as mesmas de `assets` com intimate: true), com a posição. */
       intimateImages: ReaderIntimateImage[];
+      /** URL assinada da narração do `audioLanguage`; null quando não há narração nesse idioma. */
       narrationUrl: string | null;
       narrationSeconds: number | null;
+      /** Idioma da narração entregue em `narrationUrl` (null = não há). Pode diferir de `language` quando a pessoa escolheu outro. */
+      audioLanguage: string | null;
+      /** Idiomas ATIVOS com narração (menu de áudio), na ordem de `languages.sort_order`; independe de qual está tocando. */
+      narrationLanguages: string[];
       ambientUrl: string | null;
       /**
        * Som ambiente por trecho da história (decisão dez/2026): uma faixa em loop para cada trecho, na ordem do texto,
@@ -700,15 +1054,19 @@ export type StoryReading =
     }
   | {
       mode: "sample";
+      /** Amostra (~25%) do texto no idioma `language`. */
       body: string;
+      /** Idioma do `body` e idioma original da história. */
+      language: string;
+      originalLanguage: string;
       ratio: number;
       /** Imagens dentro da amostra: comuns com URL; íntimas trancadas (url null, locked true). Ver InlineImage. */
       inlineImages: InlineImage[];
     };
 
-/** Grátis do mês vigente (com tags e elenco), ou null. */
-export async function getCurrentFreeStory(): Promise<CatalogStory | null> {
-  const [story] = await getCatalog({ freeNow: true });
+/** Grátis do mês vigente (com tags e elenco), ou null. Com `lang`, só se ela tem texto neste idioma. */
+export async function getCurrentFreeStory(lang?: string): Promise<CatalogStory | null> {
+  const [story] = await getCatalog({ freeNow: true, lang });
   return story ?? null;
 }
 
@@ -722,29 +1080,36 @@ export type CharacterDetail = CharacterSummary & {
  * Página da personagem. Devolve null quando a leitora não pode ver (rascunho ou sem história lançada);
  * admin enxerga também rascunhos. `stories` em ordem de lançamento (inclui as do casal de que ela faz parte).
  */
-export async function getCharacterBySlug(rawSlug: string) {
+export async function getCharacterBySlug(rawSlug: string, lang?: string) {
   const slug = stripControlChars(rawSlug);
   const viewer = await getViewer();
   if (!viewer) return null;
   return withViewer(viewer.id, async (tx) => {
     const [row] = await tx.select().from(character_catalog).where(eq(character_catalog.slug, slug)).limit(1);
     if (!row) return null;
-    if (!viewer.isAdmin && (row.status !== "published" || !(row.published_stories! > 0))) return null;
+    // Com `lang`, "tem história lançada" passa a ser "tem história lançada com texto neste idioma".
+    const counts = await characterCountsIn(tx, lang);
+    const released = counts ? (counts.get(row.id)?.published ?? 0) : (row.published_stories ?? 0);
+    if (!viewer.isAdmin && (row.status !== "published" || !(released > 0))) return null;
 
+    const [localized] = await localizeSummaryRows(tx, [{ id: row.id, name: row.name, avatar_alt: row.avatar_alt }], lang);
+    const [bioRow] = lang
+      ? await tx.select({ bio: character_translations.bio }).from(character_translations).where(and(eq(character_translations.character_id, row.id), eq(character_translations.language, lang))).limit(1)
+      : [];
     const character: CharacterDetail = {
-      ...toSummary(row),
+      ...toSummary({ ...row, name: localized.name, avatar_alt: localized.avatar_alt, published_stories: released }),
       origin_country: row.origin_country,
       age: row.age,
-      bio: row.bio ?? "",
+      bio: nonBlank(bioRow?.bio) ?? row.bio ?? "",
     };
 
     const memberLinks = await tx.select({ member_id: character_members.member_id }).from(character_members).where(eq(character_members.couple_id, row.id));
     const coupleLinks = await tx.select({ couple_id: character_members.couple_id }).from(character_members).where(eq(character_members.member_id, row.id));
     const relatedIds = [...memberLinks.map((m) => m.member_id), ...coupleLinks.map((m) => m.couple_id)];
-    const related = new Map((await visibleSummaries(tx, relatedIds)).map((r) => [r.id, toSummary(r)]));
+    const related = new Map((await visibleSummaries(tx, relatedIds, lang)).map((r) => [r.id, toSummary(r)]));
 
     const storyIds = [...((await storyIdsByCharacter(tx, [row.id])).get(row.id) ?? [])];
-    const list = (await loadCatalog(tx, viewer, {}, { storyIds })).sort((a, b) => (a.publish_at ?? "").localeCompare(b.publish_at ?? ""));
+    const list = (await loadCatalog(tx, viewer, { lang }, { storyIds })).sort((a, b) => (a.publish_at ?? "").localeCompare(b.publish_at ?? ""));
 
     const [follow] = await tx
       .select({ character_id: character_follows.character_id })
@@ -763,7 +1128,7 @@ export async function getCharacterBySlug(rawSlug: string) {
   });
 }
 
-async function loadFollowedCharacters(tx: Tx, userId: string): Promise<CharacterSummary[]> {
+async function loadFollowedCharacters(tx: Tx, userId: string, lang?: string): Promise<CharacterSummary[]> {
   const follows = await tx
     .select({ character_id: character_follows.character_id, created_at: character_follows.created_at })
     .from(character_follows)
@@ -771,15 +1136,15 @@ async function loadFollowedCharacters(tx: Tx, userId: string): Promise<Character
     .orderBy(desc(character_follows.created_at));
   const ids = follows.map((f) => f.character_id);
   if (!ids.length) return [];
-  const byId = new Map((await visibleSummaries(tx, ids)).map((r) => [r.id, toSummary(r)]));
+  const byId = new Map((await visibleSummaries(tx, ids, lang)).map((r) => [r.id, toSummary(r)]));
   return ids.flatMap((id) => byId.get(id) ?? []);
 }
 
-/** Personagens que a pessoa segue (só as ainda visíveis), mais recentes primeiro. */
-export async function getFollowedCharacters(): Promise<CharacterSummary[]> {
+/** Personagens que a pessoa segue (só as ainda visíveis; com `lang`, só as com história neste idioma), mais recentes primeiro. */
+export async function getFollowedCharacters(lang?: string): Promise<CharacterSummary[]> {
   const viewer = await getViewer();
   if (!viewer) return [];
-  return withViewer(viewer.id, (tx) => loadFollowedCharacters(tx, viewer.id));
+  return withViewer(viewer.id, (tx) => loadFollowedCharacters(tx, viewer.id, lang));
 }
 
 export const NEWS_WINDOW_DAYS = 14;
@@ -788,16 +1153,16 @@ export const NEWS_WINDOW_DAYS = 14;
  * Novidades de quem a pessoa segue: histórias dessas personagens (e dos casais delas) lançadas nos
  * últimos 14 dias (agendadas não aparecem). Mais recentes primeiro; `because` diz quais seguidas explicam a história.
  */
-export async function getFollowedCharactersNews(now = new Date()): Promise<{ story: CatalogStory; because: CharacterSummary[] }[]> {
+export async function getFollowedCharactersNews(now = new Date(), lang?: string): Promise<{ story: CatalogStory; because: CharacterSummary[] }[]> {
   const viewer = await getViewer();
   if (!viewer) return [];
   return withViewer(viewer.id, async (tx) => {
-    const followed = await loadFollowedCharacters(tx, viewer.id);
+    const followed = await loadFollowedCharacters(tx, viewer.id, lang);
     if (!followed.length) return [];
     const byCharacter = await storyIdsByCharacter(tx, followed.map((c) => c.id));
     const allIds = [...new Set([...byCharacter.values()].flatMap((set) => [...set]))];
     const since = now.getTime() - NEWS_WINDOW_DAYS * 24 * 3600_000;
-    const list = (await loadCatalog(tx, viewer, {}, { storyIds: allIds })).filter((s) => s.publish_at && new Date(s.publish_at).getTime() >= since);
+    const list = (await loadCatalog(tx, viewer, { lang }, { storyIds: allIds })).filter((s) => s.publish_at && new Date(s.publish_at).getTime() >= since);
     return list
       .sort((a, b) => b.publish_at!.localeCompare(a.publish_at!))
       .map((story) => ({ story, because: followed.filter((c) => byCharacter.get(c.id)?.has(story.id)) }));
@@ -837,20 +1202,46 @@ function toCategorySummary(row: CategoryCatalogRow): CategorySummary {
   };
 }
 
+/** Histórias lançadas por categoria NO idioma `lang` (public.category_story_counts); null sem `lang` (vale a view). */
+async function categoryCountsIn(tx: Tx, lang: string | undefined) {
+  if (!lang) return null;
+  const { rows } = await tx.execute<{ category_id: string; published_stories: number | null }>(
+    sql`select category_id, published_stories from public.category_story_counts(${lang})`,
+  );
+  return new Map(rows.map((r) => [r.category_id, Number(r.published_stories ?? 0)]));
+}
+
+/** Nome, descrição e texto alternativo da capa no idioma `lang` (campos vazios caem no original). */
+async function localizeCategories<T extends { id: string; name: string; description: string; cover_alt: string | null }>(tx: Tx, rows: T[], lang?: string): Promise<T[]> {
+  if (!lang || !rows.length) return rows;
+  const found = await tx
+    .select()
+    .from(category_translations)
+    .where(and(eq(category_translations.language, lang), inArray(category_translations.category_id, rows.map((r) => r.id))));
+  const byId = new Map(found.map((t) => [t.category_id, t]));
+  return rows.map((r) => {
+    const t = byId.get(r.id);
+    return t ? { ...r, name: nonBlank(t.name) ?? r.name, description: nonBlank(t.description) ?? r.description, cover_alt: nonBlank(t.cover_alt) ?? r.cover_alt } : r;
+  });
+}
+
 /**
  * Categorias que as leitoras veem (prateleira "Explorar por tema"): publicadas e com ao menos uma história lançada,
  * na ordem do admin (sort_order, depois nome). Visitante sem login: [].
+ * Com `lang`: só as que têm história com texto neste idioma (`published_stories` conta só essas) e nome/descrição traduzidos.
  */
-export async function getCategories(): Promise<CategorySummary[]> {
+export async function getCategories(lang?: string): Promise<CategorySummary[]> {
   if (!(await getSessionUserId())) return [];
-  const rows = await withSessionDb((tx) =>
-    tx
+  return withSessionDb(async (tx) => {
+    const counts = await categoryCountsIn(tx, lang);
+    const rows = await tx
       .select()
       .from(category_catalog)
-      .where(and(eq(category_catalog.published, true), gt(category_catalog.published_stories, 0)))
-      .orderBy(asc(category_catalog.sort_order), asc(category_catalog.name)),
-  );
-  return rows.map(toCategorySummary);
+      .where(and(eq(category_catalog.published, true), counts ? undefined : gt(category_catalog.published_stories, 0)))
+      .orderBy(asc(category_catalog.sort_order), asc(category_catalog.name));
+    const list = counts ? rows.filter((r) => (counts.get(r.id) ?? 0) > 0).map((r) => ({ ...r, published_stories: counts.get(r.id)! })) : rows;
+    return localizeCategories(tx, list.map(toCategorySummary), lang);
+  });
 }
 
 /**
@@ -858,17 +1249,20 @@ export async function getCategories(): Promise<CategorySummary[]> {
  * `access`, tags e elenco; mais em destaque/recentes primeiro). null quando a leitora não pode ver (não publicada ou
  * sem história lançada); admin enxerga também rascunhos (mas as histórias seguem só as lançadas).
  */
-export async function getCategoryBySlug(rawSlug: string): Promise<{ category: CategoryDetail; stories: CatalogStory[] } | null> {
+export async function getCategoryBySlug(rawSlug: string, lang?: string): Promise<{ category: CategoryDetail; stories: CatalogStory[] } | null> {
   const slug = stripControlChars(rawSlug);
   const viewer = await getViewer();
   if (!viewer) return null;
   return withViewer(viewer.id, async (tx) => {
     const [row] = await tx.select().from(category_catalog).where(eq(category_catalog.slug, slug)).limit(1);
     if (!row) return null;
-    if (!viewer.isAdmin && (!row.published || !((row.published_stories ?? 0) > 0))) return null;
+    const counts = await categoryCountsIn(tx, lang);
+    const released = counts ? (counts.get(row.id) ?? 0) : (row.published_stories ?? 0);
+    if (!viewer.isAdmin && (!row.published || !(released > 0))) return null;
     const links = await tx.select({ story_id: story_categories.story_id }).from(story_categories).where(eq(story_categories.category_id, row.id));
-    const list = await loadCatalog(tx, viewer, {}, { storyIds: links.map((l) => l.story_id) });
-    return { category: { ...toCategorySummary(row), published: row.published }, stories: list };
+    const list = await loadCatalog(tx, viewer, { lang }, { storyIds: links.map((l) => l.story_id) });
+    const [category] = await localizeCategories(tx, [{ ...toCategorySummary(row), published_stories: released }], lang);
+    return { category: { ...category, published: row.published }, stories: list };
   });
 }
 
@@ -888,19 +1282,40 @@ export type SeriesSummary = {
 
 type SeriesCatalogRow = InferSelectViewModel<typeof series_catalog>;
 
-async function toSeriesSummaries(tx: Tx, rows: SeriesCatalogRow[]): Promise<SeriesSummary[]> {
+/** Histórias lançadas por série NO idioma `lang` (public.series_story_counts); null sem `lang` (vale a view). */
+async function seriesCountsIn(tx: Tx, lang: string | undefined) {
+  if (!lang) return null;
+  const { rows } = await tx.execute<{ series_id: string; published_stories: number | null }>(
+    sql`select series_id, published_stories from public.series_story_counts(${lang})`,
+  );
+  return new Map(rows.map((r) => [r.series_id, Number(r.published_stories ?? 0)]));
+}
+
+/** Resumos de série; com `lang`: título/sinopse/alt traduzidos, `published_stories` só das com texto no idioma e dono visível no idioma. */
+async function toSeriesSummaries(tx: Tx, rows: SeriesCatalogRow[], lang?: string): Promise<SeriesSummary[]> {
   const ownerIds = [...new Set(rows.flatMap((r) => (r.character_id ? [r.character_id] : [])))];
-  const owners = new Map((await visibleSummaries(tx, ownerIds)).map((r) => [r.id, toSummary(r)]));
-  return rows.map((r) => ({
-    id: r.id,
-    slug: r.slug,
-    title: r.title,
-    synopsis: r.synopsis,
-    cover_path: r.cover_path ?? null,
-    cover_alt: r.cover_alt ?? null,
-    published_stories: r.published_stories ?? 0,
-    owner: r.character_id ? (owners.get(r.character_id) ?? null) : null,
-  }));
+  const owners = new Map((await visibleSummaries(tx, ownerIds, lang)).map((r) => [r.id, toSummary(r)]));
+  const counts = await seriesCountsIn(tx, lang);
+  const found = lang && rows.length
+    ? await tx
+        .select()
+        .from(series_translations)
+        .where(and(eq(series_translations.language, lang), inArray(series_translations.series_id, rows.map((r) => r.id))))
+    : [];
+  const byId = new Map(found.map((t) => [t.series_id, t]));
+  return rows.map((r) => {
+    const t = byId.get(r.id);
+    return {
+      id: r.id,
+      slug: r.slug,
+      title: nonBlank(t?.title) ?? r.title,
+      synopsis: nonBlank(t?.synopsis) ?? r.synopsis,
+      cover_path: r.cover_path ?? null,
+      cover_alt: nonBlank(t?.cover_alt) ?? r.cover_alt ?? null,
+      published_stories: counts ? (counts.get(r.id) ?? 0) : (r.published_stories ?? 0),
+      owner: r.character_id ? (owners.get(r.character_id) ?? null) : null,
+    };
+  });
 }
 
 /**
@@ -911,6 +1326,7 @@ async function toSeriesSummaries(tx: Tx, rows: SeriesCatalogRow[]): Promise<Seri
  */
 export async function getSeriesBySlug(
   rawSlug: string,
+  lang?: string,
 ): Promise<{ series: SeriesSummary & { published: boolean }; parts: { part: number; story: CatalogStory }[]; total: number } | null> {
   const slug = stripControlChars(rawSlug);
   const viewer = await getViewer();
@@ -918,19 +1334,20 @@ export async function getSeriesBySlug(
   return withViewer(viewer.id, async (tx) => {
     const [row] = await tx.select().from(series_catalog).where(eq(series_catalog.slug, slug)).limit(1);
     if (!row) return null;
-    if (!viewer.isAdmin && (!row.published || !((row.published_stories ?? 0) > 0))) return null;
+    const [summary] = await toSeriesSummaries(tx, [row], lang);
+    if (!viewer.isAdmin && (!row.published || !(summary.published_stories > 0))) return null;
     const links = await tx
       .select({ story_id: series_stories.story_id })
       .from(series_stories)
       .where(eq(series_stories.series_id, row.id))
       .orderBy(asc(series_stories.position));
-    const catalog = await loadCatalog(tx, viewer, {}, { storyIds: links.map((l) => l.story_id) });
+    // Com `lang`, o catálogo só traz as histórias com texto no idioma: "Parte X de N" conta só as disponíveis nele.
+    const catalog = await loadCatalog(tx, viewer, { lang }, { storyIds: links.map((l) => l.story_id) });
     const byId = new Map(catalog.map((s) => [s.id, s]));
     const parts = numberVisibleParts(
       links.flatMap((l) => byId.get(l.story_id) ?? []),
       new Set(byId.keys()),
     ).map(({ part, item }) => ({ part, story: item }));
-    const [summary] = await toSeriesSummaries(tx, [row]);
     return { series: { ...summary, published: row.published }, parts, total: parts.length };
   });
 }
@@ -961,7 +1378,7 @@ export type StorySeries = {
  * partes vizinhas lançadas. null se a história não está em série ou a pessoa não pode ver a série (não publicada).
  * Uma vizinha não lançada (rascunho/agendada) nunca aparece como anterior/próxima nem entra na contagem.
  */
-export async function getSeriesForStory(storyId: string): Promise<StorySeries | null> {
+export async function getSeriesForStory(storyId: string, lang?: string): Promise<StorySeries | null> {
   if (!UUID_RE.test(storyId)) return null;
   const viewer = await getViewer();
   if (!viewer) return null;
@@ -976,10 +1393,19 @@ export async function getSeriesForStory(storyId: string): Promise<StorySeries | 
       .from(series_stories)
       .where(eq(series_stories.series_id, row.id))
       .orderBy(asc(series_stories.position));
-    const released = await tx
-      .select({ id: story_catalog.id, slug: story_catalog.slug, title: story_catalog.title, cover_path: story_catalog.cover_path, cover_alt: story_catalog.cover_alt })
+    // Com `lang`, só as irmãs com texto no idioma contam (a atual sempre conta, mesmo no fallback ao original).
+    const releasedRows = await tx
+      .select()
       .from(story_catalog)
-      .where(and(inArray(story_catalog.id, siblings.map((s) => s.story_id)), eq(story_catalog.status, "published"), lte(story_catalog.publish_at, new Date().toISOString())));
+      .where(
+        and(
+          inArray(story_catalog.id, siblings.map((s) => s.story_id)),
+          eq(story_catalog.status, "published"),
+          lte(story_catalog.publish_at, new Date().toISOString()),
+          lang ? or(inLanguage(lang), eq(story_catalog.id, storyId)) : undefined,
+        ),
+      );
+    const released = await localizeStories(tx, releasedRows, lang);
     const byId = new Map(released.map((s) => [s.id, s]));
     // A história atual sempre conta (a leitora só chega a uma lançada; o admin pode abrir uma ainda em rascunho).
     const place = locateInSeries(siblings.map((s) => s.story_id), new Set(byId.keys()), storyId);
@@ -988,7 +1414,7 @@ export async function getSeriesForStory(storyId: string): Promise<StorySeries | 
       const s = id ? byId.get(id) : undefined;
       return s && part ? { id: s.id, slug: s.slug, title: s.title, cover_path: s.cover_path ?? null, cover_alt: s.cover_alt ?? null, part } : null;
     };
-    const [summary] = await toSeriesSummaries(tx, [row]);
+    const [summary] = await toSeriesSummaries(tx, [row], lang);
     return {
       series: {
         id: summary.id,
@@ -1012,7 +1438,7 @@ export async function getSeriesForStory(storyId: string): Promise<StorySeries | 
  * Séries do "canal" da personagem: as que ela é dona e, sendo individual, as dos casais de que faz parte
  * (`couplesOfMembers`). Só publicadas com ao menos uma história lançada, na ordem do admin (sort_order, depois título).
  */
-export async function getSeriesByCharacter(characterId: string): Promise<SeriesSummary[]> {
+export async function getSeriesByCharacter(characterId: string, lang?: string): Promise<SeriesSummary[]> {
   if (!UUID_RE.test(characterId)) return [];
   const viewer = await getViewer();
   if (!viewer) return [];
@@ -1023,7 +1449,8 @@ export async function getSeriesByCharacter(characterId: string): Promise<SeriesS
       .from(series_catalog)
       .where(and(inArray(series_catalog.character_id, [characterId, ...couples]), eq(series_catalog.published, true), gt(series_catalog.published_stories, 0)))
       .orderBy(asc(series_catalog.sort_order), asc(series_catalog.title));
-    return toSeriesSummaries(tx, rows);
+    // Com `lang`, só as séries com ao menos uma história neste idioma.
+    return (await toSeriesSummaries(tx, rows, lang)).filter((s) => !lang || s.published_stories > 0);
   });
 }
 
@@ -1143,22 +1570,50 @@ export async function getLibraryEntry(viewerId: string, storyId: string): Promis
   return Boolean(row);
 }
 
-export type StoryProgress = { position: number; audioSeconds: number; updatedAt: string };
+export type StoryProgress = {
+  /** Fração do texto COMPLETO (0–1). Portável entre idiomas (os blocos são alinhados 1:1). */
+  position: number;
+  /** Segundos na narração de `audioLanguage`. Com `audioLang` diferente de `audioLanguage`, vem 0: reconverta pela fração (`position`). */
+  audioSeconds: number;
+  /** Idioma da narração a que o valor GRAVADO de audioSeconds se refere (o original da história quando nunca ouviu em outro). */
+  audioLanguage: string;
+  updatedAt: string;
+};
 
-/** Onde a pessoa parou: `position` = fração do texto COMPLETO (0–1); `audioSeconds` na narração. */
-export async function getProgress(viewerId: string, storyId: string): Promise<StoryProgress | null> {
+/**
+ * Onde a pessoa parou: `position` = fração do texto COMPLETO (0–1), vale em qualquer idioma; `audioSeconds` só vale na
+ * narração do mesmo idioma. Passe `audioLang` (o idioma da narração que vai tocar): se for outro, `audioSeconds` vem 0.
+ */
+export async function getProgress(viewerId: string, storyId: string, audioLang?: string): Promise<StoryProgress | null> {
   const [data] = await withViewer(viewerId, (tx) =>
     tx
-      .select({ position: reading_progress.position, audio_seconds: reading_progress.audio_seconds, updated_at: reading_progress.updated_at })
+      .select({
+        position: reading_progress.position,
+        audio_seconds: reading_progress.audio_seconds,
+        audio_language: reading_progress.audio_language,
+        updated_at: reading_progress.updated_at,
+        original_language: stories.original_language,
+      })
       .from(reading_progress)
+      .innerJoin(stories, eq(stories.id, reading_progress.story_id))
       .where(and(eq(reading_progress.user_id, viewerId), eq(reading_progress.story_id, storyId)))
       .limit(1),
   );
-  return data ? { position: Number(data.position), audioSeconds: Number(data.audio_seconds), updatedAt: data.updated_at } : null;
+  if (!data) return null;
+  const audioLanguage = data.audio_language ?? data.original_language;
+  return {
+    position: Number(data.position),
+    audioSeconds: audioLang && audioLang !== audioLanguage ? 0 : Number(data.audio_seconds),
+    audioLanguage,
+    updatedAt: data.updated_at,
+  };
 }
 
-/** Biblioteca: histórias salvas + as que a pessoa começou a ler/ouvir, com o acesso atual de cada uma. */
-export async function getLibrary(viewer: Viewer) {
+/**
+ * Biblioteca: histórias salvas + as que a pessoa começou a ler/ouvir, com o acesso atual de cada uma. Com `lang`, os
+ * textos vêm no idioma (cada item cai no original se não tem texto nele: a biblioteca não esconde o que a pessoa salvou).
+ */
+export async function getLibrary(viewer: Viewer, lang?: string) {
   return withViewer(viewer.id, async (tx) => {
     const entries = await tx
       .select({ story_id: library_entries.story_id, followed_at: library_entries.followed_at })
@@ -1169,6 +1624,7 @@ export async function getLibrary(viewer: Viewer) {
         story_id: reading_progress.story_id,
         position: reading_progress.position,
         audio_seconds: reading_progress.audio_seconds,
+        audio_language: reading_progress.audio_language,
         updated_at: reading_progress.updated_at,
       })
       .from(reading_progress)
@@ -1180,8 +1636,8 @@ export async function getLibrary(viewer: Viewer) {
 
     const rows = await tx.select().from(story_catalog).where(inArray(story_catalog.id, ids));
     // Mesmo formato do getCatalog: story.tags = [{ slug, name, kind }] (estrelinhas de intensidade nos cards).
-    const tagMap = await tagsByStory(tx, ids);
-    const items = rows.map((r) => {
+    const tagMap = await tagsByStory(tx, ids, lang);
+    const items = (await localizeStories(tx, rows, lang)).map((r) => {
       const story = { ...r, tags: tagMap.get(r.id) ?? [] };
       return { story, access: accessFor(viewer, story) };
     });
@@ -1191,7 +1647,7 @@ export async function getLibrary(viewer: Viewer) {
     const ratios = new Map<string, number>();
     if (sampleIds.length) {
       const { rows: ratioRows } = await tx.execute<{ story_id: string; sample_ratio: number }>(
-        sql`select story_id, sample_ratio from public.story_sample_ratios(array[${sql.join(sampleIds.map((id) => sql`${id}`), sql`, `)}]::uuid[])`,
+        sql`select story_id, sample_ratio from public.story_sample_ratios(array[${sql.join(sampleIds.map((id) => sql`${id}`), sql`, `)}]::uuid[], ${lang ?? null}::text)`,
       );
       for (const row of ratioRows) if (Number(row.sample_ratio) > 0) ratios.set(row.story_id, Number(row.sample_ratio));
     }
@@ -1204,7 +1660,14 @@ export async function getLibrary(viewer: Viewer) {
           story,
           saved: Boolean(entry),
           savedAt: entry?.followed_at ?? null,
-          progress: prog ? { position: Number(prog.position), audioSeconds: Number(prog.audio_seconds), updatedAt: prog.updated_at } : null,
+          progress: prog
+            ? {
+                position: Number(prog.position),
+                audioSeconds: Number(prog.audio_seconds),
+                audioLanguage: prog.audio_language ?? story.original_language,
+                updatedAt: prog.updated_at,
+              }
+            : null,
           access,
           /** Só quando `access.level === "sample"`: fração (0–1) do texto completo coberta pela amostra; senão null. */
           sampleRatio: access.level === "sample" ? (ratios.get(story.id) ?? null) : null,
@@ -1238,13 +1701,15 @@ export async function getAdminStory(id: string) {
     const categoryLinks = await tx.select({ category_id: story_categories.category_id }).from(story_categories).where(eq(story_categories.story_id, id));
     const [seriesLink] = await tx.select({ series_id: series_stories.series_id, position: series_stories.position }).from(series_stories).where(eq(series_stories.story_id, id)).limit(1);
     const cast = await loadStoryCast(tx, id);
-    return { story, content, assets, windows, tagLinks, categoryLinks, seriesLink: seriesLink ?? null, cast };
+    const { rows: hashRows } = await tx.execute<{ h: string | null }>(sql`select md5(body) as h from public.story_contents where story_id = ${id}::uuid`);
+    const translations = await tx.select().from(story_translations).where(eq(story_translations.story_id, id)).orderBy(asc(story_translations.language));
+    return { story, content, assets, windows, tagLinks, categoryLinks, seriesLink: seriesLink ?? null, cast, sourceHash: hashRows[0]?.h ?? null, translations };
   });
-  const { story, content, assets, windows, tagLinks, categoryLinks, seriesLink, cast } = db;
+  const { story, content, assets, windows, tagLinks, categoryLinks, seriesLink, cast, sourceHash, translations } = db;
   if (!story) return null;
   const body = content?.body ?? "";
-  // URLs assinadas (1 h) das mídias da história e da narração, para prévia e players do admin (admin tem acesso completo).
-  const paths = [...assets.map((a) => a.path), ...(story.narration_path ? [story.narration_path] : [])];
+  // URLs assinadas (1 h) das mídias da história e das narrações (original e traduções), para prévia e players do admin (admin tem acesso completo).
+  const paths = [...assets.map((a) => a.path), ...(story.narration_path ? [story.narration_path] : []), ...translations.flatMap((t) => (t.narration_path ? [t.narration_path] : []))];
   const mediaUrls: Record<string, string> = Object.fromEntries(await signStoryMedia(paths));
   return {
     story,
@@ -1263,7 +1728,66 @@ export async function getAdminStory(id: string) {
     mediaUrls,
     freeWindows: windows,
     cast,
+    /** md5 do texto original agora (compare com `translations[].source_hash`). */
+    sourceHash,
+    /**
+     * Traduções da história (metadados, sem o corpo; ver `getAdminStoryTranslation`), por idioma: texto pronto
+     * (`text_ready`), narração (`narration_path` + URL assinada em `mediaUrls`) e `outdated` = o original mudou depois
+     * da tradução (source_hash diferente do md5 do original atual).
+     */
+    translations: translations.map((t) => ({ ...t, outdated: Boolean(t.source_hash && sourceHash && t.source_hash !== sourceHash) })),
   };
+}
+
+/** Admin: uma tradução da história para revisar/editar: metadados, corpo, amostra do idioma e tempos da narração. null se não existe. */
+export async function getAdminStoryTranslation(storyId: string, language: string) {
+  const admin = await requireAdmin();
+  if (!UUID_RE.test(storyId)) return null;
+  const data = await withViewer(admin.id, async (tx) => {
+    const [meta] = await tx
+      .select()
+      .from(story_translations)
+      .where(and(eq(story_translations.story_id, storyId), eq(story_translations.language, language)))
+      .limit(1);
+    if (!meta) return null;
+    const [content] = await tx
+      .select({ body: story_translation_contents.body, sample: story_translation_contents.sample, paragraph_seconds: story_translation_contents.paragraph_seconds, updated_at: story_translation_contents.updated_at })
+      .from(story_translation_contents)
+      .where(and(eq(story_translation_contents.story_id, storyId), eq(story_translation_contents.language, language)))
+      .limit(1);
+    const { rows } = await tx.execute<{ h: string | null }>(sql`select md5(body) as h from public.story_contents where story_id = ${storyId}::uuid`);
+    return { meta, content: content ?? null, sourceHash: rows[0]?.h ?? null };
+  });
+  if (!data) return null;
+  const narrationUrl = data.meta.narration_path ? ((await signStoryMedia([data.meta.narration_path])).get(data.meta.narration_path) ?? null) : null;
+  return {
+    meta: data.meta,
+    body: data.content?.body ?? "",
+    /** Amostra calculada pelo banco sobre o texto traduzido (a que a leitora grátis recebe neste idioma). */
+    sample: data.content?.sample ?? "",
+    paragraphSeconds: data.content?.paragraph_seconds ?? null,
+    textUpdatedAt: data.content?.updated_at ?? null,
+    narrationUrl,
+    outdated: Boolean(data.meta.source_hash && data.sourceHash && data.meta.source_hash !== data.sourceHash),
+  };
+}
+
+/** Admin: traduções de uma categoria, série, personagem ou tag (todas as línguas), para a tela de "Traduções". */
+export async function getAdminTaxonomyTranslations(kind: "category" | "series" | "character" | "tag", id: string) {
+  const admin = await requireAdmin();
+  if (!UUID_RE.test(id)) return [];
+  return withViewer(admin.id, async (tx) => {
+    switch (kind) {
+      case "category":
+        return tx.select().from(category_translations).where(eq(category_translations.category_id, id)).orderBy(asc(category_translations.language));
+      case "series":
+        return tx.select().from(series_translations).where(eq(series_translations.series_id, id)).orderBy(asc(series_translations.language));
+      case "character":
+        return tx.select().from(character_translations).where(eq(character_translations.character_id, id)).orderBy(asc(character_translations.language));
+      case "tag":
+        return tx.select().from(tag_translations).where(eq(tag_translations.tag_id, id)).orderBy(asc(tag_translations.language));
+    }
+  });
 }
 
 /** Janelas de grátis do mês (todas as histórias), mais recentes primeiro, com o título. */
@@ -1291,7 +1815,14 @@ export async function getFreeMonthWindows() {
 
 /** /admin: todas as histórias (rascunhos e agendadas inclusive), mais recentes primeiro. */
 export async function getAdminStoryList() {
-  return withSessionDb((tx) => tx.select().from(story_catalog).orderBy(desc(story_catalog.created_at)));
+  return withSessionDb(async (tx) => {
+    const rows = await tx.select().from(story_catalog).orderBy(desc(story_catalog.created_at));
+    const tagMap = await tagsByStory(
+      tx,
+      rows.map((r) => r.id),
+    );
+    return rows.map((r) => ({ ...r, tags: tagMap.get(r.id) ?? [] }));
+  });
 }
 
 /** /admin/gerar: tags escolhíveis no formulário e as últimas 10 gerações (com o título da história). */

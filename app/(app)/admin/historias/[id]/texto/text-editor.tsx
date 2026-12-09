@@ -2,6 +2,9 @@
 
 import { useActionState, useEffect, useState } from "react";
 import { saveStoryText } from "@/lib/actions/admin";
+import { saveTranslationText } from "@/lib/actions/translations";
+import { savedTranslationMessage } from "@/components/admin-translations";
+import type { FormState } from "@/lib/actions/auth";
 import { countWords, minutesForWords, parseStoryText, sampleCut } from "@/lib/story-text";
 import { StoryBody, type ResolvedAsset } from "@/components/story-body";
 import { buttonStyles, cx, FormMessage } from "@/components/ui";
@@ -20,13 +23,21 @@ export function TextEditor({
   body: initialBody,
   assets,
   hasNarration,
+  translation,
 }: {
   storyId: string;
   body: string;
   assets: Record<string, ResolvedAsset>;
   hasNarration: boolean;
+  /** Edita o texto TRADUZIDO desse idioma (mesmos blocos do original) em vez do original. */
+  translation?: { language: string; name: string };
 }) {
-  const [state, action, pending] = useActionState(saveStoryText, null);
+  const saveTranslated = async (_prev: FormState, formData: FormData): Promise<FormState> => {
+    if (!translation) return null;
+    const r = await saveTranslationText(storyId, translation.language, String(formData.get("body") ?? ""));
+    return r.ok ? { success: savedTranslationMessage(r) } : { error: r.error };
+  };
+  const [state, action, pending] = useActionState(translation ? saveTranslated : saveStoryText, null);
   const [body, setBody] = useState(initialBody);
   const [savedBody, setSavedBody] = useState(initialBody);
   const [view, setView] = useState<View>("write");
@@ -72,7 +83,7 @@ export function TextEditor({
             {dirty ? "Alterações não salvas" : "Salvo"}
           </span>
           <button type="submit" disabled={pending || !dirty} className={cx(buttonStyles.primary, "py-2")}>
-            {pending ? "Salvando…" : "Salvar texto"}
+            {pending ? "Salvando…" : translation ? `Salvar tradução (${translation.name})` : "Salvar texto"}
           </button>
         </div>
       </div>
@@ -83,7 +94,7 @@ export function TextEditor({
       </p>
 
       <label className={cx("block", view !== "write" && "hidden")}>
-        <span className="sr-only">Texto da história</span>
+        <span className="sr-only">{translation ? `Texto da história em ${translation.name}` : "Texto da história"}</span>
         <textarea
           name="body"
           value={body}
@@ -109,7 +120,10 @@ export function TextEditor({
       )}
 
       <FormMessage error={state?.error} success={state?.success} />
-      {state?.success && hasNarration && (
+      {state?.success && translation && (
+        <p className="text-xs text-amber">A narração deste idioma não muda sozinha: renarre em “Gerar narração em outros idiomas” (seção Vozes) para sincronizar o modo ouvir.</p>
+      )}
+      {state?.success && hasNarration && !translation && (
         <p className="text-xs text-amber">Mudou o texto? A narração atual não muda sozinha: renarre na página da história (seção Vozes).</p>
       )}
     </form>

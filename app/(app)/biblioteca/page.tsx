@@ -5,12 +5,16 @@ import { CharacterCircle } from "@/components/character-avatar";
 import { FreeMonthFeature } from "@/components/free-month-feature";
 import { StoryCard, StoryGrid } from "@/components/story-card";
 import { Badge, buttonStyles } from "@/components/ui";
+import { getT } from "@/lib/i18n/server";
 
-export const metadata: Metadata = { title: "Biblioteca" };
+export async function generateMetadata(): Promise<Metadata> {
+  return { title: (await getT())("meta.library") };
+}
 
 export default async function LibraryPage() {
+  const t = await getT();
   const viewer = await requireViewer();
-  const [allLibrary, followedCharacters, freeStory] = await Promise.all([getLibrary(viewer), getFollowedCharacters(), getCurrentFreeStory()]);
+  const [allLibrary, followedCharacters, freeStory] = await Promise.all([getLibrary(viewer, t.locale), getFollowedCharacters(t.locale), getCurrentFreeStory(t.locale)]);
   // Biblioteca = histórias salvas. Cadeado = a pessoa só tem a amostra grátis (o progresso fica preservado).
   const library = allLibrary.filter((i) => i.saved);
   const anyLocked = library.some((i) => i.access.level !== "full");
@@ -19,27 +23,26 @@ export default async function LibraryPage() {
 
   return (
     <div className="space-y-8 pt-6">
-      <h1 className="font-serif text-4xl text-cream">Biblioteca</h1>
+      <h1 className="font-serif text-4xl text-cream">{t("library.title")}</h1>
 
       {freeStory && !viewer.hasPremium && <FreeMonthFeature story={freeStory} hasPremium={false} progress={freeProgress} variant="compact" />}
 
       {anyLocked && !viewer.hasPremium && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber/40 bg-amber/10 px-4 py-3 text-sm">
           <p className="text-cream">
-            {expired ? "Sua assinatura terminou: você volta a ler as amostras grátis." : "No plano grátis você lê o começo de cada história."} Seu progresso
-            continua salvo e você retoma de onde parou ao assinar.
+            {expired ? t("library.expiredNote") : t("library.freeNote")}
           </p>
           <Link href="/assinatura" className="font-semibold text-amber hover:underline">
-            {expired ? "Reativar Premium" : "Assinar Premium"}
+            {expired ? t("common.reactivate") : t("common.subscribe")}
           </Link>
         </div>
       )}
 
       {library.length === 0 ? (
         <div className="space-y-4 rounded-2xl border border-line/60 bg-plum p-8 text-center">
-          <p className="text-muted">Sua biblioteca está vazia. Toque no marcador de uma história para guardá-la aqui.</p>
+          <p className="text-muted">{t("library.empty")}</p>
           <Link href="/descobrir" className={buttonStyles.primary}>
-            Descobrir histórias
+            {t("common.discoverStories")}
           </Link>
         </div>
       ) : (
@@ -54,7 +57,7 @@ export default async function LibraryPage() {
                 locked={locked}
                 footer={
                   <Badge tone={pct > 0 && !locked ? "rose" : "muted"}>
-                    {pct >= 99 ? "Lida" : pct > 0 ? `${pct}% lido` : locked ? "Amostra grátis" : "Não iniciada"}
+                    {pct >= 99 ? t("library.read") : pct > 0 ? t("library.percentRead", { pct }) : locked ? t("common.sampleFree") : t("library.notStarted")}
                   </Badge>
                 }
               />
@@ -66,7 +69,7 @@ export default async function LibraryPage() {
       {followedCharacters.length > 0 && (
         <section className="space-y-3" aria-labelledby="followed-title">
           <h2 id="followed-title" className="font-serif text-2xl text-cream">
-            Personagens que você segue
+            {t("library.followed")}
           </h2>
           <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 md:mx-0 md:flex-wrap md:px-0">
             {followedCharacters.map((c) => (

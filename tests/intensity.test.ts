@@ -125,7 +125,7 @@ describe("análise da cena íntima", () => {
   it("schema exige `moments` com parágrafo e descrição", () => {
     const schema = intimateSceneSchema.schema;
     expect(schema.required).toContain("moments");
-    expect(schema.properties.moments.items.required).toEqual(["paragraph", "image_prompt", "act", "pose"]);
+    expect(schema.properties.moments.items.required).toEqual(["paragraph", "image_prompt", "act", "pose", "mood_light"]);
     // pose: só ids do catálogo
     expect(schema.properties.moments.items.properties.pose.enum).toEqual(INTIMATE_POSES.map((p) => p.id));
   });

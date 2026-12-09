@@ -1,17 +1,28 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { getCatalog, getCategories, getCharacters, getOrigins, getTags, requireViewer } from "@/lib/data";
-import { countryFlag, countryLabel, isCountryCode } from "@/lib/format";
+import { countryFlag, isCountryCode } from "@/lib/format";
+import { formatCountry, formatLanguageName, upper } from "@/lib/i18n/format";
+import { DEFAULT_LANGUAGE } from "@/lib/constants";
+import { LanguageSwitcherSlot } from "@/components/language-switcher-slot";
+import { getT } from "@/lib/i18n/server";
 import { CharacterCircle } from "@/components/character-avatar";
 import { StoryCard, StoryGrid } from "@/components/story-card";
 import { buttonStyles, Chip, Icon } from "@/components/ui";
 
-export const metadata: Metadata = { title: "Buscar" };
+export async function generateMetadata(): Promise<Metadata> {
+  return { title: (await getT())("meta.search") };
+}
 
-const kindLabels = { representation: "Representação", style: "Estilo", intensity: "Intensidade" } as const;
+const kindKeys = {
+  representation: "search.kindRepresentation",
+  style: "search.kindStyle",
+  intensity: "search.kindIntensity",
+} as const;
 
 export default async function SearchPage({ searchParams }: PageProps<"/buscar">) {
   await requireViewer();
+  const t = await getT();
   const sp = await searchParams;
   const q = typeof sp.q === "string" ? sp.q.slice(0, 80) : "";
   const selected = typeof sp.tags === "string" ? sp.tags.split(",").filter(Boolean) : [];
@@ -21,14 +32,16 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
   // Único filtro de acesso: "Grátis" (?gratis=1) = o que se lê inteiro sem assinar — a grátis do mês vigente
   // e as sempre grátis. São duas consultas (o catálogo filtra uma coisa por vez), unidas sem repetir.
   const freeNow = sp.gratis === "1" ? "1" : undefined;
-  const base = { q, tags: selected, characters: selectedChars, origin, categories: selectedCats };
+  // Idioma do site: só entram histórias (e temas, tags, personagens) que existem nele.
+  const lang = t.locale;
+  const base = { q, tags: selected, characters: selectedChars, origin, categories: selectedCats, lang };
 
   const [tags, characters, origins, categories, stories] = await Promise.all([
-    getTags(),
+    getTags(lang),
     // Só protagonistas (personagens de apoio não viram filtro), como no Descobrir.
-    getCharacters({ protagonistsOnly: true }),
-    getOrigins({ protagonistsOnly: true }),
-    getCategories(),
+    getCharacters({ protagonistsOnly: true, lang }),
+    getOrigins({ protagonistsOnly: true, lang }),
+    getCategories(lang),
     freeNow
       ? Promise.all([getCatalog({ ...base, freeNow: true }), getCatalog({ ...base, alwaysFree: true })]).then(([month, always]) => {
           const ids = new Set(month.map((s) => s.id));
@@ -56,7 +69,7 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
 
   return (
     <div className="space-y-8 pt-6">
-      <h1 className="font-serif text-4xl text-cream">Buscar histórias</h1>
+      <h1 className="font-serif text-4xl text-cream">{t("search.title")}</h1>
 
       <form action="/buscar" className="relative">
         {selected.length > 0 && <input type="hidden" name="tags" value={selected.join(",")} />}
@@ -69,8 +82,8 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
           type="search"
           name="q"
           defaultValue={q}
-          placeholder="Título, cidade, clima…"
-          aria-label="Buscar por título ou sinopse"
+          placeholder={t("search.placeholder")}
+          aria-label={t("search.ariaLabel")}
           className="w-full rounded-xl border border-line bg-plum py-3.5 pl-12 pr-4 text-cream placeholder:text-muted/60 focus:border-rose focus:outline-none focus:ring-2 focus:ring-rose/30"
         />
       </form>
@@ -78,7 +91,7 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
       <div className="space-y-4">
         {characters.length > 0 && (
           <div className="space-y-2">
-            <p className="text-xs font-semibold tracking-widest text-muted">PERSONAGENS</p>
+            <p className="text-xs font-semibold tracking-widest text-muted">{t("search.characters")}</p>
             <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 pb-1 pt-1 md:mx-0 md:flex-wrap md:px-0">
               {characters.map((c) => (
                 <CharacterCircle key={c.id} character={c} href={href({ personagens: toggleChar(c.slug) })} active={selectedChars.includes(c.slug)} />
@@ -89,10 +102,10 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
         {(categories.length > 0 || selectedCats.length > 0) && (
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-3">
-              <p className="text-xs font-semibold tracking-widest text-muted">TEMAS</p>
+              <p className="text-xs font-semibold tracking-widest text-muted">{t("search.themes")}</p>
               {selectedCats.length > 0 && (
                 <Link href={href({ categorias: [] })} scroll={false} className="text-xs text-rose hover:underline focus-visible:outline-2 focus-visible:outline-rose">
-                  Limpar temas
+                  {t("search.clearThemes")}
                 </Link>
               )}
             </div>
@@ -115,19 +128,19 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
         )}
         {origins.length > 0 && (
           <div className="space-y-2">
-            <p className="text-xs font-semibold tracking-widest text-muted">ORIGEM</p>
+            <p className="text-xs font-semibold tracking-widest text-muted">{t("search.origin")}</p>
             <div className="flex flex-wrap gap-2">
               {origins.map((o) => (
                 <Chip key={o.code} href={href({ origem: origin === o.code ? null : o.code })} active={origin === o.code}>
-                  <span aria-hidden>{countryFlag(o.code)}</span> {countryLabel(o.code)}
+                  <span aria-hidden>{countryFlag(o.code)}</span> {formatCountry(o.code, t.locale)}
                 </Chip>
               ))}
             </div>
           </div>
         )}
-        {(Object.keys(kindLabels) as (keyof typeof kindLabels)[]).map((kind) => (
+        {(Object.keys(kindKeys) as (keyof typeof kindKeys)[]).map((kind) => (
           <div key={kind} className="space-y-2">
-            <p className="text-xs font-semibold tracking-widest text-muted">{kindLabels[kind].toUpperCase()}</p>
+            <p className="text-xs font-semibold tracking-widest text-muted">{upper(t(kindKeys[kind]), t.locale)}</p>
             <div className="flex flex-wrap gap-2">
               {tags
                 .filter((t) => t.kind === kind)
@@ -140,22 +153,20 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
           </div>
         ))}
         <div className="space-y-2">
-          <p className="text-xs font-semibold tracking-widest text-muted">ACESSO</p>
+          <p className="text-xs font-semibold tracking-widest text-muted">{t("search.access")}</p>
           <div className="flex flex-wrap gap-2">
             <Chip href={href({ gratis: freeNow ? undefined : "1" })} active={!!freeNow}>
               <span className="inline-flex items-center gap-1.5">
-                <Icon name="unlock" className="size-4" /> Grátis
+                <Icon name="unlock" className="size-4" /> {t("common.free")}
               </span>
             </Chip>
           </div>
-          <p className="text-xs text-muted">
-            Grátis: inteiras, com narração, para todas as contas (as marcadas como Grátis e a grátis do mês). As demais: amostra grátis ou Premium.
-          </p>
+          <p className="text-xs text-muted">{t("search.accessNote")}</p>
         </div>
       </div>
 
       <p className="text-sm text-muted" aria-live="polite">
-        {stories.length} {stories.length === 1 ? "história" : "histórias"}
+        {t("plurals.stories", { count: stories.length })}
       </p>
       {stories.length ? (
         <StoryGrid>
@@ -167,15 +178,22 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
         <div className="space-y-4 rounded-xl border border-line/60 bg-plum px-5 py-8 text-center">
           <p className="text-muted">
             {freeNow && !q && !selected.length && !selectedChars.length && !selectedCats.length && !origin
-              ? "Nenhuma história grátis agora. Volte em breve."
+              ? t("search.emptyFree")
               : hasFilters
-                ? "Nada encontrado. Tente tirar algum filtro."
-                : "Ainda não há histórias publicadas. Volte em breve."}
+                ? t("search.emptyFilters")
+                : t("search.emptyNone")}
           </p>
           {hasFilters && (
             <Link href="/buscar" className={buttonStyles.outline}>
-              Limpar filtros
+              {t("common.clearFilters")}
             </Link>
+          )}
+          {/* Idioma ainda com poucas histórias: sugere ver em outro. */}
+          {lang !== DEFAULT_LANGUAGE && !hasFilters && (
+            <div className="space-y-2">
+              <p className="text-xs text-muted">{t("language.fewStories", { language: formatLanguageName(lang, lang) })}</p>
+              <LanguageSwitcherSlot variant="list" className="flex justify-center" />
+            </div>
           )}
         </div>
       )}

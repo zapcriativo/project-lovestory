@@ -419,7 +419,7 @@ export { parseJsonLoose } from "@/lib/ai/json";
 
 export const TTS_MAX_CHARS = 4000;
 
-export async function speech(input: string, opts: { voice?: string; model?: string } = {}): Promise<Buffer> {
+export async function speech(input: string, opts: { voice?: string; model?: string; language?: string | null } = {}): Promise<Buffer> {
   return (await speechWithRateLimit(input, opts)).audio;
 }
 
@@ -435,6 +435,7 @@ export async function speechWithRateLimit(
     timeoutMs = 90_000,
     format = "mp3",
     speed,
+    language: ttsLanguage,
   }: {
     voice?: string;
     model?: string;
@@ -443,6 +444,8 @@ export async function speechWithRateLimit(
     format?: "mp3" | "wav";
     /** Velocidade (0,7–1,5 no xAI). Ausente = padrão do modelo. Só o script de amostras usa por enquanto. */
     speed?: number;
+    /** Idioma da narração: `languages.tts_language` ("pt-BR", "en", "es", "fr"...). Ausente = padrão do xAI (pt-BR) / VENICE_TTS_LANGUAGE. */
+    language?: string | null;
   } = {},
 ): Promise<{ audio: Buffer; rate: RateLimitState | null }> {
   const ttsModel = model || veniceModels.tts();
@@ -453,9 +456,10 @@ export async function speechWithRateLimit(
     response_format: format,
   };
   if (speed !== undefined) body.speed = speed;
-  // xAI: sempre "pt-BR" (sem ele, falas curtas e nomes próprios saíam com sotaque inglês). MiniMax detecta
-  // sozinho; Kokoro e outros de uma voz recebem VENICE_TTS_LANGUAGE. Regra em ttsLanguageFor (lib/ai/voices.ts).
-  const language = ttsLanguageFor(ttsModel, veniceModels.ttsLanguage());
+  // xAI: sempre com `language` (sem ele, falas curtas e nomes próprios saíam com sotaque inglês): o idioma da narração
+  // (`languages.tts_language`) ou, sem ele, "pt-BR". MiniMax detecta sozinho; Kokoro e outros de uma voz recebem o idioma
+  // ou VENICE_TTS_LANGUAGE. Regra em ttsLanguageFor (lib/ai/voices.ts).
+  const language = ttsLanguageFor(ttsModel, veniceModels.ttsLanguage(), ttsLanguage);
   if (language) body.language = language;
   const res = await venice("/audio/speech", body, timeoutMs);
   return { audio: Buffer.from(await res.arrayBuffer()), rate: readRateLimit(res.headers) };

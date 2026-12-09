@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { cx, Icon } from "@/components/ui";
+import { useT } from "@/lib/i18n/client";
 
 // Estado compartilhado entre as imagens íntimas da página: revelou uma, as outras também aparecem.
 // Vive em memória (some ao recarregar), de propósito: quem lê em público decide de novo a cada visita.
@@ -22,8 +23,9 @@ function subscribe(l: () => void) {
  * Começa desfocada com um aviso, para a leitura em público; um toque revela.
  */
 export function IntimateImage({ src, caption, label }: { src: string; caption: string | null; label?: string }) {
+  const t = useT();
   const isRevealed = useSyncExternalStore(subscribe, () => revealed, () => false);
-  const alt = caption ?? "Ilustração íntima do casal";
+  const alt = caption ?? t("intimate.alt");
   // Cada botão some ao ser usado: o foco passa para o botão oposto DESTA imagem ("Ocultar" ↔ "toque para ver"),
   // sem cair no <body>.
   // Ref, não estado: a troca de `isRevealed` (store global) já re-renderiza; o pedido só vale para esta imagem.
@@ -63,8 +65,8 @@ export function IntimateImage({ src, caption, label }: { src: string; caption: s
             <span className="inline-flex size-12 items-center justify-center rounded-full border border-rose/60 bg-night/60">
               <Icon name="eye" className="size-6 text-rose" />
             </span>
-            <span className="text-base font-semibold">{label ?? "Imagem íntima"} · toque para ver</span>
-            <span className="text-xs text-muted">Desfocada para você ler em qualquer lugar.</span>
+            <span className="text-base font-semibold">{t("intimate.tapToSee", { label: label ?? t("intimate.label") })}</span>
+            <span className="text-xs text-muted">{t("intimate.blurred")}</span>
           </button>
         )}
       </div>
@@ -78,10 +80,10 @@ export function IntimateImage({ src, caption, label }: { src: string; caption: s
               focusTarget.current = "reveal";
               setRevealed(false);
             }}
-            aria-label="Ocultar imagens íntimas"
+            aria-label={t("intimate.hideAria")}
             className="inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose"
           >
-            <Icon name="eye-off" className="size-4" /> Ocultar
+            <Icon name="eye-off" className="size-4" /> {t("intimate.hide")}
           </button>
         )}
       </div>

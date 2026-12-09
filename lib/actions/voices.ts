@@ -10,8 +10,8 @@ import { characters, stories } from "@/lib/db/schema";
 import { ensureStoryVoices, type StoryVoices } from "@/lib/ai/voice-cast";
 import { createNarrationJob } from "@/lib/ai/pipeline";
 import { isMultiVoiceModel, speech, veniceEnabled, veniceModels } from "@/lib/venice/client";
-import { CHARS_PER_WORD, ttsCostUsd } from "@/lib/ai/estimate";
-import { VOICE_SAMPLE_MAX_CHARS, VOICE_SAMPLE_TEXT, voiceIdSchemaFor, voicesFor, type VoiceOption } from "@/lib/ai/voices";
+import { charsPerWordFor, ttsCostUsd } from "@/lib/ai/estimate";
+import { VOICE_SAMPLE_MAX_CHARS, VOICE_SAMPLE_TEXT, voiceIdSchemaFor, voiceSampleText, voicesFor, type VoiceOption } from "@/lib/ai/voices";
 
 // Vozes da narração. Escritas como a admin logada (RLS: só admin altera personagens e histórias).
 
@@ -93,9 +93,9 @@ export async function renarrateStory(storyId: string): Promise<VoiceActionResult
 
 /** Custo de referência de narrar a história inteira no modelo de TTS em uso (mesma conta de renarrateStory). */
 async function renarrationEstimate(viewerId: string, storyId: string): Promise<{ estimatedCostUsd: number; words: number } | null> {
-  const [story] = await withViewer(viewerId, (tx) => tx.select({ word_count: stories.word_count }).from(stories).where(eq(stories.id, storyId)).limit(1));
+  const [story] = await withViewer(viewerId, (tx) => tx.select({ word_count: stories.word_count, original_language: stories.original_language }).from(stories).where(eq(stories.id, storyId)).limit(1));
   if (!story) return null;
-  return { estimatedCostUsd: ttsCostUsd(story.word_count * CHARS_PER_WORD, veniceModels.tts()), words: story.word_count };
+  return { estimatedCostUsd: ttsCostUsd(story.word_count * charsPerWordFor(story.original_language), veniceModels.tts()), words: story.word_count };
 }
 
 /** Valor oficial para a tela mostrar antes de confirmar "Renarrar história". Não chama a Venice. */
@@ -114,7 +114,7 @@ let lastSampleAt = 0;
  * Amostra curta (≈150 caracteres, custo ínfimo) para pré-ouvir uma voz do modelo em uso. Devolve um data URL
  * MP3 pronto para <audio src>. Só funciona com modelo de vozes por personagem (xAI ou MiniMax).
  */
-export async function previewVoice(voice: string, text?: string): Promise<VoiceActionResult<{ audio: string; costUsd: number }>> {
+export async function previewVoice(voice: string, text?: string, language?: string): Promise<VoiceActionResult<{ audio: string; costUsd: number }>> {
   await requireAdmin();
   if (!veniceEnabled()) return { ok: false, error: "Configure VENICE_API_KEY no .env.local para ouvir as vozes." };
   const model = veniceModels.tts();
@@ -124,9 +124,11 @@ export async function previewVoice(voice: string, text?: string): Promise<VoiceA
   if (Date.now() - lastSampleAt < SAMPLE_COOLDOWN_MS) return { ok: false, error: "Aguarde um instante entre as amostras." };
   lastSampleAt = Date.now();
 
-  const sample = (text?.trim() || VOICE_SAMPLE_TEXT).slice(0, VOICE_SAMPLE_MAX_CHARS);
+  // Sem texto, a amostra é a frase do idioma (pt-BR, en, es, fr; outro: inglês) e o TTS recebe o código dele.
+  const lang = language && /^[a-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$/.test(language) ? language : undefined;
+  const sample = (text?.trim() || (lang ? voiceSampleText(lang) : VOICE_SAMPLE_TEXT)).slice(0, VOICE_SAMPLE_MAX_CHARS);
   try {
-    const audio = await speech(sample, { voice: parsedVoice.data, model });
+    const audio = await speech(sample, { voice: parsedVoice.data, model, language: lang });
     return { ok: true, audio: `data:audio/mpeg;base64,${audio.toString("base64")}`, costUsd: ttsCostUsd(sample.length, model) };
   } catch (e) {
     return { ok: false, error: publicErrorMessage(e, "Não foi possível gerar a amostra.") };

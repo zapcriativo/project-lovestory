@@ -3,33 +3,44 @@ import Link from "next/link";
 import { coverUrl, getCatalog, getCategories, getCharacters, getCurrentFreeStory, getFollowedCharactersNews, getLibrary, getOrigins, requireViewer } from "@/lib/data";
 import { HeroCarousel, type HeroSlide } from "@/components/hero-carousel";
 import { StoryCard, StoryGrid } from "@/components/story-card";
-import { CollectionCard, storiesCountLabel } from "@/components/collection-card";
+import { CollectionCard } from "@/components/collection-card";
 import { Badge, buttonStyles, Icon } from "@/components/ui";
 import { AllCircle, CharacterCircle } from "@/components/character-avatar";
-import { countryFlag, countryLabel, isCountryCode } from "@/lib/format";
+import { countryFlag, isCountryCode } from "@/lib/format";
+import { formatCountry, formatLanguageName } from "@/lib/i18n/format";
+import { DEFAULT_LANGUAGE } from "@/lib/constants";
+import { LanguageSwitcherSlot } from "@/components/language-switcher-slot";
+import { getT } from "@/lib/i18n/server";
 import { durationLabel } from "@/components/story-meta";
 import { ContinueReading } from "@/components/continue-reading";
 import { FreeMonthFeature } from "@/components/free-month-feature";
 import { fullPositionToSample } from "@/lib/access";
 
-export const metadata: Metadata = { title: "Descobrir" };
+export async function generateMetadata(): Promise<Metadata> {
+  return { title: (await getT())("meta.discover") };
+}
 
 export default async function DiscoverPage({ searchParams }: PageProps<"/descobrir">) {
   const params = await searchParams;
   const personagem = typeof params.personagem === "string" && /^[a-z0-9-]{1,80}$/.test(params.personagem) ? params.personagem : undefined;
   const origem = typeof params.origem === "string" && isCountryCode(params.origem.toUpperCase()) ? params.origem.toUpperCase() : undefined;
 
+  const t = await getT();
+  // Idioma do site: só entra o que tem texto nele (o banco filtra; ver `lang` em lib/data.ts).
+  const lang = t.locale;
   const viewer = await requireViewer();
   const [all, filtered, characters, origins, news, library, freeStory, categories] = await Promise.all([
-    getCatalog(),
-    getCatalog({ character: personagem, origin: origem }),
-    getCharacters({ origin: origem, protagonistsOnly: true }),
-    getOrigins({ protagonistsOnly: true }),
-    getFollowedCharactersNews(),
-    getLibrary(viewer),
-    getCurrentFreeStory(),
-    getCategories(),
+    getCatalog({ lang }),
+    getCatalog({ character: personagem, origin: origem, lang }),
+    getCharacters({ origin: origem, protagonistsOnly: true, lang }),
+    getOrigins({ protagonistsOnly: true, lang }),
+    getFollowedCharactersNews(new Date(), lang),
+    getLibrary(viewer, lang),
+    getCurrentFreeStory(lang),
+    getCategories(lang),
   ]);
+  const languageName = formatLanguageName(lang, lang);
+  const showLanguageNotes = lang !== DEFAULT_LANGUAGE && !personagem && !origem;
 
   const progressBySlug = new Map(library.filter((i) => i.progress).map((i) => [i.story.slug, i]));
   // O destaque do topo não repete a grátis do mês, que tem seção própria logo abaixo.
@@ -50,15 +61,15 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
       coverAlt: s.cover_alt,
       ctaHref: sampleDone ? "/assinatura" : `/ler/${s.slug}`,
       ctaLabel: sampleDone
-        ? "Amostra lida · Assinar para continuar"
+        ? t("cta.sampleDone")
         : prog
-          ? "Continuar lendo"
+          ? t("cta.continueReading")
           : s.access.level === "sample"
-            ? "Ler amostra grátis"
+            ? t("cta.readSample")
             : s.access.reason === "always_free"
-              ? "Ler grátis"
-              : "Começar a ler",
-      meta: [durationLabel(s), s.has_narration ? "narrada" : null].filter(Boolean).join(" · "),
+              ? t("cta.readFree")
+              : t("cta.startReading"),
+      meta: [durationLabel(s), s.has_narration ? t("discover.metaNarrated") : null].filter(Boolean).join(" · "),
       locked: s.access.level !== "full",
       alwaysFree: Boolean(s.always_free),
       tags: s.tags,
@@ -85,12 +96,13 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
         <FreeMonthFeature story={freeStory} hasPremium={viewer.hasPremium} progress={progressBySlug.get(freeStory.slug)?.progress?.position} />
       )}
 
-      <ContinueReading items={library.filter((i) => i.progress && (i.progress.position ?? 0) < 0.99).slice(0, 4)} />
+      {/* Aqui só o que existe no idioma do site; a biblioteca e "Minhas leituras" mostram tudo (no original, se for o caso). */}
+      <ContinueReading items={library.filter((i) => i.progress && (i.progress.position ?? 0) < 0.99 && i.story.language === lang).slice(0, 4)} />
 
       {news.length > 0 && (
         <section className="space-y-4" aria-labelledby="news-title">
           <h2 id="news-title" className="font-serif text-3xl text-cream">
-            Novidades de quem você segue
+            {t("discover.news")}
           </h2>
           <StoryGrid>
             {news.slice(0, 4).map(({ story, because }) => (
@@ -108,7 +120,7 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
       {categories.length > 0 && (
         <section className="space-y-4" aria-labelledby="themes-title">
           <h2 id="themes-title" className="font-serif text-3xl text-cream">
-            Explorar por tema
+            {t("discover.themes")}
           </h2>
           <ul className="no-scrollbar -mx-4 flex snap-x gap-4 overflow-x-auto px-4 pb-1 pt-1 md:mx-0 md:grid md:grid-cols-4 md:gap-x-4 md:gap-y-6 md:overflow-visible md:px-0">
             {categories.map((c) => (
@@ -119,7 +131,7 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
                   title={c.name}
                   coverPath={c.cover_path}
                   coverAlt={c.cover_alt}
-                  caption={storiesCountLabel(c.published_stories)}
+                  caption={t("plurals.stories", { count: c.published_stories })}
                 />
               </li>
             ))}
@@ -129,16 +141,16 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
 
       <section className="space-y-6">
         <div className="flex items-end justify-between gap-4">
-          <h2 className="font-serif text-3xl text-cream">Descobrir histórias</h2>
+          <h2 className="font-serif text-3xl text-cream">{t("discover.title")}</h2>
           {all.length > 0 && (
             <Link href="/buscar" className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-sm text-rose hover:underline">
-              Ver todas <Icon name="arrow-right" className="size-4" />
+              {t("discover.seeAll")} <Icon name="arrow-right" className="size-4" />
             </Link>
           )}
         </div>
 
         {origins.length > 1 && (
-          <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 md:mx-0 md:flex-wrap md:px-0" role="group" aria-label="Filtrar por origem">
+          <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 md:mx-0 md:flex-wrap md:px-0" role="group" aria-label={t("discover.filterOrigin")}>
             {origins.map((o) => (
               <Link
                 key={o.code}
@@ -154,14 +166,14 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
                 }`}
               >
                 <span aria-hidden>{countryFlag(o.code)}</span>
-                {countryLabel(o.code)}
+                {formatCountry(o.code, t.locale)}
               </Link>
             ))}
           </div>
         )}
 
         {characters.length > 0 && (
-          <nav aria-label="Filtrar por personagem">
+          <nav aria-label={t("discover.filterCharacter")}>
             <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 pb-1 pt-1 md:mx-0 md:px-0">
               <AllCircle href={hrefWith({ origem })} active={!personagem} />
               {characters.map((c) => (
@@ -183,27 +195,27 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
                 href="/buscar?gratis=1"
                 className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full border border-lilac/60 px-3 py-1 text-xs text-lilac transition hover:bg-lilac/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-lilac"
               >
-                <Icon name="unlock" className="size-4" /> Grátis
+                <Icon name="unlock" className="size-4" /> {t("common.free")}
               </Link>
             ) : freeStory && (
               <Link
                 href="/buscar?gratis=1"
                 className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full border border-amber/60 px-3 py-1 text-xs text-amber transition hover:bg-amber/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
               >
-                <Icon name="gift" className="size-4" /> Grátis do mês
+                <Icon name="gift" className="size-4" /> {t("common.freeMonth")}
               </Link>
             )}
             <Link href="/buscar" className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2 py-1.5 text-sm text-rose hover:underline">
-              Mais filtros (tags) <Icon name="arrow-right" className="size-4" />
+              {t("discover.moreFilters")} <Icon name="arrow-right" className="size-4" />
             </Link>
           </div>
         )}
 
         {selectedCharacter && (
           <p className="text-sm text-muted">
-            Histórias de <strong className="text-cream">{selectedCharacter.name}</strong> ·{" "}
+            <strong className="font-semibold text-cream">{t("discover.storiesOf", { name: selectedCharacter.name })}</strong> ·{" "}
             <Link href={`/personagem/${selectedCharacter.slug}`} className="text-rose hover:underline">
-              Ver perfil
+              {t("discover.viewProfile")}
             </Link>
           </p>
         )}
@@ -211,14 +223,18 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
         {filtered.length === 0 && (
           <div className="space-y-4 rounded-xl border border-line/60 bg-plum px-5 py-8 text-center">
             <p className="text-muted">
-              {hasFilter
-                ? "Nenhuma história com esses filtros ainda. Que tal outra combinação?"
-                : "As primeiras histórias estão quase prontas. Volte em breve para começar a ler."}
+              {hasFilter ? t("discover.noMatch") : showLanguageNotes ? t("language.emptyDiscover", { language: languageName }) : t("discover.comingSoon")}
             </p>
             {hasFilter && (
               <Link href="/descobrir" className={buttonStyles.outline}>
-                Limpar filtros
+                {t("common.clearFilters")}
               </Link>
+            )}
+            {!hasFilter && showLanguageNotes && (
+              <div className="space-y-2">
+                <p className="text-xs font-semibold tracking-widest text-muted">{t("language.seeOther")}</p>
+                <LanguageSwitcherSlot variant="list" className="flex justify-center" />
+              </div>
             )}
           </div>
         )}
@@ -230,10 +246,9 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
                 <span className="mr-1.5 inline-block align-[-3px]">
                   <Icon name="lock" className="size-4" />
                 </span>
-                No plano grátis você lê o começo de cada história
-                {hasAlwaysFree ? " — e as marcadas como Grátis, inteiras e com narração." : "."}{" "}
+                {hasAlwaysFree ? t("discover.freePlanNoteAlways") : t("discover.freePlanNote")}{" "}
                 <Link href="/assinatura" className="whitespace-nowrap font-semibold text-amber hover:underline">
-                  Premium: todas inteiras, com narração
+                  {t("discover.premiumLink")}
                 </Link>
               </p>
             )}
@@ -242,6 +257,16 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
                 <StoryCard key={s.id} story={s} locked={locked(s)} />
               ))}
             </StoryGrid>
+            {/* Idioma com poucas histórias traduzidas ainda: avisa e deixa trocar de idioma. */}
+            {showLanguageNotes && all.length < 4 && (
+              <div className="space-y-3 rounded-xl border border-line/60 bg-plum px-5 py-5 text-center">
+                <p className="text-sm text-muted">{t("language.fewStories", { language: languageName })}</p>
+                <div className="space-y-2">
+                  <p className="text-xs font-semibold tracking-widest text-muted">{t("language.seeOther")}</p>
+                  <LanguageSwitcherSlot variant="list" className="flex justify-center" />
+                </div>
+              </div>
+            )}
           </div>
         )}
       </section>

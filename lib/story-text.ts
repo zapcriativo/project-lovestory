@@ -2,6 +2,8 @@
 // parágrafos, "## título", *itálico*, **negrito**, "---" como separador de cena
 // e {{asset:<uuid>}} para imagem/áudio de cena.
 
+import { builtinProfileCode, dialogueStyleFor, languageProfile, wordsPerMinuteFor, type DialogueStyle } from "@/lib/ai/languages";
+
 export type Inline = { text: string; em?: boolean; strong?: boolean };
 export type Block =
   | { type: "p"; parts: Inline[] }
@@ -49,19 +51,20 @@ export function countWords(body: string): number {
 
 // --- Duração ------------------------------------------------------------------------------
 
-/** Ritmo médio de narração em pt-BR usado para converter duração alvo em palavras (e vice-versa). */
+/** Ritmo médio de narração em pt-BR (padrão) usado para converter duração alvo em palavras (e vice-versa). Outros idiomas: wordsPerMinuteFor (lib/ai/languages.ts). */
 export const WORDS_PER_MINUTE = 150;
 
 /** Durações oferecidas no gerador (minutos de narração). */
 export const DURATION_OPTIONS = [5, 10, 15, 20, 30] as const;
 
-export function wordsForMinutes(minutes: number): number {
-  return Math.round(Math.max(0, minutes) * WORDS_PER_MINUTE);
+/** Palavras para `minutes` minutos de narração no idioma (padrão pt-BR: 150 por minuto). */
+export function wordsForMinutes(minutes: number, language?: string | null): number {
+  return Math.round(Math.max(0, minutes) * (language ? wordsPerMinuteFor(language) : WORDS_PER_MINUTE));
 }
 
 /** Minutos de narração estimados para um texto (mínimo 1 quando há texto). */
-export function minutesForWords(words: number): number {
-  return words > 0 ? Math.max(1, Math.round(words / WORDS_PER_MINUTE)) : 0;
+export function minutesForWords(words: number, language?: string | null): number {
+  return words > 0 ? Math.max(1, Math.round(words / (language ? wordsPerMinuteFor(language) : WORDS_PER_MINUTE))) : 0;
 }
 
 // --- Amostra (plano grátis) ---------------------------------------------------------------
@@ -208,9 +211,20 @@ const ELOCUTION_VERBS = [
 ];
 const VERB_RE = new RegExp(`\\b(${ELOCUTION_VERBS.join("|")})\\b`);
 
+/** Verbos de elocução do idioma (pt-BR: a lista acima; es/fr: lib/ai/languages.ts; en usa aspas e não precisa). */
+function verbRegex(lang: string): RegExp | null {
+  const builtin = builtinProfileCode(lang);
+  if (!builtin || builtin === "pt-BR") return VERB_RE;
+  const verbs = languageProfile(lang).speechVerbs;
+  return verbs.length ? new RegExp(`(?<![a-z])(${verbs.map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?![a-z])`) : null;
+}
+
 const fold = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 const DASH_START = /^[—–]\s*/;
 const DASH_SPLIT = /\s[—–]\s|\s[—–]$/;
+// Raya do espanhol: abre uma marcação do narrador logo depois da fala (" —dijo Marina—") e a fecha colada na pontuação
+// ("—, quiero") ou no fim do parágrafo.
+const ES_DASH_SPLIT = /\s+[—–]\s*|[—–]\s*(?=[,.;:!?…])|[—–]\s*$/;
 
 type Named = { key: string; name: string; gender: "f" | "m" | null };
 
@@ -227,16 +241,27 @@ function castIndex(cast: NarrationCast[]): Named[] {
   });
 }
 
+/** Pronomes de 3ª pessoa do idioma como regex Unicode (sobre o texto em minúsculas, sem tirar acento). */
+function pronounRegex(lang: string): { f: RegExp; m: RegExp } {
+  const { f, m } = languageProfile(lang).pronouns;
+  const re = (word: string) => new RegExp(`(^|[^\\p{L}])(${word})(?![\\p{L}])`, "u");
+  return { f: re(f), m: re(m) };
+}
+
 /** Quem é o sujeito da fala numa "marcação" (trecho de narração entre travessões). */
-function findSpeaker(tag: string, people: Named[], recent: string[]): string | null {
+function findSpeaker(tag: string, people: Named[], recent: string[], lang = "pt-BR"): string | null {
   const text = fold(tag);
   let best: { at: number; name: string | null; pronoun?: "f" | "m" } | null = null;
   for (const p of people) {
     const m = new RegExp(`(^|[^a-z])${p.key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z])`).exec(text);
     if (m && (!best || m.index < best.at)) best = { at: m.index, name: p.name };
   }
-  const pronoun = /(^|[^a-z])(ela|ele)(?![a-z])/.exec(text);
-  if (pronoun && (!best || pronoun.index < best.at)) best = { at: pronoun.index, name: null, pronoun: pronoun[2] === "ela" ? "f" : "m" };
+  const re = pronounRegex(lang);
+  const lower = tag.toLowerCase();
+  const fm = re.f.exec(lower);
+  const mm = re.m.exec(lower);
+  const pronoun = fm && mm ? (fm.index <= mm.index ? { index: fm.index, g: "f" as const } : { index: mm.index, g: "m" as const }) : fm ? { index: fm.index, g: "f" as const } : mm ? { index: mm.index, g: "m" as const } : null;
+  if (pronoun && (!best || pronoun.index < best.at)) best = { at: pronoun.index, name: null, pronoun: pronoun.g };
   if (!best) return null;
   if (best.name) return best.name;
   const matches = people.filter((p) => p.gender === best!.pronoun);
@@ -246,25 +271,93 @@ function findSpeaker(tag: string, people: Named[], recent: string[]): string | n
   return matches.length > 1 && recentMatch ? recentMatch.name : null;
 }
 
-function looksLikeTag(piece: string, people: Named[]): boolean {
+function looksLikeTag(piece: string, people: Named[], lang = "pt-BR"): boolean {
   const text = fold(piece).trim();
   const head = text.split(/\s+/).slice(0, 4).join(" ");
-  if (VERB_RE.test(head)) return true;
+  const verbs = verbRegex(lang);
+  if (verbs?.test(head)) return true;
   if (/^[a-z]/.test(piece.trim())) return true; // continuação em minúscula depois da fala: é marcação
   const first = text.match(/^([a-z]+)(,?)\s+([a-z]+)/);
   if (first && !first[2]) {
-    const subject = first[1] === "ele" || first[1] === "ela" || people.some((p) => p.key.split(" ")[0] === first[1]);
+    const re = pronounRegex(lang);
+    const subject = re.f.test(first[1]) || re.m.test(first[1]) || people.some((p) => p.key.split(" ")[0] === first[1]);
     return subject && !/[?!]/.test(text.slice(0, 40));
   }
   return false;
 }
 
+export type DialoguePiece = { kind: "speech" | "narration"; text: string };
+
+// Falas entre aspas: “…” e "…" (inglês), « … » (francês; com espaço comum, fino ou inseparável dentro).
+const QUOTE_RE: Record<"quotes-en" | "quotes-fr", RegExp> = {
+  "quotes-en": /“([^”]*)”|"([^"]*)"/g,
+  "quotes-fr": /«[\s\u00A0\u202F]*([^»]*?)[\s\u00A0\u202F]*»/g,
+};
+const QUOTE_START: Record<"quotes-en" | "quotes-fr", RegExp> = { "quotes-en": /^["“]/, "quotes-fr": /^«/ };
+
+/** Narração que sobra entre as aspas: sem espaços e pontuação soltos nas pontas. */
+const cleanNarrationPiece = (s: string) => s.replace(/^[\s,;:.\-—–]+/, "").replace(/[\s\-—–]+$/, "").trim();
+
+/**
+ * Divide um parágrafo escrito com aspas em falas e narração: o que está entre aspas é fala; o resto é narração
+ * ("Come here," Marina said, "now."). `strict`: só trata como diálogo o parágrafo que COMEÇA com aspas (texto novo,
+ * onde cada fala abre um parágrafo); sem `strict` (parágrafo traduzido de um que tinha fala), qualquer parágrafo com
+ * trecho entre aspas. Devolve null se não houver fala.
+ */
+function quotedPieces(paragraph: string, style: "quotes-en" | "quotes-fr", strict: boolean): DialoguePiece[] | null {
+  const text = paragraph.trim();
+  if (strict && !QUOTE_START[style].test(text)) return null;
+  const re = new RegExp(QUOTE_RE[style].source, "g");
+  const pieces: DialoguePiece[] = [];
+  let last = 0;
+  for (const m of text.matchAll(re)) {
+    const before = cleanNarrationPiece(text.slice(last, m.index));
+    if (before) pieces.push({ kind: "narration", text: before });
+    const inner = (m[1] ?? m[2] ?? "").trim();
+    if (inner) pieces.push({ kind: "speech", text: inner });
+    last = m.index! + m[0].length;
+  }
+  const after = cleanNarrationPiece(text.slice(last));
+  if (after) pieces.push({ kind: "narration", text: after });
+  return pieces.some((p) => p.kind === "speech") ? pieces : null;
+}
+
+/**
+ * Pedaços de fala/narração de um parágrafo de diálogo no estilo do idioma, ou null se o parágrafo não é diálogo.
+ * Estilos com travessão/raya: parágrafo iniciado por ele; a marcação do narrador (verbo de elocução ou continuação em
+ * minúscula) vem entre travessões. Estilos com aspas: ver quotedPieces.
+ */
+export function splitDialogueParagraph(paragraph: string, lang = "pt-BR", opts: { strict?: boolean; people?: Named[] } = {}): DialoguePiece[] | null {
+  const style: DialogueStyle = dialogueStyleFor(lang);
+  const strict = opts.strict ?? true;
+  if (style === "quotes-en" || style === "quotes-fr") return quotedPieces(paragraph, style, strict);
+  const dash = DASH_START.test(paragraph);
+  // Tradução (não estrito): o parágrafo pode ter fala sem abrir com travessão ("Disse Marina: —Ven.") → só o começo vale aqui.
+  if (!dash) return null;
+  const splitter = style === "dash-es" ? ES_DASH_SPLIT : DASH_SPLIT;
+  const pieces = paragraph
+    .replace(DASH_START, "")
+    .split(splitter)
+    .map((s) => (style === "dash-es" ? s.replace(/^[,.;:!?…]+\s*/, "") : s).trim())
+    .filter(Boolean);
+  const people = opts.people ?? [];
+  const parts: DialoguePiece[] = [];
+  let previousWasSpeech = false;
+  for (const piece of pieces) {
+    const isTag: boolean = previousWasSpeech && looksLikeTag(piece, people, lang);
+    parts.push({ kind: isTag ? "narration" : "speech", text: piece });
+    previousWasSpeech = !isTag;
+  }
+  return parts;
+}
+
 /**
  * Quebra o texto em trechos de narrador e de fala, cada um com seu falante.
- * Fala = parágrafo iniciado por travessão. Falante: pelo nome/pronome na marcação ("— Vem — disse Marina");
- * sem marcação, alterna entre os dois últimos falantes; sem pista, fica `ambiguous` (narrador por padrão).
+ * Fala = parágrafo de diálogo no estilo do idioma (travessão no pt-BR; raya no es; aspas no en e no fr). Falante: pelo
+ * nome/pronome na marcação ("— Vem — disse Marina"); sem marcação, alterna entre os dois últimos falantes; sem pista,
+ * fica `ambiguous` (narrador por padrão). `lang` = idioma do TEXTO (padrão pt-BR).
  */
-export function segmentForNarration(body: string, cast: NarrationCast[]): NarrationSegment[] {
+export function segmentForNarration(body: string, cast: NarrationCast[], lang = "pt-BR"): NarrationSegment[] {
   const people = castIndex(cast);
   const segments: NarrationSegment[] = [];
   const history: string[] = []; // falantes distintos, o mais recente primeiro
@@ -290,19 +383,11 @@ export function segmentForNarration(body: string, cast: NarrationCast[]): Narrat
     paragraphIndex++;
     const start = segments.length;
 
-    if (block.type === "p" && DASH_START.test(paragraph)) {
-      const pieces = paragraph.replace(DASH_START, "").split(DASH_SPLIT).map((s) => s.trim()).filter(Boolean);
-      const parts: { kind: "speech" | "narration"; text: string }[] = [];
-      let previousWasSpeech = false;
-      for (const piece of pieces) {
-        const isTag: boolean = previousWasSpeech && looksLikeTag(piece, people);
-        parts.push({ kind: isTag ? "narration" : "speech", text: piece });
-        previousWasSpeech = !isTag;
-      }
-
+    const parts = block.type === "p" ? splitDialogueParagraph(paragraph, lang, { strict: true, people }) : null;
+    if (parts) {
       let speaker: string | null = null;
       for (const part of parts) {
-        if (part.kind === "narration") speaker = findSpeaker(part.text, people, history) ?? speaker;
+        if (part.kind === "narration") speaker = findSpeaker(part.text, people, history, lang) ?? speaker;
       }
       let ambiguous = false;
       if (!speaker) {
@@ -325,6 +410,59 @@ export function segmentForNarration(body: string, cast: NarrationCast[]): Narrat
     for (let i = start; i < segments.length; i++) segments[i].paragraph = paragraphIndex;
   }
   return segments;
+}
+
+/**
+ * Divisão falante/narrador de uma TRADUÇÃO: reusa a segmentação do ORIGINAL por índice de parágrafo (a tradução tem os
+ * mesmos parágrafos, na mesma ordem), em vez de depender da pontuação e dos verbos de elocução do idioma novo.
+ *  - parágrafo só de narração no original → o parágrafo traduzido inteiro é narração;
+ *  - parágrafo com fala → a tradução é dividida pela convenção de diálogo do idioma dela; os falantes vêm do original
+ *    (par a par quando o número de falas bate; senão, o falante da primeira fala do original em todas);
+ *  - fala que o idioma novo não deixa separar: se o original era só fala, o parágrafo todo é fala do mesmo falante;
+ *    se era misto, vai tudo para o narrador (nunca atribui a voz errada);
+ *  - a pausa depois do parágrafo (`breakAfter`, inclusive troca de cena) é a do original.
+ * `originalSegments` = segmentForNarration do texto original (já com falantes ambíguos resolvidos, se foi o caso).
+ */
+export function segmentTranslationByParagraph(
+  translatedBody: string,
+  originalSegments: readonly NarrationSegment[],
+  cast: NarrationCast[],
+  lang: string,
+): NarrationSegment[] {
+  const people = castIndex(cast);
+  const paragraphs = parseStoryText(translatedBody)
+    .map((b) => (b.type === "p" ? { kind: "p" as const, text: b.parts.map((p) => p.text).join("").trim() } : b.type === "h2" ? { kind: "h2" as const, text: b.text.trim() } : null))
+    .filter((b): b is { kind: "p" | "h2"; text: string } => Boolean(b && b.text));
+  const out: NarrationSegment[] = [];
+  paragraphs.forEach((para, index) => {
+    const origin = originalSegments.filter((s) => s.paragraph === index);
+    const breakAfter = origin.length ? origin[origin.length - 1].breakAfter : "paragraph";
+    const originSpeech = origin.filter((s) => s.kind === "speech");
+    const start = out.length;
+    const push = (s: Omit<NarrationSegment, "id" | "breakAfter" | "paragraph">) => out.push({ ...s, id: 0, breakAfter: "none", paragraph: index });
+
+    const pieces = originSpeech.length && para.kind === "p" ? splitDialogueParagraph(para.text, lang, { strict: false, people }) : null;
+    if (pieces) {
+      const speechPieces = pieces.filter((p) => p.kind === "speech");
+      let k = 0;
+      for (const piece of pieces) {
+        if (piece.kind === "narration") {
+          push({ speaker: null, kind: "narration", text: piece.text });
+          continue;
+        }
+        const source = speechPieces.length === originSpeech.length ? originSpeech[k] : originSpeech[0];
+        k++;
+        push({ speaker: source.speaker, kind: "speech", text: piece.text, ...(source.ambiguous ? { ambiguous: true } : {}) });
+      }
+    } else if (originSpeech.length && origin.every((s) => s.kind === "speech")) {
+      // O original era só fala (um falante): a tradução inteira é a fala, sem as aspas/travessão das pontas.
+      push({ speaker: originSpeech[0].speaker, kind: "speech", text: para.text.replace(/^[—–"“«\s]+/, "").replace(/[”»"\s]+$/, ""), ...(originSpeech[0].ambiguous ? { ambiguous: true } : {}) });
+    } else {
+      push({ speaker: null, kind: "narration", text: para.text });
+    }
+    if (out.length > start) out[out.length - 1].breakAfter = breakAfter;
+  });
+  return out.map((s, id) => ({ ...s, id }));
 }
 
 /**
@@ -425,4 +563,101 @@ export function paragraphBeforeAsset(body: string, assetId: string): number {
     if (storyParagraphs(c).length) seen++;
   }
   return -1;
+}
+
+// --- Tradução com blocos alinhados -------------------------------------------------------------
+// Contrato (idiomas): a tradução tem EXATAMENTE os mesmos blocos do original, na mesma ordem (`##`, `---`, `{{asset:...}}`
+// e parágrafos), para que imagens, plano do modo ouvir, plano do ambiente e cena principal (tudo por índice de parágrafo)
+// valham em todos os idiomas. A IA só traduz o TEXTO dos parágrafos; a estrutura é remontada daqui, nunca confiada a ela.
+
+export type TextBlock =
+  | { kind: "p"; raw: string; text: string }
+  | { kind: "h2"; raw: string; text: string }
+  | { kind: "hr"; raw: string }
+  | { kind: "asset"; raw: string; id: string };
+
+/** Blocos do texto na ordem, com o texto original de cada um (mesmo critério de parseStoryText; vazios ficam de fora). */
+export function storyBlocks(body: string): TextBlock[] {
+  return body
+    .replace(/\r\n/g, "\n")
+    .split(/\n\s*\n/)
+    .map((chunk) => chunk.trim())
+    .filter(Boolean)
+    .map<TextBlock>((chunk) => {
+      if (/^-{3,}$/.test(chunk) || chunk === "***") return { kind: "hr", raw: chunk };
+      const asset = chunk.match(ASSET_RE);
+      if (asset) return { kind: "asset", raw: chunk, id: asset[1].toLowerCase() };
+      if (chunk.startsWith("## ")) return { kind: "h2", raw: chunk, text: chunk.slice(3).trim() };
+      return { kind: "p", raw: chunk, text: chunk.replace(/\n/g, " ") };
+    });
+}
+
+/** Assinatura da estrutura: ["p", "h2", "hr", "asset:<id>", ...]. Duas versões do texto são alinhadas se as assinaturas são iguais. */
+export function blockSignature(body: string): string[] {
+  return storyBlocks(body).map((b) => (b.kind === "asset" ? `asset:${b.id}` : b.kind));
+}
+
+/** Parágrafos a traduzir (blocos `p` e `h2`, com o markdown de itálico e negrito inteiro), na ordem. */
+export function translatableParagraphs(body: string): string[] {
+  return storyBlocks(body).flatMap((b) => (b.kind === "p" || b.kind === "h2" ? [b.text] : []));
+}
+
+/**
+ * Remonta o texto traduzido sobre a estrutura do original: cada `p`/`h2` recebe o parágrafo traduzido correspondente (na
+ * ordem de `translatableParagraphs`); `---` e `{{asset:...}}` ficam como estão. Quebras de linha dentro do parágrafo viram
+ * espaço (um parágrafo traduzido nunca vira dois). `null` se `translated` não tem exatamente um item por parágrafo.
+ */
+export function rebuildTranslatedBody(original: string, translated: readonly string[]): string | null {
+  const blocks = storyBlocks(original);
+  if (blocks.filter((b) => b.kind === "p" || b.kind === "h2").length !== translated.length) return null;
+  let k = 0;
+  const chunks = blocks.map((b) => {
+    if (b.kind === "hr" || b.kind === "asset") return b.raw;
+    const text = String(translated[k++] ?? "").replace(/\s*\n\s*/g, " ").trim();
+    return b.kind === "h2" ? `## ${text.replace(/^#+\s*/, "")}` : text;
+  });
+  return chunks.join("\n\n");
+}
+
+export type AlignmentCheck = { ok: true } | { ok: false; reason: "empty" | "blocks" | "paragraphs"; expected: number; got: number; message: string };
+
+/**
+ * A tradução tem os mesmos blocos do original (mesma ordem, mesmos `##`, `---` e `{{asset:id}}`) e o mesmo número de
+ * parágrafos? Usada ao salvar a tradução (IA ou edição manual).
+ */
+export function checkTranslationAlignment(original: string, translation: string): AlignmentCheck {
+  const a = blockSignature(original);
+  const b = blockSignature(translation);
+  if (!b.length) return { ok: false, reason: "empty", expected: a.length, got: 0, message: "O texto traduzido está vazio." };
+  if (a.length !== b.length) {
+    return { ok: false, reason: "blocks", expected: a.length, got: b.length, message: `A tradução precisa ter os mesmos blocos do original (${a.length}), mas tem ${b.length}. Cada parágrafo, ##, --- e {{asset:...}} do original deve aparecer uma vez, na mesma ordem.` };
+  }
+  const at = a.findIndex((x, i) => x !== b[i]);
+  if (at !== -1) {
+    return { ok: false, reason: "blocks", expected: a.length, got: b.length, message: `O bloco ${at + 1} da tradução não bate com o original (esperado ${a[at].startsWith("asset:") ? "{{asset:...}}" : a[at] === "hr" ? "---" : a[at] === "h2" ? "## título" : "parágrafo"}). Mantenha a mesma estrutura, na mesma ordem.` };
+  }
+  const pa = storyParagraphs(original).length;
+  const pb = storyParagraphs(translation).length;
+  if (pa !== pb) return { ok: false, reason: "paragraphs", expected: pa, got: pb, message: `A tradução precisa ter ${pa} parágrafos de texto, mas tem ${pb}.` };
+  return { ok: true };
+}
+
+/**
+ * Agrupa os parágrafos em trechos de até `maxChars` caracteres (no mínimo 1 parágrafo por trecho) para traduzir em
+ * várias chamadas sem perder o alinhamento. Devolve intervalos [início, fim) de índices.
+ */
+export function chunkParagraphRanges(paragraphs: readonly string[], maxChars: number): [number, number][] {
+  const ranges: [number, number][] = [];
+  let start = 0;
+  let size = 0;
+  paragraphs.forEach((p, i) => {
+    if (i > start && size + p.length > maxChars) {
+      ranges.push([start, i]);
+      start = i;
+      size = 0;
+    }
+    size += p.length;
+  });
+  if (paragraphs.length > start) ranges.push([start, paragraphs.length]);
+  return ranges;
 }

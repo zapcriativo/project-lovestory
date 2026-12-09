@@ -2,9 +2,11 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { getAdminStoryList } from "@/lib/data";
 import { StoryCover } from "@/components/story-cover";
+import { IntensityFlames } from "@/components/story-badges";
 import { Badge, buttonStyles } from "@/components/ui";
 import { formatReleaseDate } from "@/lib/format";
-import { durationLabel, launchLabel } from "@/components/story-meta";
+import { languageBadgeCodes, shortCode } from "@/components/admin-translations";
+import { durationLabel, intensityOf, launchLabel } from "@/components/story-meta";
 import { DeleteStoryButton } from "./historias/[id]/delete-story-button";
 
 export const metadata: Metadata = { title: "Admin" };
@@ -32,6 +34,7 @@ export default async function AdminHome() {
             <tr>
               <th className="px-4 py-3">Título</th>
               <th className="hidden px-4 py-3 md:table-cell">Grátis</th>
+              <th className="hidden px-4 py-3 md:table-cell">Intensidade</th>
               <th className="px-4 py-3">Status</th>
               <th className="hidden px-4 py-3 md:table-cell">Duração</th>
               <th className="hidden px-4 py-3 lg:table-cell">Lançamento</th>
@@ -43,7 +46,7 @@ export default async function AdminHome() {
           <tbody className="divide-y divide-line/50 bg-plum/60">
             {!stories?.length && (
               <tr>
-                <td colSpan={6} className="px-4 py-8 text-center text-muted">
+                <td colSpan={7} className="px-4 py-8 text-center text-muted">
                   Nenhuma história ainda. Crie uma ou gere com IA.
                 </td>
               </tr>
@@ -55,8 +58,20 @@ export default async function AdminHome() {
                     <StoryCover story={s} showTitle={false} className="w-10 shrink-0 rounded-md" sizes="40px" />
                     <span className="min-w-0">
                       <span className="block font-medium text-cream">{s.title}</span>
-                      {(s.always_free || s.is_free_now) && (
-                        <span className="mt-1 flex flex-wrap gap-1 md:hidden">
+                      <span className="mt-1 flex flex-wrap items-center gap-1" aria-label={`Idiomas com texto: ${languageBadgeCodes(s.original_language, s.translated_languages).join(", ")}`}>
+                        {languageBadgeCodes(s.original_language, s.translated_languages).map((code, i) => (
+                          <span
+                            key={code}
+                            title={i === 0 ? `Idioma original: ${code}` : `Traduzida: ${code}`}
+                            className={i === 0 ? "rounded border border-rose/50 px-1.5 text-[10px] font-semibold text-rose" : "rounded border border-line px-1.5 text-[10px] font-medium text-muted"}
+                          >
+                            {shortCode(code)}
+                          </span>
+                        ))}
+                      </span>
+                      {(s.always_free || s.is_free_now || intensityOf(s.tags)) && (
+                        <span className="mt-1 flex flex-wrap items-center gap-1 md:hidden">
+                          <IntensityFlames tags={s.tags} withLabel size="xs" />
                           {s.always_free && <Badge tone="lilac">Sempre grátis</Badge>}
                           {s.is_free_now && <Badge tone="amber">Grátis do mês</Badge>}
                         </span>
@@ -73,6 +88,9 @@ export default async function AdminHome() {
                   ) : (
                     <span className="text-muted">—</span>
                   )}
+                </td>
+                <td className="hidden px-4 py-3 md:table-cell">
+                  {intensityOf(s.tags) ? <IntensityFlames tags={s.tags} withLabel size="xs" /> : <span className="text-muted">—</span>}
                 </td>
                 <td className="px-4 py-3">
                   {s.status === "draft" ? (

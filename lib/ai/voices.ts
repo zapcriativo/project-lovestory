@@ -6,6 +6,7 @@
 // VENICE_TTS_MODEL=tts-minimax-speech-02-hd no .env. Modelos fora daqui (Kokoro etc.) narram com uma voz só.
 
 import { z } from "zod";
+import { builtinProfileCode } from "@/lib/ai/languages";
 
 export type VoiceGender = "f" | "m" | "neutral";
 export type TtsFamily = "minimax" | "xai";
@@ -92,20 +93,23 @@ export const VOICE_CATALOG: Record<TtsFamily, readonly VoiceOption[]> = { minima
 const DEFAULT_NARRATOR: Record<TtsFamily, string> = { minimax: "CalmWoman", xai: "ara" };
 
 /**
- * Idioma enviado ao xAI TTS em TODO pedido (BCP-47). Sem ele, falas curtas saem com sotaque inglês.
- * A Venice repassa o código; "pt" (ISO 639-1) não teve efeito no teste, "pt-BR" sim.
+ * Idioma de TTS PADRÃO do xAI (BCP-47), usado só quando o pedido não diz o idioma da narração. O idioma de verdade vem de
+ * `languages.tts_language` (por idioma da narração: "pt-BR", "en", "es", "fr"...). Sem `language`, falas curtas saem com
+ * sotaque inglês; a Venice repassa o código ("pt" sozinho não teve efeito no teste, "pt-BR" sim).
  */
 export const XAI_TTS_LANGUAGE = "pt-BR";
 
 /**
- * `language` do pedido de TTS para o modelo: xAI → "pt-BR"; MiniMax → nenhum (detecta sozinho e a API não
- * documenta o código dele); modelos de uma voz só (Kokoro etc.) → `fallback` (VENICE_TTS_LANGUAGE).
+ * `language` do pedido de TTS para o modelo. `language` = `languages.tts_language` do idioma da narração (fonte
+ * principal): xAI → ele (sem ele, XAI_TTS_LANGUAGE); MiniMax → nenhum (detecta sozinho e a API não documenta o código
+ * dele); modelos de uma voz só (Kokoro etc.) → ele ou, sem ele, `fallback` (VENICE_TTS_LANGUAGE).
  */
-export function ttsLanguageFor(model: string, fallback: string): string | null {
+export function ttsLanguageFor(model: string, fallback: string, language?: string | null): string | null {
   const family = ttsFamily(model);
-  if (family === "xai") return XAI_TTS_LANGUAGE;
+  const wanted = language?.trim() || "";
+  if (family === "xai") return wanted || XAI_TTS_LANGUAGE;
   if (family === "minimax") return null;
-  return fallback || null;
+  return wanted || fallback || null;
 }
 
 /** Vozes que a escolha automática usa (as demais só por escolha do admin). */
@@ -156,6 +160,20 @@ export function voiceLabel(id: string | null | undefined) {
 /** Texto curto de teste para pré-ouvir uma voz (≈150 caracteres). */
 export const VOICE_SAMPLE_TEXT = "Ela me olhou devagar, sem pressa nenhuma. — Fica mais um pouco — pediu, baixinho, e o silêncio da sala fez o resto.";
 export const VOICE_SAMPLE_MAX_CHARS = 200;
+
+/** Texto de teste por idioma (pré-ouvir a voz no idioma da narração). Idioma sem texto próprio: o do inglês. */
+export const VOICE_SAMPLE_TEXTS: Readonly<Record<string, string>> = {
+  "pt-BR": VOICE_SAMPLE_TEXT,
+  en: "She looked at me slowly, in no hurry at all. “Stay a little longer,” she asked, softly, and the quiet of the room did the rest.",
+  es: "Me miró despacio, sin ninguna prisa. —Quédate un poco más —pidió, bajito, y el silencio de la sala hizo el resto.",
+  fr: "Elle m’a regardé lentement, sans aucune hâte. « Reste encore un peu », a-t-elle demandé, tout bas, et le silence de la pièce a fait le reste.",
+};
+
+/** Texto de teste da voz no idioma (código de `languages`; "pt"/"en-US" valem pelo idioma base). */
+export function voiceSampleText(language?: string | null): string {
+  const code = builtinProfileCode(language);
+  return VOICE_SAMPLE_TEXTS[code ?? "en"] ?? VOICE_SAMPLE_TEXTS.en;
+}
 
 // --- Gênero ---------------------------------------------------------------------------
 

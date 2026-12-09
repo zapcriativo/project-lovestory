@@ -54,6 +54,8 @@ export const generation_step_kind = pgEnum("generation_step_kind", [
   "music",
   "listen_images",
   "ambient_plan",
+  "translate_text",
+  "translate_meta",
 ]);
 export const generation_step_status = pgEnum("generation_step_status", ["pending", "running", "waiting", "done", "failed", "skipped"]);
 export const story_status = pgEnum("story_status", ["draft", "published"]);
@@ -70,6 +72,23 @@ export const profiles = pgTable("profiles", {
   terms_accepted_at: tstz("terms_accepted_at"),
   age_verification_status: age_verification_status("age_verification_status").default("pending").notNull(),
   role: user_role("role").default("reader").notNull(),
+  /** Idioma escolhido pela pessoa (FK languages.code); nulo = ainda não escolheu. */
+  locale: text("locale"),
+  created_at: tstz("created_at").default(now).notNull(),
+  updated_at: tstz("updated_at").default(now).notNull(),
+});
+
+/** Idiomas do site (conteúdo e interface). pt-BR é o padrão e não pode ser desativado nem removido. */
+export const languages = pgTable("languages", {
+  /** BCP-47 (pt-BR, en, es, fr...). */
+  code: text("code").primaryKey().notNull(),
+  name: text("name").notNull(),
+  native_name: text("native_name").notNull(),
+  /** Código enviado ao TTS ao narrar neste idioma. */
+  tts_language: text("tts_language").notNull(),
+  enabled: boolean("enabled").default(true).notNull(),
+  sort_order: integer("sort_order").default(0).notNull(),
+  is_default: boolean("is_default").default(false).notNull(),
   created_at: tstz("created_at").default(now).notNull(),
   updated_at: tstz("updated_at").default(now).notNull(),
 });
@@ -134,6 +153,8 @@ export const stories = pgTable("stories", {
   narration_path: text("narration_path"),
   narration_seconds: integer("narration_seconds"),
   always_free: boolean("always_free").default(false).notNull(),
+  /** Idioma do texto em stories/story_contents (o original); as traduções ficam em story_translations. */
+  original_language: text("original_language").default("pt-BR").notNull(),
 });
 
 export const story_contents = pgTable("story_contents", {
@@ -155,6 +176,48 @@ export const story_assets = pgTable("story_assets", {
   caption: text("caption"),
   created_at: tstz("created_at").default(now).notNull(),
 });
+
+/**
+ * Tradução de uma história: METADADOS (legíveis por quem enxerga a história lançada; sem o corpo). O corpo fica em
+ * `story_translation_contents` (só com acesso completo). `text_ready`/`word_count` são mantidos por trigger.
+ */
+export const story_translations = pgTable(
+  "story_translations",
+  {
+    story_id: uuid("story_id").notNull(),
+    language: text("language").notNull(),
+    title: text("title").default("").notNull(),
+    tagline: text("tagline"),
+    synopsis: text("synopsis").default("").notNull(),
+    cover_alt: text("cover_alt"),
+    text_ready: boolean("text_ready").default(false).notNull(),
+    word_count: integer("word_count").default(0).notNull(),
+    /** story-media/<story_id>/<lang>/narracao-xxxx.mp3 (URL só assinada com acesso completo). */
+    narration_path: text("narration_path"),
+    narration_seconds: integer("narration_seconds"),
+    /** md5(story_contents.body) do original quando a tradução foi feita. */
+    source_hash: text("source_hash"),
+    created_at: tstz("created_at").default(now).notNull(),
+    updated_at: tstz("updated_at").default(now).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.story_id, t.language] })],
+);
+
+/** Corpo traduzido (RLS: só can_read_full), amostra gerada pelo banco por idioma e tempos da narração deste idioma. */
+export const story_translation_contents = pgTable(
+  "story_translation_contents",
+  {
+    story_id: uuid("story_id").notNull(),
+    language: text("language").notNull(),
+    body: text("body").default("").notNull(),
+    /** Coluna gerada pelo banco (story_sample_cut(body)); só leitura. */
+    sample: text("sample").generatedAlwaysAs(sql`story_sample_cut(body)`),
+    /** Segundos em que cada parágrafo começa na narração deste idioma (número[]); nulo = estimar. */
+    paragraph_seconds: jsonb("paragraph_seconds"),
+    updated_at: tstz("updated_at").default(now).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.story_id, t.language] })],
+);
 
 export const monthly_free_stories = pgTable("monthly_free_stories", {
   id: uuid("id").defaultRandom().primaryKey().notNull(),
@@ -277,6 +340,58 @@ export const series_stories = pgTable("series_stories", {
   position: integer("position").notNull(),
 });
 
+/** Traduções de taxonomia (sem tradução, cai no original). */
+export const category_translations = pgTable(
+  "category_translations",
+  {
+    category_id: uuid("category_id").notNull(),
+    language: text("language").notNull(),
+    name: text("name").default("").notNull(),
+    description: text("description").default("").notNull(),
+    cover_alt: text("cover_alt"),
+    updated_at: tstz("updated_at").default(now).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.category_id, t.language] })],
+);
+
+export const series_translations = pgTable(
+  "series_translations",
+  {
+    series_id: uuid("series_id").notNull(),
+    language: text("language").notNull(),
+    title: text("title").default("").notNull(),
+    synopsis: text("synopsis").default("").notNull(),
+    cover_alt: text("cover_alt"),
+    updated_at: tstz("updated_at").default(now).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.series_id, t.language] })],
+);
+
+export const character_translations = pgTable(
+  "character_translations",
+  {
+    character_id: uuid("character_id").notNull(),
+    language: text("language").notNull(),
+    /** Só quando for adaptar o nome (nulo/vazio = o do original). */
+    name: text("name"),
+    bio: text("bio").default("").notNull(),
+    avatar_alt: text("avatar_alt"),
+    updated_at: tstz("updated_at").default(now).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.character_id, t.language] })],
+);
+
+export const tag_translations = pgTable(
+  "tag_translations",
+  {
+    tag_id: uuid("tag_id").notNull(),
+    language: text("language").notNull(),
+    name: text("name").default("").notNull(),
+    updated_at: tstz("updated_at").default(now).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.tag_id, t.language] })],
+);
+
 export const library_entries = pgTable(
   "library_entries",
   {
@@ -297,6 +412,8 @@ export const reading_progress = pgTable(
     updated_at: tstz("updated_at").default(now).notNull(),
     /** numeric(10,2): string. */
     audio_seconds: numeric("audio_seconds", { precision: 10, scale: 2 }).default("0").notNull(),
+    /** Idioma da narração a que audio_seconds se refere (nulo = a do idioma original). */
+    audio_language: text("audio_language"),
   },
   (t) => [primaryKey({ columns: [t.user_id, t.story_id] })],
 );
@@ -323,6 +440,8 @@ export const generation_steps = pgTable("generation_steps", {
   position: integer("position").notNull(),
   kind: generation_step_kind("kind").notNull(),
   part_number: integer("part_number"),
+  /** Idioma de destino do passo (traduções e narração de tradução); nulo = idioma original. */
+  language: text("language"),
   status: generation_step_status("status").default("pending").notNull(),
   attempts: integer("attempts").default(0).notNull(),
   external_id: text("external_id"),
@@ -378,6 +497,10 @@ export const story_catalog = pgView("story_catalog", {
   free_until: tstz("free_until"),
   is_free_now: boolean("is_free_now"),
   always_free: boolean("always_free").notNull(),
+  /** Idioma do texto original. */
+  original_language: text("original_language").notNull(),
+  /** Idiomas das traduções com texto pronto (sem o original). */
+  translated_languages: text("translated_languages").array().notNull(),
 }).existing();
 
 export const category_catalog = pgView("category_catalog", {

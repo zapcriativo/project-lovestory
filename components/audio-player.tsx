@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { cx, Icon } from "@/components/ui";
+import { useT } from "@/lib/i18n/client";
 
 function fmt(seconds: number) {
   if (!Number.isFinite(seconds)) return "0:00";
@@ -22,6 +23,7 @@ export function AudioPlayer({
   /** Avisa quando começa/pausa/termina (ex.: para o som ambiente acompanhar a narração). */
   onPlayingChange?: (playing: boolean) => void;
 }) {
+  const t = useT();
   const ref = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0);
@@ -85,7 +87,7 @@ export function AudioPlayer({
       <button
         type="button"
         onClick={toggle}
-        aria-label={playing ? `Pausar: ${label}` : `Tocar: ${label}`}
+        aria-label={playing ? t("audio.pausePlayer", { label }) : t("audio.playPlayer", { label })}
         className="flex size-10 shrink-0 items-center justify-center rounded-full bg-rose text-night hover:bg-rose-strong"
       >
         <Icon name={playing ? "pause" : "play"} className="size-4" />
@@ -103,7 +105,7 @@ export function AudioPlayer({
           onChange={(e) => {
             if (ref.current) ref.current.currentTime = Number(e.target.value);
           }}
-          aria-label="Posição do áudio"
+          aria-label={t("audio.audioPosition")}
           className="mt-1 w-full accent-rose"
         />
       </div>

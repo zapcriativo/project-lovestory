@@ -24,9 +24,9 @@ export function maxMinutesFor(intensity: Intensity | string | undefined): number
 export type PartsPlan = { minutes: number; totalWords: number; parts: number; wordsPerPart: number };
 
 /** Plano de escrita. Com `intensity`, a duração é limitada ao teto dela (intensa: 10 min). */
-export function planParts(minutes: number, intensity?: Intensity): PartsPlan {
+export function planParts(minutes: number, intensity?: Intensity, language?: string): PartsPlan {
   const m = Math.min(maxMinutesFor(intensity), Math.max(MIN_MINUTES, Math.round(minutes)));
-  const totalWords = wordsForMinutes(m);
+  const totalWords = wordsForMinutes(m, language);
   const parts = Math.max(1, Math.ceil(totalWords / MAX_WORDS_PER_PART));
   return { minutes: m, totalWords, parts, wordsPerPart: Math.round(totalWords / parts) };
 }

@@ -6,7 +6,7 @@ import { z } from "zod";
 import { and, eq, inArray } from "drizzle-orm";
 import { requireAdmin } from "@/lib/data";
 import { viewerDb, withViewer } from "@/lib/db/client";
-import { categories, characters, generation_jobs, generation_steps, tags } from "@/lib/db/schema";
+import { categories, characters, generation_jobs, generation_steps, languages, tags } from "@/lib/db/schema";
 import { veniceEnabled, veniceModels } from "@/lib/venice/client";
 import { isAllowedTextModel } from "@/lib/ai/models";
 import { planParts } from "@/lib/ai/length";
@@ -22,13 +22,16 @@ import type { FormState } from "@/lib/actions/auth";
  * images/narration/ambient ("on"), text_model, cast_ids (repetido), tag_slugs (repetido; tags de representação/estilo),
  * category_ids (repetido; ids de categorias: a história rascunho nasce ligada a elas; só ligam, os prompts não mudam),
  * acts (repetido, NA ORDEM da cena íntima; ids de ACT_OPTIONS em lib/ai/acts.ts, no máximo MAX_ACTS; omitido = a action
- * sorteia o padrão: 4 atos, o 1º sempre sexo oral; id desconhecido = erro "Ato ou posição inválido."). Sucesso: redireciona
- * para /admin/gerar/<jobId>.
+ * sorteia o padrão: 4 atos, o 1º sempre sexo oral; id desconhecido = erro "Ato ou posição inválido."),
+ * language (idioma do texto original; padrão pt-BR; precisa existir e estar ativo em `languages`),
+ * translate_to (repetido; idiomas extras: o mesmo job traduz texto e metadados e, com translate_narration "on"
+ * (padrão: igual a narration), narra cada idioma), translate_narration ("on"|"off"). Idioma desconhecido/desativado
+ * ou igual ao original = erro. Sucesso: redireciona para /admin/gerar/<jobId>.
  */
 export async function startGeneration(_prev: FormState, formData: FormData): Promise<FormState> {
   const viewer = await requireAdmin();
   if (!veniceEnabled()) return { error: "Configure VENICE_API_KEY no .env.local para gerar com IA." };
-  const parsed = startSchema.safeParse({ ...Object.fromEntries(formData), castIds: [...new Set(formData.getAll("cast_ids").map(String).filter(Boolean))], tagSlugs: [...new Set(formData.getAll("tag_slugs").map(String).filter(Boolean))], categoryIds: [...new Set(formData.getAll("category_ids").map(String).filter(Boolean))], acts: [...new Set(formData.getAll("acts").map(String).filter(Boolean))] });
+  const parsed = startSchema.safeParse({ ...Object.fromEntries(formData), castIds: [...new Set(formData.getAll("cast_ids").map(String).filter(Boolean))], tagSlugs: [...new Set(formData.getAll("tag_slugs").map(String).filter(Boolean))], categoryIds: [...new Set(formData.getAll("category_ids").map(String).filter(Boolean))], acts: [...new Set(formData.getAll("acts").map(String).filter(Boolean))], translateTo: [...new Set(formData.getAll("translate_to").map(String).filter(Boolean))] });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Confira os campos." };
   const d = parsed.data;
   const envModel = veniceModels.text();
@@ -52,7 +55,20 @@ export async function startGeneration(_prev: FormState, formData: FormData): Pro
     if (found.length !== d.categoryIds.length) return { error: "Alguma categoria escolhida não existe." };
   }
 
-  const length = planParts(d.minutes, d.intensity);
+  // Idiomas: o original e os extras precisam existir e estar ativos (o código volta como está no banco).
+  const wanted = [d.language, ...d.translateTo];
+  const langRows = await withViewer(viewer.id, (tx) => tx.select({ code: languages.code, name: languages.name, enabled: languages.enabled }).from(languages));
+  const byCode = new Map(langRows.map((l) => [l.code.toLowerCase(), l]));
+  for (const code of wanted) {
+    const row = byCode.get(code.toLowerCase());
+    if (!row) return { error: `Idioma desconhecido: ${code}.` };
+    if (!row.enabled) return { error: `O idioma ${row.name} está desativado.` };
+  }
+  const original = byCode.get(d.language.toLowerCase())!;
+  const extra = [...new Set(d.translateTo.map((c) => byCode.get(c.toLowerCase())!.code))];
+  if (extra.includes(original.code)) return { error: "Não traduza para o idioma original." };
+
+  const length = planParts(d.minutes, d.intensity, original.code);
   let jobId: string;
   try {
     ({ jobId } = await createGenerationJob({
@@ -68,6 +84,9 @@ export async function startGeneration(_prev: FormState, formData: FormData): Pro
         narration: d.narration === "on",
         ambient: d.ambient === "on",
         textModel,
+        language: original.code,
+        languageName: original.name,
+        ...(extra.length ? { translateTo: extra, translateNarration: d.translate_narration ? d.translate_narration === "on" : d.narration === "on" } : {}),
         ...(d.art_direction ? { artDirection: d.art_direction } : {}),
         castIds: d.castIds,
         // Sem escolha: padrão sorteado (o 1º é sempre sexo oral). A lista fica gravada no job (settings.acts).

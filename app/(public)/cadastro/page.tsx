@@ -1,22 +1,26 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { buttonStyles } from "@/components/ui";
-import { signupsOpen, SIGNUPS_CLOSED_MESSAGE } from "@/lib/signups";
+import { getT } from "@/lib/i18n/server";
+import { signupsOpen } from "@/lib/signups";
 import { SignUpForm } from "./sign-up-form";
 
-export const metadata: Metadata = { title: "Criar conta" };
+export async function generateMetadata(): Promise<Metadata> {
+  return { title: (await getT())("meta.signUp") };
+}
 
 export default async function SignUpPage({ searchParams }: PageProps<"/cadastro">) {
   const { next } = await searchParams;
+  const t = await getT();
   if (!signupsOpen()) {
     return (
       <div className="mx-auto w-full max-w-sm flex-1 space-y-6 py-12">
-        <h1 className="font-serif text-4xl text-cream">Cadastros em breve</h1>
+        <h1 className="font-serif text-4xl text-cream">{t("auth.signUpSoonTitle")}</h1>
         <p role="status" className="rounded-lg border border-rose/40 bg-rose/10 px-4 py-3 text-cream">
-          {SIGNUPS_CLOSED_MESSAGE}
+          {t("auth.signUpSoonMessage")}
         </p>
         <Link href={typeof next === "string" && next ? `/entrar?next=${encodeURIComponent(next)}` : "/entrar"} className={`${buttonStyles.primary} w-full`}>
-          Entrar
+          {t("auth.signInSubmit")}
         </Link>
       </div>
     );
@@ -24,14 +28,14 @@ export default async function SignUpPage({ searchParams }: PageProps<"/cadastro"
   return (
     <div className="mx-auto w-full max-w-sm flex-1 space-y-6 py-12">
       <div className="space-y-2">
-        <h1 className="font-serif text-4xl text-cream">Criar conta</h1>
-        <p className="text-muted">Grátis. Leia o começo de todas as histórias e, inteiras, as marcadas como Grátis e a grátis do mês.</p>
+        <h1 className="font-serif text-4xl text-cream">{t("auth.signUpTitle")}</h1>
+        <p className="text-muted">{t("auth.signUpSubtitle")}</p>
       </div>
       <SignUpForm next={typeof next === "string" ? next : ""} />
       <p className="text-sm text-muted">
-        Já tem conta?{" "}
+        {t("auth.haveAccount")}{" "}
         <Link href="/entrar" className="font-medium text-rose hover:underline">
-          Entrar
+          {t("auth.signInSubmit")}
         </Link>
       </p>
     </div>

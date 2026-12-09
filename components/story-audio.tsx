@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { saveProgress } from "@/lib/actions/library";
 import { formatDuration } from "@/lib/format";
+import { useLocale, useT } from "@/lib/i18n/client";
+import { formatNumber } from "@/lib/i18n/format";
 import { cx, Icon } from "@/components/ui";
 import { redirectIfSessionExpired } from "@/components/session-expired";
 import { SceneMusic } from "@/components/scene-music";
@@ -73,6 +75,7 @@ export function StoryAudio({
   title,
   narrationSrc,
   narrationSeconds,
+  audioLanguage = null,
   ambientSrc,
   ambientTracks = null,
   musicSrc = null,
@@ -87,6 +90,8 @@ export function StoryAudio({
   narrationSrc: string | null;
   /** Duração conhecida (do banco), para mostrar antes de o áudio carregar. */
   narrationSeconds: number | null;
+  /** Idioma da narração que toca (o progresso salvo guarda os segundos junto com ele). Null = não há narração. */
+  audioLanguage?: string | null;
   /** Faixa única do ambiente (histórias antigas e upload manual). Com ela, `ambientTracks` não é usado. */
   ambientSrc: string | null;
   /** Ambiente por trecho (só com acesso completo). null/vazio = sem plano: vale `ambientSrc`. */
@@ -103,6 +108,7 @@ export function StoryAudio({
   /** Veio de um botão "Ouvir": tenta começar a tocar. */
   autoPlay?: boolean;
 }) {
+  const t = useT();
   const ambientRef = useRef<HTMLAudioElement>(null);
   const narratingRef = useRef(false);
   const manualRef = useRef(false);
@@ -322,19 +328,15 @@ export function StoryAudio({
   // O mesmo botão liga/desliga o ambiente e a música da cena.
   const sound = hasAmbient
     ? hasMusic
-      ? { name: "Som ambiente e música", on: "ligados", off: "desligados" }
-      : { name: "Som ambiente", on: "ligado", off: "desligado" }
-    : { name: "Música da cena", on: "ligada", off: "desligada" };
-  const soundLabel = ambientOn
-    ? `${sound.name} ${sound.on}`
-    : narrationSrc
-      ? `${sound.name} ${sound.off}`
-      : `Ligar ${sound.name.charAt(0).toLowerCase()}${sound.name.slice(1)}`;
+      ? { on: t("audio.soundAmbientMusicOn"), off: t("audio.soundAmbientMusicOff"), turnOn: t("audio.soundAmbientMusicTurnOn") }
+      : { on: t("audio.soundAmbientOn"), off: t("audio.soundAmbientOff"), turnOn: t("audio.soundAmbientTurnOn") }
+    : { on: t("audio.soundMusicOn"), off: t("audio.soundMusicOff"), turnOn: t("audio.soundMusicTurnOn") };
+  const soundLabel = ambientOn ? sound.on : narrationSrc ? sound.off : sound.turnOn;
   const soundHint = ambientOn
     ? hasAmbient
-      ? `${hasTracks ? "Toca baixinho junto com a narração e muda conforme a história avança." : "Toca baixinho junto com a narração."}${hasMusic ? " A música entra só na cena principal." : ""}`
-      : "Entra baixinho só na cena principal."
-    : "A narração toca sem fundo.";
+      ? [hasTracks ? t("audio.hintTracks") : t("audio.hintSingle"), hasMusic ? t("audio.hintMusicAddon") : null].filter(Boolean).join(" ")
+      : t("audio.hintMusicOnly")
+    : t("audio.hintOff");
 
   return (
     <div className="space-y-3">
@@ -344,6 +346,7 @@ export function StoryAudio({
           title={title}
           src={narrationSrc}
           knownDuration={narrationSeconds}
+          audioLanguage={audioLanguage}
           startAt={startAt}
           autoPlay={autoPlay}
           onPlayingChange={onNarrationPlaying}
@@ -382,6 +385,7 @@ function NarrationPlayer({
   title,
   src,
   knownDuration,
+  audioLanguage,
   startAt,
   autoPlay,
   onPlayingChange,
@@ -394,6 +398,7 @@ function NarrationPlayer({
   title: string;
   src: string;
   knownDuration: number | null;
+  audioLanguage: string | null;
   startAt: number;
   autoPlay?: boolean;
   onPlayingChange: (playing: boolean) => void;
@@ -403,6 +408,8 @@ function NarrationPlayer({
   subtitle: string | null;
   sound: { label: string; on: boolean; toggle: () => void } | null;
 }) {
+  const t = useT();
+  const locale = useLocale();
   const ref = useRef<HTMLAudioElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const [playing, setPlaying] = useState(false);
@@ -441,11 +448,11 @@ function NarrationPlayer({
       if (Math.abs(seconds - lastSaved.current) < 1) return;
       lastSaved.current = seconds;
       lastSavedAt.current = now;
-      saveProgress({ storyId, audioSeconds: seconds })
+      saveProgress({ storyId, audioSeconds: seconds, ...(audioLanguage ? { audioLanguage } : {}) })
         .then(redirectIfSessionExpired)
         .catch(() => {});
     },
-    [storyId],
+    [storyId, audioLanguage],
   );
 
   // --- Eventos do <audio> ---
@@ -484,7 +491,7 @@ function NarrationPlayer({
       notify.current(false);
       save(audio.duration, true);
     };
-    const onError = () => setError("Não foi possível carregar a narração. Recarregue a página para tentar de novo.");
+    const onError = () => setError(t("audio.loadError"));
     audio.addEventListener("loadedmetadata", onMeta);
     audio.addEventListener("durationchange", onMeta);
     audio.addEventListener("timeupdate", onTime);
@@ -511,7 +518,7 @@ function NarrationPlayer({
       audio.removeEventListener("error", onError);
       document.removeEventListener("visibilitychange", onHide);
     };
-  }, [save, startAt]);
+  }, [save, startAt, t]);
 
   // Barra fixa quando o player sai da tela.
   useEffect(() => {
@@ -562,7 +569,8 @@ function NarrationPlayer({
 
   const resumeHint = !started && startAt > 3 && (!duration || startAt < duration - 5);
   const pct = duration ? Math.min(100, (time / duration) * 100) : 0;
-  const timeText = `${formatDuration(time)} de ${formatDuration(duration)}`;
+  const timeText = t("common.timeOf", { current: formatDuration(time), total: formatDuration(duration) });
+  const speedText = formatNumber(speed, locale);
 
   return (
     <>
@@ -577,7 +585,7 @@ function NarrationPlayer({
               if (listenImages && ref.current?.paused) setListenOpen(true);
               toggle();
             }}
-            aria-label={playing ? "Pausar narração" : resumeHint ? `Continuar ouvindo de ${formatDuration(startAt)}` : "Ouvir narração"}
+            aria-label={playing ? t("audio.pause") : resumeHint ? t("audio.resumeFrom", { time: formatDuration(startAt) }) : t("audio.play")}
             className="flex size-14 shrink-0 items-center justify-center rounded-full bg-rose text-night shadow-lg shadow-rose/20 transition hover:bg-rose-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose"
           >
             <Icon name={playing ? "pause" : "play"} className="size-6" />
@@ -585,9 +593,9 @@ function NarrationPlayer({
           <div className="min-w-0 flex-1">
             <p className="flex items-center gap-1.5 text-sm font-medium text-cream">
               <Icon name="headphones" className="size-4 text-rose" />
-              {playing ? "Ouvindo a narração" : resumeHint ? `Continuar de ${formatDuration(startAt)}` : "Ouvir a história"}
+              {playing ? t("audio.playing") : resumeHint ? t("audio.continueFrom", { time: formatDuration(startAt) }) : t("audio.listenStory")}
             </p>
-            <p className="text-xs text-muted">Ouça enquanto lê, ou só ouça. Paramos onde você parar.</p>
+            <p className="text-xs text-muted">{t("audio.hint")}</p>
           </div>
         </div>
 
@@ -599,7 +607,7 @@ function NarrationPlayer({
             step={1}
             value={Math.min(time, duration || time)}
             onChange={(e) => seek(Number(e.target.value))}
-            aria-label="Posição da narração"
+            aria-label={t("audio.position")}
             aria-valuetext={timeText}
             className="w-full accent-rose"
           />
@@ -613,7 +621,7 @@ function NarrationPlayer({
           <button
             type="button"
             onClick={() => seek(time - SKIP)}
-            aria-label={`Voltar ${SKIP} segundos`}
+            aria-label={t("common.skipSeconds", { seconds: SKIP })}
             className="inline-flex size-11 items-center justify-center rounded-full text-cream transition hover:bg-wine focus-visible:outline-2 focus-visible:outline-rose"
           >
             <Icon name="back-15" className="size-6" />
@@ -621,15 +629,15 @@ function NarrationPlayer({
           <button
             type="button"
             onClick={cycleSpeed}
-            aria-label={`Velocidade ${speed.toLocaleString("pt-BR")}x. Toque para mudar.`}
+            aria-label={t("audio.speed", { speed: speedText })}
             className="inline-flex h-9 min-w-14 items-center justify-center rounded-full border border-line px-3 text-xs font-semibold tabular-nums text-cream transition hover:border-rose/60 focus-visible:outline-2 focus-visible:outline-rose"
           >
-            {speed.toLocaleString("pt-BR")}×
+            {speedText}×
           </button>
           <button
             type="button"
             onClick={() => seek(time + SKIP)}
-            aria-label={`Avançar ${SKIP} segundos`}
+            aria-label={t("common.forwardSeconds", { seconds: SKIP })}
             className="inline-flex size-11 items-center justify-center rounded-full text-cream transition hover:bg-wine focus-visible:outline-2 focus-visible:outline-rose"
           >
             <Icon name="forward-15" className="size-6" />
@@ -665,7 +673,7 @@ function NarrationPlayer({
             <button
               type="button"
               onClick={toggle}
-              aria-label={playing ? "Pausar narração" : "Continuar narração"}
+              aria-label={playing ? t("audio.pause") : t("audio.continueNarration")}
               className="flex size-11 shrink-0 items-center justify-center rounded-full bg-rose text-night focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cream"
             >
               <Icon name={playing ? "pause" : "play"} className="size-5" />

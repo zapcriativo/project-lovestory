@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { saveProgress } from "@/lib/actions/library";
 import { fullPositionToSample, samplePositionToFull } from "@/lib/access";
 import { redirectIfSessionExpired } from "@/components/session-expired";
+import { useT } from "@/lib/i18n/client";
 
 const SAVE_DELAY_MS = 1500;
 
@@ -25,6 +26,7 @@ export function ReaderProgress({
   sampleRatio?: number;
   header: ReactNode;
 }) {
+  const t = useT();
   const toFull = (local: number) => (sampleRatio === undefined ? local : samplePositionToFull(local, sampleRatio));
   const startLocal = sampleRatio === undefined ? initialPosition : fullPositionToSample(initialPosition, sampleRatio);
   const [position, setPosition] = useState(startLocal);
@@ -93,7 +95,7 @@ export function ReaderProgress({
 
   // Na amostra, a barra mostra quanto da AMOSTRA foi lido (o salvo continua sendo sobre o texto completo).
   const overall = Math.round((sampleRatio === undefined ? toFull(position) : position) * 100);
-  const label = sampleRatio === undefined ? `${overall}% lido` : `${overall}% da amostra`;
+  const label = sampleRatio === undefined ? t("readerProgress.percentRead", { pct: overall }) : t("readerProgress.percentSample", { pct: overall });
 
   return (
     <div className="sticky top-16 z-20 -mx-4 flex items-center gap-4 border-b border-line/50 bg-night/90 px-4 py-3 backdrop-blur md:mx-0 md:px-0">
@@ -106,7 +108,7 @@ export function ReaderProgress({
           aria-valuenow={overall}
           aria-valuemin={0}
           aria-valuemax={100}
-          aria-label={sampleRatio === undefined ? "Progresso na história" : "Progresso na amostra"}
+          aria-label={sampleRatio === undefined ? t("readerProgress.progressStory") : t("readerProgress.progressSample")}
         >
           <div className="h-full rounded-full bg-rose transition-[width] duration-300" style={{ width: `${overall}%` }} />
         </div>

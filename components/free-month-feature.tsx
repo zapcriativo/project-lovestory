@@ -1,14 +1,16 @@
 import Link from "next/link";
 import type { CatalogStory } from "@/lib/data";
 import { StoryCover } from "@/components/story-cover";
-import { durationLabel, freeUntilLabel, IntensityFlames } from "@/components/story-meta";
+import { durationLabel, freeUntilLabel } from "@/components/story-meta";
+import { IntensityFlames } from "@/components/story-badges";
+import { getT } from "@/lib/i18n/server";
 import { Badge, buttonStyles, cx, Icon } from "@/components/ui";
 
 /**
  * Destaque da "grátis do mês": a história aberta inteira (texto + narração) para todas as contas até o fim da janela.
  * `variant="hero"` no Descobrir; `"compact"` em Biblioteca/Personagem.
  */
-export function FreeMonthFeature({
+export async function FreeMonthFeature({
   story,
   hasPremium,
   progress,
@@ -20,10 +22,11 @@ export function FreeMonthFeature({
   progress?: number | null;
   variant?: "hero" | "compact";
 }) {
-  const until = freeUntilLabel(story.free_until);
+  const t = await getT();
+  const until = freeUntilLabel(story.free_until, t.locale);
   const duration = durationLabel(story);
   const pct = progress ? Math.round(progress * 100) : 0;
-  const readLabel = pct > 0 && pct < 100 ? `Continuar · ${pct}%` : hasPremium ? "Ler agora" : "Ler grátis";
+  const readLabel = pct > 0 && pct < 100 ? t("story.readContinue", { pct }) : hasPremium ? t("cta.readNow") : t("cta.readFree");
   const titleId = `free-month-${variant}`;
 
   const actions = (
@@ -33,7 +36,7 @@ export function FreeMonthFeature({
       </Link>
       {story.has_narration && (
         <Link href={`/ler/${story.slug}?ouvir=1`} className={buttonStyles.outline}>
-          <Icon name="headphones" /> Ouvir
+          <Icon name="headphones" /> {t("cta.listen")}
         </Link>
       )}
     </div>
@@ -47,7 +50,7 @@ export function FreeMonthFeature({
         </Link>
         <div className="min-w-0 flex-1 space-y-1.5">
           <p className="flex items-center gap-1.5 text-xs font-semibold tracking-widest text-amber">
-            <Icon name="gift" className="size-4" /> GRÁTIS DO MÊS
+            <Icon name="gift" className="size-4" /> {t("freeMonth.eyebrow")}
           </p>
           <h2 id={titleId} className="truncate font-serif text-xl text-cream">
             <Link href={`/historia/${story.slug}`} className="hover:text-rose">
@@ -55,8 +58,8 @@ export function FreeMonthFeature({
             </Link>
           </h2>
           <p className="text-xs text-muted">
-            {hasPremium ? "Inteira para todas as contas" : story.has_narration ? "Inteira, com narração" : "Inteira, sem assinatura"}
-            {until ? `, até ${until}` : ""}
+            {hasPremium ? t("freeMonth.wholeForAll") : story.has_narration ? t("freeMonth.wholeNarrated") : t("freeMonth.wholeNoSubscription")}
+            {until ? t("freeMonth.untilInline", { date: until }) : ""}
             {duration ? ` · ${duration}` : ""}
           </p>
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 pt-1">
@@ -83,9 +86,9 @@ export function FreeMonthFeature({
         <div className="space-y-4">
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone="amber">
-              <Icon name="gift" className="size-3.5" /> Grátis do mês
+              <Icon name="gift" className="size-3.5" /> {t("common.freeMonth")}
             </Badge>
-            {until && <span className="text-xs text-cream/80">até {until}</span>}
+            {until && <span className="text-xs text-cream/80">{t("freeMonth.until", { date: until })}</span>}
           </div>
           <h2 id={titleId} className="font-serif text-3xl leading-tight text-cream md:text-4xl">
             <Link href={`/historia/${story.slug}`} className="hover:text-rose">
@@ -97,11 +100,11 @@ export function FreeMonthFeature({
             {duration && (
               <span className="inline-flex items-center gap-1.5">
                 <Icon name={story.has_narration ? "headphones" : "clock"} className="size-4" /> {duration}
-                {story.has_narration ? " com narração" : ""}
+                {story.has_narration ? ` ${t("freeMonth.withNarration")}` : ""}
               </span>
             )}
             <IntensityFlames tags={story.tags} withLabel />
-            {!hasPremium && <span className="text-amber">Inteira para todas as contas, sem assinatura</span>}
+            {!hasPremium && <span className="text-amber">{t("freeMonth.wholeForAllNoSubscription")}</span>}
           </p>
           {actions}
         </div>

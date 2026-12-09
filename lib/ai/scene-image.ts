@@ -38,7 +38,7 @@ export class SceneImageError extends Error {
 
 export async function generateSceneImage(
   prompt: string,
-  { aspect, model, fallbackModel }: { aspect: "16:9" | "1:1"; model?: string; fallbackModel?: string },
+  { aspect, model, fallbackModel, negative }: { aspect: "16:9" | "1:1"; model?: string; fallbackModel?: string; negative?: string },
 ): Promise<SceneImageResult> {
   const primary = model || veniceModels.sceneImage();
   const secondary = fallbackModel || veniceModels.imageFallback();
@@ -46,7 +46,7 @@ export async function generateSceneImage(
   let firstKind: ImageFailureKind | undefined;
   for (const current of [primary, secondary]) {
     try {
-      const out = await generateImageOnce(prompt, { aspect, model: current, safeMode: false, resolution: SCENE_IMAGE_RESOLUTION });
+      const out = await generateImageOnce(prompt, { aspect, model: current, safeMode: false, resolution: SCENE_IMAGE_RESOLUTION, ...(negative ? { negative } : {}) });
       spent += imageCostUsd(current, out.billed);
       const [image] = out.images;
       if (!image) throw new Error("sem imagem");

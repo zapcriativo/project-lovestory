@@ -7,6 +7,7 @@ import { DEFAULT_MUSIC_MODEL, DEFAULT_MUSIC_SECONDS, musicCostUsd } from "@/lib/
 import { listenImagesNeeded } from "@/lib/ai/listen";
 import { DEFAULT_ACTS_COUNT, MAX_ACTS } from "@/lib/ai/acts";
 import type { Intensity } from "@/lib/ai/prompts";
+import { charsPerWordFor } from "@/lib/ai/languages";
 
 const PRICES = {
   textPerPart: 0.02, // ~3k tokens in + ~2,5k out em modelos na faixa de US$ 0,6/3,75 por 1M
@@ -18,6 +19,10 @@ const PRICES = {
   listenMoments: 0.01,
   // Análise do ambiente por trecho: texto numerado (~10–15k tokens de entrada, parágrafos cortados) + ~0,5k de saída.
   ambientPlan: 0.008,
+  // Tradução do texto: ~1,5k tokens de entrada + ~1,7k de saída por 1.000 palavras, mais o prompt e a chance de refazer um trecho.
+  translatePer1kWords: 0.013,
+  // Título, chamada, sinopse e alt da capa (e campos de categoria/série/personagem/tag): chamada curta.
+  translateMeta: 0.002,
 };
 
 /** No máximo quantos trechos (faixas de som ambiente) uma história ganha. Decisão de produto, dez/2026. */
@@ -129,8 +134,34 @@ export const TTS_PRICES: Record<string, number> = {
   "tts-elevenlabs-turbo-v2-5": 62.5,
 };
 
-/** Média de caracteres por palavra em pt-BR, com espaços. */
+/** Média de caracteres por palavra em pt-BR, com espaços (outros idiomas: charsPerWordFor, lib/ai/languages.ts). */
 export const CHARS_PER_WORD = 6.2;
+
+export { charsPerWordFor };
+
+/** US$ de traduzir o texto (`words` palavras) para um idioma, mais os metadados. */
+export function translateTextCostUsd(words: number): number {
+  return PRICES.translatePer1kWords * (Math.max(0, words) / 1000) + PRICES.translateMeta;
+}
+
+/** US$ de traduzir só campos curtos (taxonomia: nome e descrição) para `languages` idiomas. */
+export function translateFieldsCostUsd(languages = 1): number {
+  return PRICES.translateMeta * Math.max(0, languages);
+}
+
+export type TranslationCostLine = { language: string; textUsd: number; narrationUsd: number; totalUsd: number };
+
+/**
+ * Custo POR IDIOMA de traduzir uma história de `words` palavras (as do original; a tradução tem tamanho parecido):
+ * texto (+ metadados) e, se `narration`, o TTS no modelo (caracteres do idioma de destino). Idioma desconhecido: fatores do inglês.
+ */
+export function translationCostLines(o: { words: number; languages: readonly string[]; text?: boolean; narration?: boolean; ttsModel?: string }): TranslationCostLine[] {
+  return o.languages.map((language) => {
+    const textUsd = o.text === false ? 0 : translateTextCostUsd(o.words);
+    const narrationUsd = o.narration ? ttsCostUsd(Math.max(0, o.words) * charsPerWordFor(language), o.ttsModel ?? "") : 0;
+    return { language, textUsd, narrationUsd, totalUsd: textUsd + narrationUsd };
+  });
+}
 
 /** Custo em US$ de narrar `characters` caracteres (a Venice não devolve o custo do TTS na resposta). */
 export function ttsCostUsd(characters: number, model: string) {
@@ -272,19 +303,26 @@ export function estimateCostUsd(
     intensity?: string;
     /** Quantos atos/posições da cena íntima (média/intensa: 1 imagem íntima por ato). Padrão: DEFAULT_ACTS_COUNT. */
     acts?: number;
+    /** Idioma do texto original (padrão pt-BR): muda palavras por minuto e caracteres por palavra. */
+    language?: string;
+    /** Idiomas extras (`translate_to`): texto + metadados e, com `translateNarration` (padrão: igual a `narration`), narração. */
+    translateTo?: readonly string[];
+    translateNarration?: boolean;
   },
   models: EstimateModels = {},
 ) {
   const image = imageCostUsd(models.image);
   // Duração limitada ao teto da intensidade (intensa: 10 min), como na server action.
   const { parts, minutes } = planParts(o.minutes, o.intensity as Intensity | undefined);
-  const words = wordsForMinutes(minutes);
+  const words = wordsForMinutes(minutes, o.language);
+  const translations = translationCostLines({ words, languages: o.translateTo ?? [], narration: o.translateNarration ?? o.narration, ttsModel: models.tts ?? "" }).reduce((sum, l) => sum + l.totalUsd, 0);
   return (
+    translations +
     PRICES.bible +
     image + // capa
     PRICES.textPerPart * parts +
     (o.images ? imageCostUsd(models.sceneImage ?? DEFAULT_SCENE_IMAGE_MODEL) + imageCostUsd(models.image, o.newCharacters ?? DEFAULT_NEW_CHARACTERS) : 0) +
-    (o.narration ? ttsCostUsd(words * CHARS_PER_WORD, models.tts ?? "") : 0) +
+    (o.narration ? ttsCostUsd(words * (o.language ? charsPerWordFor(o.language) : CHARS_PER_WORD), models.tts ?? "") : 0) +
     (o.ambient ? ambientPlanMaxCostUsd(o.ambientSeconds ?? 20) : 0) +
     intimateCostUsd(o, models) +
     sceneMusicCostUsd(o, models) +

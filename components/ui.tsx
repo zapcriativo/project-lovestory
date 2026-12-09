@@ -153,6 +153,8 @@ export function Icon({ name, className = "size-5" }: { name: IconName; className
       return <svg viewBox="0 0 24 24" {...common}><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></svg>;
     case "music":
       return <svg viewBox="0 0 24 24" {...common}><path d="M9 18V5l11-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="17" cy="16" r="3" /></svg>;
+    case "globe":
+      return <svg viewBox="0 0 24 24" {...common}><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3Z" /></svg>;
     case "eye-off":
       return <svg viewBox="0 0 24 24" {...common}><path d="M10.6 5.1A9.8 9.8 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-2.6 3.5M6.6 6.6C3.7 8.4 2 12 2 12s3.6 7 10 7a9.6 9.6 0 0 0 5.4-1.6" /><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2M3 3l18 18" /></svg>;
   }
@@ -161,4 +163,4 @@ export function Icon({ name, className = "size-5" }: { name: IconName; className
 export type IconName =
   | "search" | "bell" | "user" | "bookmark" | "bookmark-filled" | "arrow-right" | "arrow-left" | "arrow-down"
   | "lock" | "unlock" | "play" | "pause" | "book" | "refresh" | "check" | "headphones" | "home" | "sparkle" | "users" | "heart" | "heart-filled"
-  | "clock" | "back-15" | "forward-15" | "gift" | "calendar" | "mic" | "heart-flame" | "heart-flame-outline" | "eye" | "eye-off" | "music" | "back-30" | "forward-30" | "x" | "image";
+  | "clock" | "back-15" | "forward-15" | "gift" | "calendar" | "mic" | "heart-flame" | "heart-flame-outline" | "eye" | "eye-off" | "music" | "back-30" | "forward-30" | "x" | "image" | "globe";

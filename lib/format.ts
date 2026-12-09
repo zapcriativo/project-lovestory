@@ -26,6 +26,26 @@ export function releaseLabel(iso: string | null, now = new Date()): string {
   return `Em breve · ${new Intl.DateTimeFormat("pt-BR", { timeZone: SAO_PAULO_TZ, day: "2-digit", month: "short" }).format(new Date(iso))}`;
 }
 
+/**
+ * Estado de lançamento SEM texto pronto, para a tela escrever no idioma da pessoa (releaseLabel é a versão pt-BR):
+ *  - "soon": sem data ("Em breve"); "available": já saiu ("Disponível");
+ *  - "this_week": sai em até 7 dias (`at` = data e hora curtas em pt-BR de São Paulo; formate de novo no idioma se precisar);
+ *  - "later": mais de 7 dias (`date` = dia e mês curtos). `iso` volta sempre que há data, para a tela formatar por conta própria.
+ */
+export type ReleaseStatus =
+  | { kind: "soon"; iso: null }
+  | { kind: "available"; iso: string }
+  | { kind: "this_week"; iso: string; at: string }
+  | { kind: "later"; iso: string; date: string };
+
+export function releaseStatus(iso: string | null, now = new Date()): ReleaseStatus {
+  if (!iso) return { kind: "soon", iso: null };
+  const diff = new Date(iso).getTime() - now.getTime();
+  if (diff <= 0) return { kind: "available", iso };
+  if (diff < 7 * 24 * 3600_000) return { kind: "this_week", iso, at: formatReleaseDate(iso) };
+  return { kind: "later", iso, date: new Intl.DateTimeFormat("pt-BR", { timeZone: SAO_PAULO_TZ, day: "2-digit", month: "short" }).format(new Date(iso)) };
+}
+
 /** Duração de áudio: "4:05", "1:02:30". */
 export function formatDuration(totalSeconds: number): string {
   const s = Math.max(0, Math.round(totalSeconds));

@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { buildSignUpMeta, signInErrorMessage, signUpErrorMessage, SignUpRefusal } from "@/lib/auth-errors";
 import { userIdFromSession } from "@/lib/auth-session";
+import { asErrorCode, ERROR_CODES, ERROR_MESSAGES_PT, isErrorCode, SUCCESS_CODES } from "@/lib/error-codes";
+import { SIGNUPS_CLOSED_MESSAGE } from "@/lib/signups";
+import { TOO_MANY_MESSAGE } from "@/lib/auth-rate-limit";
 
 const today = new Date("2026-06-15T12:00:00");
 
@@ -29,19 +32,36 @@ describe("buildSignUpMeta", () => {
   });
 });
 
-describe("mensagens de erro", () => {
-  it("cadastro", () => {
-    expect(signUpErrorMessage({ body: { code: "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL" } })).toBe("Já existe uma conta com este e-mail.");
-    expect(signUpErrorMessage({ body: { code: "PASSWORD_TOO_SHORT" } })).toBe("Escolha uma senha mais forte.");
-    expect(signUpErrorMessage({ status: 429 })).toMatch(/Muitas tentativas/);
-    expect(signUpErrorMessage(new Error("underage_or_missing_birth_date"))).toMatch(/18 anos/);
-    expect(signUpErrorMessage(new Error("boom"))).toBe("Não foi possível criar a conta agora. Tente de novo.");
-    expect(signUpErrorMessage(new SignUpRefusal("terms", "x"))).toBe("x");
+describe("códigos de erro (lib/error-codes.ts)", () => {
+  it("cadastro devolve códigos, não texto", () => {
+    expect(signUpErrorMessage({ body: { code: "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL" } })).toBe("email_taken");
+    expect(signUpErrorMessage({ body: { code: "PASSWORD_TOO_SHORT" } })).toBe("password_weak");
+    expect(signUpErrorMessage({ status: 429 })).toBe("too_many_attempts");
+    expect(signUpErrorMessage(new Error("underage_or_missing_birth_date"))).toBe("underage");
+    expect(signUpErrorMessage(new Error("terms_not_accepted"))).toBe("terms_required");
+    expect(signUpErrorMessage(new Error("boom"))).toBe("signup_failed");
+    expect(signUpErrorMessage(new SignUpRefusal("terms", "x"))).toBe("terms_required");
+    expect(signUpErrorMessage(new SignUpRefusal("underage", "x"))).toBe("underage");
+    expect(signUpErrorMessage(new SignUpRefusal("invalid", "x"))).toBe("display_name_required");
+    expect(signUpErrorMessage({ body: { code: "SIGNUP_UNDERAGE" } })).toBe("underage");
   });
   it("login nunca revela se o e-mail existe", () => {
-    expect(signInErrorMessage({ body: { code: "INVALID_EMAIL_OR_PASSWORD" } })).toBe("E-mail ou senha incorretos.");
-    expect(signInErrorMessage(null)).toBe("E-mail ou senha incorretos.");
-    expect(signInErrorMessage({ status: 429 })).toMatch(/Muitas tentativas/);
+    expect(signInErrorMessage({ body: { code: "INVALID_EMAIL_OR_PASSWORD" } })).toBe("invalid_credentials");
+    expect(signInErrorMessage(null)).toBe("invalid_credentials");
+    expect(signInErrorMessage({ status: 429 })).toBe("too_many_attempts");
+  });
+  it("todo código tem o texto original em pt-BR e as mensagens antigas continuam as mesmas", () => {
+    for (const code of [...ERROR_CODES, ...SUCCESS_CODES]) expect(ERROR_MESSAGES_PT[code].length).toBeGreaterThan(3);
+    expect(ERROR_MESSAGES_PT.underage).toBe("O Entrelinhas é exclusivo para maiores de 18 anos.");
+    expect(ERROR_MESSAGES_PT.signups_closed).toBe(SIGNUPS_CLOSED_MESSAGE);
+    expect(ERROR_MESSAGES_PT.too_many_attempts).toBe(TOO_MANY_MESSAGE);
+    expect(new Set(ERROR_CODES).size).toBe(ERROR_CODES.length);
+  });
+  it("asErrorCode aceita só código conhecido", () => {
+    expect(asErrorCode("invalid_email")).toBe("invalid_email");
+    expect(asErrorCode("E-mail inválido.")).toBe("check_data");
+    expect(asErrorCode(undefined, "save_failed")).toBe("save_failed");
+    expect(isErrorCode("nope")).toBe(false);
   });
 });
 

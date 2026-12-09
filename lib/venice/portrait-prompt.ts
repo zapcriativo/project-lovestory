@@ -14,12 +14,13 @@ export type PortraitInput =
   | ({ kind: "individual" } & PortraitSubject)
   | { kind: "couple"; name: string; members: PortraitSubject[] };
 
-// Mesma linguagem das cenas e das íntimas (aquarela com textura natural), em busto 1:1 sobre fundo liso. A paleta do
-// avatar é neutra e fixa (fundo de papel aquarelado escuro): o avatar é da PERSONAGEM, que aparece em várias histórias,
-// e é base das imagens íntimas, então não muda com a paleta de cada história.
+// Mesma linguagem das cenas e das íntimas (ilustração digital pintada, pele com textura natural), em busto 1:1 sobre fundo
+// liso. A paleta do avatar é fixa: o avatar é da PERSONAGEM, que aparece em várias histórias, e é base das imagens
+// íntimas, então não muda com a paleta nem com a luz de cada cena.
 const ART_STYLE = [
   PORTRAIT_STYLE,
   "Characters with emotion and personality, in a natural, expressive pose.",
+  "Cinematic lighting with soft shadows and a cozy atmosphere. Palette of deep warm tones: wine, plum, burnt rose, amber and lilac.",
   "Enough contrast to read well at small thumbnail size.",
   "All characters are clearly adults. Tasteful and sensual, fully clothed or implied, no explicit nudity.",
   "No text, no letters, no title, no watermark.",
@@ -42,7 +43,7 @@ export function buildPortraitPrompt(input: PortraitInput): string {
   return [
     framing,
     ART_STYLE,
-    "Plain muted dark watercolor wash as the background, bare paper showing at the edges, soft side light, shallow depth. Fully clothed, no nudity, tasteful. Only adults.",
+    "Simple dark plum or wine background with soft rim light, shallow depth. Fully clothed, no nudity, tasteful. Only adults.",
     subject,
   ].join("\n");
 }

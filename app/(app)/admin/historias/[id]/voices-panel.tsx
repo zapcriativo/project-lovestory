@@ -29,12 +29,15 @@ export function VoicesPanel({
   estimatedCostUsd,
   wordCount,
   hasNarration,
+  otherLanguages,
 }: {
   storyId: string;
   load: { ok: true; voices: StoryVoices | null; multiVoice: boolean; model: string; options: VoiceOption[] } | { ok: false; error: string };
   estimatedCostUsd: number;
   wordCount: number;
   hasNarration: boolean;
+  /** Botão "Gerar narração em outros idiomas" (vem da página, que conhece as traduções). */
+  otherLanguages?: React.ReactNode;
 }) {
   const router = useRouter();
   const voices = load.ok ? load.voices : null;
@@ -254,6 +257,7 @@ export function VoicesPanel({
       </div>
 
       <div aria-live="polite">{message && <FormMessage error={message.error} success={message.success} />}</div>
+      {otherLanguages && <div className="border-t border-line/50 pt-4">{otherLanguages}</div>}
     </Shell>
   );
 }

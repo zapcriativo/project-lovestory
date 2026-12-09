@@ -2,7 +2,7 @@
 
 import { useActionState, useEffect, useState } from "react";
 import { startGeneration } from "@/lib/actions/generation";
-import { AMBIENT_MAX_SEGMENTS, estimateCostUsd, hasIntimateMedia, intimateImageCount } from "@/lib/ai/estimate";
+import { AMBIENT_MAX_SEGMENTS, estimateCostUsd, hasIntimateMedia, intimateImageCount, translationCostLines } from "@/lib/ai/estimate";
 import { ACT_OPTIONS, DEFAULT_ACTS_COUNT, defaultActs } from "@/lib/ai/acts";
 import { listenImagesNeeded } from "@/lib/ai/listen";
 import { maxMinutesFor, MIN_MINUTES, planParts, sceneImageFraction } from "@/lib/ai/length";
@@ -30,6 +30,7 @@ export function GenerateForm({
   characters,
   categories,
   tags,
+  languages,
 }: {
   enabled: boolean;
   ambientSeconds: number;
@@ -48,6 +49,8 @@ export function GenerateForm({
   categories: { id: string; name: string; published: boolean; briefTheme: string; briefContext: string }[];
   /** Tags de representação e estilo existentes (a intensidade tem campo próprio). */
   tags: { slug: string; name: string; kind: "representation" | "style" }[];
+  /** Idiomas ATIVOS do site (Configurações), na ordem do admin. */
+  languages: { code: string; name: string; nativeName: string }[];
 }) {
   const [state, action, pending] = useActionState(startGeneration, null);
   // Tema, contexto e modelo de texto são controlados: o React 19 reseta o <form> depois da action, e um erro do servidor
@@ -74,6 +77,10 @@ export function GenerateForm({
   // Representações que se contradizem (hétero com sáfico/lésbico/gay): não bloqueia, só avisa.
   const tagConflict = tagSlugs.includes("hetero") && tagSlugs.some((s) => ["safico", "lesbico", "gay"].includes(s));
   const [opts, setOpts] = useState({ minutes: 10, images: true, narration: true, ambient: true });
+  // Idiomas: original (padrão pt-BR) + "traduzir também para"; a narração dos extras segue a narração, mas dá para desligar.
+  const [original, setOriginal] = useState("pt-BR");
+  const [translateTo, setTranslateTo] = useState<string[]>([]);
+  const [translateNarr, setTranslateNarr] = useState(true);
   const [intensity, setIntensity] = useState<"leve" | "media" | "intensa">("media");
   // Atos e posições da cena íntima, em ordem. null = padrão ainda não sorteado: sorteia depois de montar (efeito), nunca
   // no render, para o HTML do servidor bater com o do cliente.
@@ -114,8 +121,11 @@ export function GenerateForm({
       : opts.images && !opts.narration
         ? "; sem narração não há modo Ouvir, então não geramos as imagens extras"
         : "";
+  const targets = translateTo.filter((c) => c !== original);
+  const translateNarration = opts.narration && translateNarr;
+  const translationLines = translationCostLines({ words: wordsForMinutes(minutes, original), languages: targets, narration: translateNarration, ttsModel });
   const cost = estimateCostUsd(
-    { ...opts, minutes, ambientSeconds, intensity, acts: actsCount },
+    { ...opts, minutes, ambientSeconds, intensity, acts: actsCount, language: original, translateTo: targets, translateNarration },
     { image: imageModel, tts: ttsModel, intimateImage: intimateImageModel, intimateEdit: intimateEditModel, sceneImage: sceneImageModel },
   );
   const setMinutes = (m: number) => {
@@ -425,6 +435,86 @@ export function GenerateForm({
         </span>
       </label>
 
+      <fieldset className="space-y-3 rounded-xl border border-line/60 bg-plum/40 p-4">
+        <legend className="px-1 text-sm font-medium text-cream">Idiomas</legend>
+        <label className="block space-y-1.5">
+          <span className="text-sm font-medium text-cream">Idioma original</span>
+          <select
+            name="language"
+            value={original}
+            onChange={(e) => {
+              setOriginal(e.target.value);
+              setTranslateTo(translateTo.filter((c) => c !== e.target.value));
+            }}
+            className={selectClass}
+          >
+            {languages.map((l) => (
+              <option key={l.code} value={l.code}>
+                {l.name === l.nativeName ? l.name : `${l.name} (${l.nativeName})`} · {l.code}
+              </option>
+            ))}
+          </select>
+          <span className="block text-xs text-muted">A história é escrita direto neste idioma. É o que fica em “Texto” na página da história.</span>
+        </label>
+        {languages.length > 1 && (
+          <div className="space-y-2">
+            <p className="text-sm font-medium text-cream">Traduzir também para</p>
+            <div className="flex flex-wrap gap-2">
+              {languages
+                .filter((l) => l.code !== original)
+                .map((l) => {
+                  const on = translateTo.includes(l.code);
+                  return (
+                    <label
+                      key={l.code}
+                      className={cx(
+                        "flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 text-sm focus-within:ring-2 focus-within:ring-rose",
+                        on ? "border-rose bg-rose/15 text-cream" : "border-line/60 text-muted hover:text-cream",
+                      )}
+                    >
+                      <input
+                        type="checkbox"
+                        name="translate_to"
+                        value={l.code}
+                        checked={on}
+                        onChange={(e) => setTranslateTo(e.target.checked ? [...translateTo, l.code] : translateTo.filter((c) => c !== l.code))}
+                        className="size-4 accent-rose"
+                      />
+                      {l.name}
+                    </label>
+                  );
+                })}
+            </div>
+            {targets.length > 0 && (
+              <>
+                <input type="hidden" name="translate_narration" value={translateNarration ? "on" : "off"} />
+                <label className={cx("flex items-start gap-3 rounded-lg border border-line/60 bg-plum/60 px-3 py-2.5 text-sm", !opts.narration && "opacity-60")}>
+                  <input
+                    type="checkbox"
+                    checked={translateNarration}
+                    disabled={!opts.narration}
+                    onChange={(e) => setTranslateNarr(e.target.checked)}
+                    className="mt-0.5 size-4 accent-rose"
+                  />
+                  <span>
+                    <span className="text-cream">Gerar também a narração nesses idiomas</span>{" "}
+                    <span className="text-muted">· {opts.narration ? "cada idioma ganha a própria narração, com as mesmas vozes" : "ligue a narração da história para habilitar"}</span>
+                  </span>
+                </label>
+                <ul className="space-y-0.5 text-xs text-muted" aria-label="Custo estimado por idioma">
+                  {translationLines.map((l) => (
+                    <li key={l.language}>
+                      {languages.find((x) => x.code === l.language)?.name ?? l.language}: ~US$ {l.totalUsd.toFixed(2)}
+                      {l.narrationUsd > 0 ? ` (texto ~US$ ${l.textUsd.toFixed(2)} + narração ~US$ ${l.narrationUsd.toFixed(2)})` : " (só texto)"}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </div>
+        )}
+      </fieldset>
+
       <fieldset className="space-y-2">
         <legend className="mb-1 text-sm font-medium text-cream">Gerar também</legend>
         {(
@@ -440,8 +530,8 @@ export function GenerateForm({
               "narration",
               "Narração da história inteira",
               intimate
-                ? `vozes em português, com ${intensity === "intensa" ? "suspiros, respiração e gemidos" : "suspiros e respiração"} nos trechos íntimos, só para quem tem acesso completo`
-                : "vozes em português, só para quem tem acesso completo",
+                ? `uma voz por personagem, com ${intensity === "intensa" ? "suspiros, respiração e gemidos" : "suspiros e respiração"} nos trechos íntimos, só para quem tem acesso completo`
+                : "uma voz por personagem, só para quem tem acesso completo",
             ],
             ["ambient", "Som ambiente", `ambiente que acompanha a história (até ${AMBIENT_MAX_SEGMENTS} trechos de ~${ambientSeconds}s em loop, um por lugar); a leitora liga e desliga`],
           ] as const

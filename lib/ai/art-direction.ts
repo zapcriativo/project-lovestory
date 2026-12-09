@@ -1,20 +1,25 @@
 // Direção de arte das ilustrações (capa, cena, modo ouvir, avatares e íntimas). Regras puras, sem servidor.
 //
-// Decisão de produto (dez/2026): o estilo continua AQUARELA, mas as imagens não podem parecer "AI slop": nada de
-// "digital painting / cinematic lighting" genérico, paleta fixa vinho/ameixa/âmbar e casal sempre centrado.
-//  - o estilo é aquarela de verdade (lavagens translúcidas, papel texturizado, bordas soltas, pigmento que sangra);
-//  - a PALETA é da história (derivada do lugar e do clima na bíblia, gravada em `stories.art_direction` e reaproveitável
-//    nas partes de uma série); histórias antigas, sem paleta, caem na paleta antiga (LEGACY_PALETTE);
+// Decisão de produto (dez/2026): o estilo é o de DESENHO de antes (ilustração digital, pinceladas expressivas, luz
+// cinematográfica). Pontos mantidos da última revisão de direção de arte:
+//  - a PALETA-BASE da história (derivada do lugar e do clima na bíblia, gravada em `stories.art_direction` e
+//    reaproveitável nas partes de uma série); histórias antigas, sem paleta, caem na paleta antiga (LEGACY_PALETTE);
+//  - o AJUSTE DE COR E LUZ POR CENA (`mood_light`): cada imagem recebe a hora, a luz e a cor dominante do seu momento,
+//    que valem mais que a paleta-base naquele quadro (noite de chuva = azuis frios e âmbar pontual; fim de tarde =
+//    dourados). Sem `mood_light` (histórias antigas), vale a paleta da história;
 //  - a COMPOSIÇÃO varia entre as imagens da mesma história (sorteio determinístico por índice, nunca igual à anterior);
 //  - imperfeição natural (pele com textura, sem aspecto plástico) no prompt e no negative prompt.
 // As regras de segurança (adultos 21+, sem close genital, sem penetração em primeiro plano, sem fluidos) NÃO ficam aqui:
 // ficam em intimate-prompt.ts e em SAFETY_RULES, e nada daqui as enfraquece.
 
-import { sanitizeIntimateField } from "@/lib/venice/intimate-prompt";
+import { sanitizeIntimateField, sanitizeIntimateScene } from "@/lib/venice/intimate-prompt";
 
-/** Estilo: aquarela ilustrada, nunca fotográfica nem pintura digital lisa. */
-export const WATERCOLOR_STYLE =
-  "Hand-painted watercolor illustration on textured cold-press paper: translucent layered washes, soft wet-on-wet color bleeds, pigment pooling and blooming at the edges, loose uneven edges that dissolve into bare paper, visible brushstrokes and paper grain, fine ink linework only where it helps. Editorial and painterly, hand-made and slightly imperfect, never photographic.";
+/** Estilo: ilustração digital pintada, expressiva, nunca fotográfica. */
+export const DRAWN_STYLE =
+  "Digital painting look, delicate expressive brushwork, refined details, editorial painterly illustration, never photographic.";
+
+/** Luz padrão das cenas (a cor e a hora vêm da paleta e do `mood_light`). */
+export const CINEMATIC_LIGHT = "Cinematic lighting, soft shadows.";
 
 /** Imperfeição natural: contra o aspecto plástico/liso de "render". */
 export const NATURAL_IMPERFECTION =
@@ -22,7 +27,7 @@ export const NATURAL_IMPERFECTION =
 
 /** Termos para o negative prompt (capa, cena e modo ouvir; as íntimas usam INTIMATE_NEGATIVE_PROMPT, que também os leva). */
 export const NATURAL_NEGATIVE =
-  "plastic skin, waxy skin, airbrushed, overly smooth, glossy render, cgi, 3d render, digital painting, oversaturated, generic stock illustration";
+  "plastic skin, waxy skin, airbrushed, overly smooth, glossy render, cgi, 3d render, oversaturated, generic stock illustration";
 
 /** Paleta antiga (vinho/ameixa/âmbar): só para histórias já publicadas, que não têm paleta própria. */
 export const LEGACY_PALETTE = "deep warm tones: wine, plum, burnt rose, amber and lilac";
@@ -39,12 +44,32 @@ export function cleanPalette(value: unknown, max = PALETTE_MAX): string {
   return text.length > max ? text.slice(0, max).replace(/\s+\S*$/, "") : text;
 }
 
-/** Frase da paleta no prompt: a da história; sem ela (história antiga), a paleta antiga. */
-export function paletteSentence(palette?: string | null): string {
-  const own = cleanPalette(palette ?? "");
-  return own
-    ? `Color palette of this story (use it consistently, it comes from the place and mood of the story): ${own}. Light follows the place and time of day, not a generic warm glow.`
-    : `Palette of ${LEGACY_PALETTE}, adapted to the setting of the story.`;
+const MOOD_MAX = 120;
+
+/**
+ * Cor e luz DAQUELE momento (`mood_light`): inglês curto (hora do dia, luz e cor dominante), uma linha, até ~120
+ * caracteres, pelo mesmo sanitizador do texto de cena (nada de termo proibido vindo da IA).
+ */
+export function cleanMoodLight(value: unknown, max = MOOD_MAX): string {
+  if (typeof value !== "string") return "";
+  const text = sanitizeIntimateScene(value.replace(/\s+/g, " ").trim()).replace(/[\s.;,]+$/, "");
+  return text.length > max ? text.slice(0, max).replace(/\s+\S*$/, "") : text;
+}
+
+/**
+ * Cor e luz no prompt. A paleta da história é a BASE; o `mood_light` do momento a ajusta nesta imagem e vale mais que
+ * ela. Sem `mood_light` (histórias antigas): só a paleta da história. Sem paleta: a paleta antiga (e, com `mood_light`,
+ * ele a ajusta do mesmo jeito).
+ */
+export function paletteSentence(palette?: string | null, moodLight?: string | null): string {
+  const base = cleanPalette(palette ?? "");
+  const mood = cleanMoodLight(moodLight ?? "");
+  if (mood) {
+    return `${base ? `Base palette of the story: ${base}` : `Base palette of the story: ${LEGACY_PALETTE}, adapted to the setting`}; for this exact moment shift the colors and light to: ${mood}. The light of this moment wins over the base palette.`;
+  }
+  return base
+    ? `Color palette of this story (use it consistently, it comes from the place and mood of the story): ${base}. Light follows the place and time of day, not a generic warm glow.`
+    : `Palette of ${LEGACY_PALETTE}, adapted to the setting of the story. Warm points of light.`;
 }
 
 /**
@@ -92,4 +117,4 @@ export function compositionSentence(shot?: string | null): string {
 }
 
 /** Direção de arte curta para o prompt dos avatares (mesma linguagem das cenas e das íntimas, fundo liso). */
-export const PORTRAIT_STYLE = `${WATERCOLOR_STYLE} ${NATURAL_IMPERFECTION}`;
+export const PORTRAIT_STYLE = `${DRAWN_STYLE} ${NATURAL_IMPERFECTION}`;

@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { LibraryItem } from "@/lib/data";
 import { fullPositionToSample } from "@/lib/access";
 import { formatDuration } from "@/lib/format";
+import { getT } from "@/lib/i18n/server";
 import { StoryCover } from "@/components/story-cover";
 import { Icon } from "@/components/ui";
 
@@ -11,13 +12,15 @@ import { Icon } from "@/components/ui";
  * da história ("50% da amostra"). Isso depende de `sampleRatio` no item; sem ele, mostra só "Amostra grátis"
  * (sem percentual nem barra), para não exibir um número que não bate com o resto do app.
  */
-export function ContinueReading({ items, title = "Continuar lendo" }: { items: LibraryItem[]; title?: string }) {
+export async function ContinueReading({ items, title, id = "continue-reading" }: { items: LibraryItem[]; title?: string; id?: string }) {
   if (!items.length) return null;
-  const headingId = `continue-${title.toLowerCase().replace(/[^a-z]+/g, "-")}`;
+  const t = await getT();
+  const heading = title ?? t("continueReading.title");
+  const headingId = id;
   return (
     <section className="space-y-4" aria-labelledby={headingId}>
       <h2 id={headingId} className="font-serif text-2xl text-cream">
-        {title}
+        {heading}
       </h2>
       <ul className="grid grid-cols-[minmax(0,1fr)] gap-3 sm:grid-cols-2">
         {items.map((item) => {
@@ -35,18 +38,22 @@ export function ContinueReading({ items, title = "Continuar lendo" }: { items: L
           const audio = !locked && story.has_narration && (progress?.audioSeconds ?? 0) > 3 ? progress!.audioSeconds : 0;
           const readLabel = isSample
             ? pct === null
-              ? "Amostra grátis"
+              ? t("continueReading.sampleOnly")
               : pct >= 99
-                ? "Amostra lida"
-                : `${pct}% da amostra`
+                ? t("continueReading.sampleRead")
+                : t("continueReading.percentSample", { pct })
             : progress
               ? pct! >= 99
-                ? "Lida até o fim"
-                : `${pct}% lido`
-              : "Ainda não começou";
+                ? t("continueReading.finished")
+                : t("continueReading.percentRead", { pct: pct! })
+              : t("continueReading.notStarted");
           const parts = [
             readLabel,
-            audio ? `ouviu ${formatDuration(audio)}${story.narration_seconds ? ` de ${formatDuration(story.narration_seconds)}` : ""}` : null,
+            audio
+              ? story.narration_seconds
+                ? t("continueReading.listenedOf", { time: formatDuration(audio), total: formatDuration(story.narration_seconds) })
+                : t("continueReading.listened", { time: formatDuration(audio) })
+              : null,
           ].filter(Boolean);
           return (
             <li key={story.id} className="min-w-0">
@@ -65,7 +72,7 @@ export function ContinueReading({ items, title = "Continuar lendo" }: { items: L
                       aria-valuenow={pct}
                       aria-valuemin={0}
                       aria-valuemax={100}
-                      aria-label={isSample ? `Progresso na amostra de ${story.title}` : `Progresso em ${story.title}`}
+                      aria-label={isSample ? t("continueReading.progressSample", { title: story.title ?? "" }) : t("continueReading.progress", { title: story.title ?? "" })}
                     >
                       <div className="h-full rounded-full bg-rose" style={{ width: `${pct}%` }} />
                     </div>
@@ -76,7 +83,7 @@ export function ContinueReading({ items, title = "Continuar lendo" }: { items: L
                 ) : (
                   <Icon name={audio ? "headphones" : "arrow-right"} className="size-5 shrink-0 text-rose" />
                 )}
-                {locked && <span className="sr-only">Só a amostra grátis</span>}
+                {locked && <span className="sr-only">{t("common.sampleOnly")}</span>}
               </Link>
             </li>
           );

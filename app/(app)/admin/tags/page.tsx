@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { getTags } from "@/lib/data";
+import { TaxonomyTranslationsPanel } from "@/components/admin-taxonomy-panel";
 import { deleteTag } from "@/lib/actions/admin";
 import { TagForm } from "./tag-form";
 
@@ -20,15 +21,23 @@ export default async function TagsPage() {
             {tags
               .filter((t) => t.kind === kind)
               .map((t) => (
-                <li key={t.id} className="flex items-center gap-4 px-4 py-2.5 text-sm">
-                  <span className="flex-1 text-cream">{t.name}</span>
-                  <code className="text-muted">{t.slug}</code>
-                  <form action={deleteTag}>
-                    <input type="hidden" name="id" value={t.id} />
-                    <button type="submit" className="text-xs text-muted hover:text-rose">
-                      Excluir
-                    </button>
-                  </form>
+                <li key={t.id} className="px-4 py-2.5 text-sm">
+                  <div className="flex items-center gap-4">
+                    <span className="flex-1 text-cream">{t.name}</span>
+                    <code className="text-muted">{t.slug}</code>
+                    <form action={deleteTag}>
+                      <input type="hidden" name="id" value={t.id} />
+                      <button type="submit" className="text-xs text-muted hover:text-rose">
+                        Excluir
+                      </button>
+                    </form>
+                  </div>
+                  <details className="mt-2">
+                    <summary className="cursor-pointer text-xs text-muted hover:text-cream">Traduções</summary>
+                    <div className="mt-3">
+                      <TaxonomyTranslationsPanel kind="tag" id={t.id} compact />
+                    </div>
+                  </details>
                 </li>
               ))}
           </ul>

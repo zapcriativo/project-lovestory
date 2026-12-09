@@ -14,6 +14,8 @@ import {
   snoozeUntil,
   type InstallPlatform,
 } from "@/components/install-logic";
+import { useT } from "@/lib/i18n/client";
+import { rich } from "@/lib/i18n/rich";
 
 type BeforeInstallPromptEvent = Event & {
   prompt: () => Promise<void>;
@@ -44,6 +46,7 @@ function isStandalone(): boolean {
 
 /** Convite discreto para instalar o app (Chrome/Edge/Android via evento; iPhone/iPad com instruções). */
 export function InstallPrompt() {
+  const t = useT();
   const pathname = usePathname();
   const promptEvent = useRef<BeforeInstallPromptEvent | null>(null);
   const [platform, setPlatform] = useState<InstallPlatform>("none");
@@ -137,18 +140,16 @@ export function InstallPrompt() {
           <Image src="/icons/icon-192.png" alt="" width={48} height={48} unoptimized className="size-12 shrink-0 rounded-xl" />
           <div className="min-w-0 flex-1">
             <h2 id="install-title" className="font-serif text-lg leading-tight text-cream">
-              Instale o Entrelinhas
+              {t("install.title")}
             </h2>
             <p id="install-desc" className="mt-1 text-sm text-muted">
-              {platform === "ios"
-                ? "Tenha o app na Tela de Início, com acesso rápido e em tela cheia."
-                : "Abra suas histórias direto da tela do aparelho, em tela cheia e com acesso rápido."}
+              {platform === "ios" ? t("install.descIos") : t("install.desc")}
             </p>
           </div>
           <button
             type="button"
             onClick={snooze}
-            aria-label="Fechar convite para instalar"
+            aria-label={t("install.closeAria")}
             className="-mr-1 -mt-1 rounded-lg p-1.5 text-muted hover:bg-wine hover:text-cream focus-visible:outline-2 focus-visible:outline-rose"
           >
             <Icon name="x" className="size-4" />
@@ -161,29 +162,29 @@ export function InstallPrompt() {
               <li className="flex items-center gap-2.5">
                 <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-night text-xs">1</span>
                 <span>
-                  Toque em <strong className="font-semibold">Compartilhar</strong>
+                  {rich(t("install.step1"), { strong: (c) => <strong className="font-semibold">{c}</strong> })}
                   <ShareGlyph />
                 </span>
               </li>
               <li className="flex items-center gap-2.5">
                 <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-night text-xs">2</span>
                 <span>
-                  Escolha <strong className="font-semibold">Adicionar à Tela de Início</strong>
+                  {rich(t("install.step2"), { strong: (c) => <strong className="font-semibold">{c}</strong> })}
                   <AddGlyph />
                 </span>
               </li>
             </ol>
             <button type="button" onClick={snooze} className={`${buttonStyles.ghost} mt-2 w-full`}>
-              Entendi
+              {t("install.understood")}
             </button>
           </>
         ) : (
           <div className="mt-3 flex gap-2">
             <button type="button" onClick={install} className={`${buttonStyles.primary} flex-1`}>
-              Instalar
+              {t("install.install")}
             </button>
             <button type="button" onClick={snooze} className={buttonStyles.ghost}>
-              Agora não
+              {t("install.notNow")}
             </button>
           </div>
         )}

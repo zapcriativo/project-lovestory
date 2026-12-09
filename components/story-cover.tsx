@@ -1,6 +1,7 @@
 import Image from "next/image";
 import { coverUrl } from "@/lib/data";
 import { cx } from "@/components/ui";
+import { getT } from "@/lib/i18n/server";
 
 // Paletas para a capa provisória (enquanto não há ilustração), na direção de arte do app.
 const gradients = [
@@ -17,7 +18,7 @@ function hash(text: string) {
   return Math.abs(h);
 }
 
-export function StoryCover({
+export async function StoryCover({
   story,
   sizes = "(min-width: 768px) 220px, 45vw",
   priority,
@@ -30,17 +31,18 @@ export function StoryCover({
   className?: string;
   showTitle?: boolean;
 }) {
+  const t = await getT();
   const url = coverUrl(story.cover_path);
   const title = story.title ?? "";
   return (
     <div className={cx("relative aspect-[3/4] overflow-hidden rounded-xl bg-wine", className)}>
       {url ? (
-        <Image src={url} alt={story.cover_alt ?? `Capa de ${title}`} fill sizes={sizes} priority={priority} className="object-cover" />
+        <Image src={url} alt={story.cover_alt ?? t("cover.alt", { title })} fill sizes={sizes} priority={priority} className="object-cover" />
       ) : (
         <div
           className={cx("absolute inset-0 bg-gradient-to-b", gradients[hash(story.slug ?? title) % gradients.length])}
           role="img"
-          aria-label={`Capa provisória de ${title}`}
+          aria-label={t("cover.placeholderAlt", { title })}
         >
           <div className="absolute -right-8 -top-8 size-40 rounded-full bg-amber/20 blur-3xl" />
           <div className="absolute -bottom-10 -left-6 size-40 rounded-full bg-rose/25 blur-3xl" />

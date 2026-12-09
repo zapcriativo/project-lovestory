@@ -18,6 +18,12 @@ export const startGenerationSchema = z.object({
   narration: z.literal("on").optional(),
   ambient: z.literal("on").optional(),
   text_model: z.string().trim().optional(),
+  /** Idioma do texto original (código de `languages` ativo; padrão pt-BR). Existência e estado são checados na action. */
+  language: z.string().trim().regex(/^[a-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$/, "Idioma inválido.").max(35).optional().default("pt-BR"),
+  /** Narra também as traduções: "on" | "off". Ausente = igual a `narration`. */
+  translate_narration: z.enum(["on", "off"]).optional(),
+  /** Idiomas extras (campo repetido `translate_to`): texto e metadados traduzidos no mesmo job. Existência checada na action. */
+  translateTo: z.array(z.string().trim().regex(/^[a-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$/, "Idioma inválido.")).max(12, "Escolha no máximo 12 idiomas extras.").default([]),
   /** Paleta / direção de arte das imagens (opcional, ex.: a da parte anterior de uma série). Vazia: a IA deriva do lugar e do clima. */
   art_direction: z.string().trim().max(600, "Paleta/direção de arte: no máximo 600 caracteres.").optional().default(""),
   /** Personagens já cadastradas que voltam nesta história (campo repetido `cast_ids` no formulário). */
@@ -35,6 +41,9 @@ export const startGenerationSchema = z.object({
     .max(MAX_ACTS, `Escolha no máximo ${MAX_ACTS} atos e posições.`)
     .refine((list) => list.every(isActId), "Ato ou posição inválido.")
     .default([]),
+}).refine((d) => !d.translateTo.some((l) => l.toLowerCase() === d.language.toLowerCase()), {
+  path: ["translateTo"],
+  message: "Não traduza para o idioma original.",
 }).refine((d) => d.minutes <= maxMinutesFor(d.intensity), {
   // Só a intensa tem teto menor que o geral (abertura curta, cena longa, desfecho curto).
   path: ["minutes"],
