@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
-import { getAmbientForAdmin, getImageEditModelsForAdmin, getListenImagesForAdmin, getAdminCharacters, getAdminStory, getFreeMonthWindows, getTags } from "@/lib/data";
+import { getAmbientForAdmin, getImageEditModelsForAdmin, getListenImagesForAdmin, getAdminCategories, getAdminCharacters, getAdminSeries, getAdminStory, getFreeMonthWindows, getTags } from "@/lib/data";
 import { isoToBrtInput } from "@/lib/datetime";
 import { formatDuration } from "@/lib/format";
 import { monthWindow } from "@/lib/schedule";
@@ -49,10 +49,12 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
   const [{ id }, sp] = await Promise.all([params, searchParams]);
   if (!z.uuid().safeParse(id).success) notFound();
 
-  const [data, tags, characters, allWindows, voices, renarration, listenEstimate, listenImages, editModels, ambient, ambientEstimate] = await Promise.all([
+  const [data, tags, characters, categories, allSeries, allWindows, voices, renarration, listenEstimate, listenImages, editModels, ambient, ambientEstimate] = await Promise.all([
     getAdminStory(id),
     getTags(),
     getAdminCharacters(),
+    getAdminCategories(),
+    getAdminSeries(),
     getFreeMonthWindows(),
     getStoryVoices(id),
     estimateRenarration(id),
@@ -63,7 +65,10 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
     estimateAmbient(id),
   ]);
   if (!data) notFound();
-  const { story, tagIds, cast, body, sample, sampleRatio, freeWindows, mediaUrls } = data;
+  const { story, tagIds, categoryIds, seriesLink, cast, body, sample, sampleRatio, freeWindows, mediaUrls } = data;
+
+  const seriesRow = seriesLink ? allSeries.find((x) => x.id === seriesLink.series_id) : undefined;
+  const storySeries = seriesLink && seriesRow ? { id: seriesRow.id, title: seriesRow.title, position: seriesLink.position } : null;
 
   const now = new Date();
   const hasText = Boolean(body.trim());
@@ -200,6 +205,8 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
           <StoryForm
             tags={tags}
             characters={characters.map((c) => ({ id: c.id, name: c.name, kind: c.kind, status: c.status }))}
+            categories={categories.map((c) => ({ id: c.id, name: c.name, published: c.published }))}
+            series={storySeries}
             values={{
               id: story.id,
               title: story.title,
@@ -212,6 +219,7 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
               publish_at: isoToBrtInput(story.publish_at),
               target_minutes: story.target_minutes,
               tagIds,
+              categoryIds,
               cast,
             }}
           />

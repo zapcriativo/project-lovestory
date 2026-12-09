@@ -22,6 +22,8 @@ export const startGenerationSchema = z.object({
   castIds: z.array(z.uuid()).max(4, "Escolha no máximo 4 personagens do elenco.").default([]),
   /** Tags de representação/estilo escolhidas pelo editor (campo repetido `tag_slugs`). Existência e tipo são checados na action. */
   tagSlugs: z.array(z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, "Tag inválida.")).max(MAX_CHOSEN_TAGS, `Escolha no máximo ${MAX_CHOSEN_TAGS} tags.`).default([]),
+  /** Categorias (temas) da história (campo repetido `category_ids`): a história rascunho nasce já ligada a elas. Existência checada na action. */
+  categoryIds: z.array(z.uuid("Categoria inválida.")).max(10, "Escolha no máximo 10 categorias.").default([]),
   /**
    * Atos e posições da cena íntima, NA ORDEM em que a história deve percorrê-los (campo repetido `acts`; ids de
    * ACT_OPTIONS em lib/ai/acts.ts). Vazio = a action sorteia o padrão (4 atos, o 1º sempre sexo oral).

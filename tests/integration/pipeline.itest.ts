@@ -161,6 +161,7 @@ afterAll(async () => {
         if (links.length) await tx.delete(schema.characters).where(and(inArray(schema.characters.id, links.map((l) => l.c)), eq(schema.characters.status, "draft")));
       }
       await tx.execute(sql`delete from public.characters where slug like ${`itest-pipe-${RUN}-%`}`);
+      await tx.execute(sql`delete from public.categories where slug like ${`itest-pipe-${RUN}-%`}`);
     });
     await authPool.query("delete from users where email like $1", [`itest-pipe-%-${run}@entrelinhas.test`]);
     await authPool.end();
@@ -254,6 +255,24 @@ describe("pipeline de ponta a ponta com a Venice falsa", () => {
     const bad = await submit(["de_quatro", "nao_existe"]);
     expect(bad.url).toBeNull();
     expect(bad.state?.error).toBe("Ato ou posição inválido.");
+  });
+
+  it("categoryIds: createGenerationJob liga a história rascunho às categorias (e só a elas); sem categorias nada é ligado", async () => {
+    const mk = async (n: string) =>
+      (await svc((tx) => tx.insert(schema.categories).values({ slug: `itest-pipe-${RUN}-${n}`, name: `Categoria ${n}`, published: true }).returning({ id: schema.categories.id })))[0].id;
+    const [c1, c2] = [await mk("a"), await mk("b")];
+    const settings = { targetMinutes: 3, parts: 1, wordsPerPart: 450, intensity: "leve" as const, images: false, narration: false, ambient: false, textModel: "mock" };
+    const linked = async (id: string) => (await svc((tx) => tx.select().from(schema.story_categories).where(eq(schema.story_categories.story_id, id)))).map((l) => l.category_id).sort();
+
+    const withCats = await pipeline.createGenerationJob({ theme: `Com categorias ${RUN}`, context: "", userId: adminId, settings: { ...settings, categoryIds: [c1, c2, c1] } });
+    expect(await linked(withCats.storyId)).toEqual([c1, c2].sort());
+    const [job] = await svc((tx) => tx.select().from(schema.generation_jobs).where(eq(schema.generation_jobs.id, withCats.jobId)));
+    expect(job.settings).toMatchObject({ categoryIds: [c1, c2, c1] });
+    const [story] = await svc((tx) => tx.select().from(schema.stories).where(eq(schema.stories.id, withCats.storyId)));
+    expect(story.status).toBe("draft"); // nasce como rascunho, como sempre
+
+    const without = await pipeline.createGenerationJob({ theme: `Sem categorias ${RUN}`, context: "", userId: adminId, settings });
+    expect(await linked(without.storyId)).toEqual([]);
   });
 
   it("roda todos os passos até 'done' (sem transação aberta nas chamadas à Venice, com pool de 1 conexão)", async () => {

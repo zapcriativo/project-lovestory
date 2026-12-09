@@ -1,12 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { getCharacterBySlug, requireViewer } from "@/lib/data";
+import { getCharacterBySlug, getSeriesByCharacter, requireViewer } from "@/lib/data";
 import { FreeMonthFeature } from "@/components/free-month-feature";
 import { countryFlag, countryLabel } from "@/lib/format";
 import { CharacterAvatar, CharacterCircle } from "@/components/character-avatar";
 import { FollowCharacterButton } from "@/components/follow-character-button";
 import { StoryCard, StoryGrid } from "@/components/story-card";
+import { CollectionCard, storiesCountLabel } from "@/components/collection-card";
 import { Icon } from "@/components/ui";
 
 export async function generateMetadata({ params }: PageProps<"/personagem/[slug]">): Promise<Metadata> {
@@ -21,6 +22,7 @@ export default async function CharacterPage({ params }: PageProps<"/personagem/[
   const data = await getCharacterBySlug(slug);
   if (!data) notFound();
   const { character, members, couples, stories, isFollowing } = data;
+  const seriesList = await getSeriesByCharacter(character.id);
   const isCouple = character.kind === "couple";
   const freeStory = stories.find((s) => s.is_free_now) ?? null;
   const origins = isCouple ? character.origins : character.origin_country ? [character.origin_country] : [];
@@ -63,6 +65,28 @@ export default async function CharacterPage({ params }: PageProps<"/personagem/[
               <CharacterCircle key={c.id} character={c} href={`/personagem/${c.slug}`} />
             ))}
           </div>
+        </section>
+      )}
+
+      {seriesList.length > 0 && (
+        <section className="space-y-4" aria-labelledby="series-title">
+          <h2 id="series-title" className="font-serif text-2xl text-cream">
+            Séries
+          </h2>
+          <ul className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-4">
+            {seriesList.map((sr) => (
+              <li key={sr.id}>
+                <CollectionCard
+                  href={`/serie/${sr.slug}`}
+                  slug={sr.slug}
+                  title={sr.title}
+                  coverPath={sr.cover_path}
+                  coverAlt={sr.cover_alt}
+                  caption={storiesCountLabel(sr.published_stories)}
+                />
+              </li>
+            ))}
+          </ul>
         </section>
       )}
 

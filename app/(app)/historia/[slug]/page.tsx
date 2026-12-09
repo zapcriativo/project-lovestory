@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { getCatalog, getCurrentFreeStory, getLibraryEntry, getProgress, getStoryBySlug, requireViewer } from "@/lib/data";
+import { getCatalog, getCurrentFreeStory, getLibraryEntry, getProgress, getSeriesForStory, getStoryBySlug, requireViewer } from "@/lib/data";
 import { formatDuration, formatReleaseDate } from "@/lib/format";
 import { fullPositionToSample } from "@/lib/access";
 import { StoryCover } from "@/components/story-cover";
@@ -23,7 +23,11 @@ export default async function StoryPage({ params }: PageProps<"/historia/[slug]"
   if (!data) notFound();
   const { story, tags, cast, access, sampleRatio } = data;
 
-  const [saved, progress] = await Promise.all([getLibraryEntry(viewer.id, story.id!), getProgress(viewer.id, story.id!)]);
+  const [saved, progress, seriesInfo] = await Promise.all([
+    getLibraryEntry(viewer.id, story.id!),
+    getProgress(viewer.id, story.id!),
+    getSeriesForStory(story.id!),
+  ]);
   const isSample = access.level === "sample";
   const isFull = access.level === "full";
   // Na amostra, aponta caminhos para ler de graça: a grátis do mês e as sempre grátis.
@@ -224,6 +228,47 @@ export default async function StoryPage({ params }: PageProps<"/historia/[slug]"
           )}
         </div>
       </section>
+
+      {seriesInfo && (
+        <section aria-labelledby="series-title" className="space-y-4 rounded-2xl border border-rose/30 bg-plum p-4 md:p-5">
+          <div className="space-y-1">
+            <p className="text-xs font-semibold tracking-[0.2em] text-rose">SÉRIE</p>
+            <h2 id="series-title" className="font-serif text-xl text-cream md:text-2xl">
+              Faz parte da série{" "}
+              <Link href={`/serie/${seriesInfo.series.slug}`} className="text-rose underline-offset-4 hover:underline">
+                {seriesInfo.series.title}
+              </Link>{" "}
+              <span className="whitespace-nowrap text-muted">
+                · Parte {seriesInfo.part} de {seriesInfo.total}
+              </span>
+            </h2>
+            <p className="text-sm text-muted">Cada parte tem começo, meio e fim; juntas, elas se completam.</p>
+          </div>
+          <nav aria-label="Partes da série" className="flex flex-wrap items-stretch gap-3">
+            {seriesInfo.previous && (
+              <Link href={`/historia/${seriesInfo.previous.slug}`} className={`${buttonStyles.outline} min-w-0 justify-start text-left`}>
+                <Icon name="arrow-left" className="size-4 shrink-0" />
+                <span className="min-w-0">
+                  <span className="block text-xs text-muted">Parte anterior · Parte {seriesInfo.previous.part}</span>
+                  <span className="block truncate">{seriesInfo.previous.title}</span>
+                </span>
+              </Link>
+            )}
+            {seriesInfo.next && (
+              <Link href={`/historia/${seriesInfo.next.slug}`} className={`${buttonStyles.outline} min-w-0 justify-end text-right sm:ml-auto`}>
+                <span className="min-w-0">
+                  <span className="block text-xs text-muted">Próxima parte · Parte {seriesInfo.next.part}</span>
+                  <span className="block truncate">{seriesInfo.next.title}</span>
+                </span>
+                <Icon name="arrow-right" className="size-4 shrink-0" />
+              </Link>
+            )}
+            <Link href={`/serie/${seriesInfo.series.slug}`} className={`${buttonStyles.ghost} text-sm`}>
+              Ver a série inteira
+            </Link>
+          </nav>
+        </section>
+      )}
 
       {cast.length > 0 && (
         <section className="space-y-4" aria-labelledby="cast-title">

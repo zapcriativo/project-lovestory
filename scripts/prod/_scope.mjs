@@ -1,6 +1,7 @@
 // Escopo do conteúdo copiado para produção (compartilhado por copy-content.mjs e copy-files.mjs).
 // Regra: histórias PUBLICADAS (ou todas, com --include-drafts), as personagens ligadas a elas (mais as já publicadas e os
-// vínculos de casal), tags e o "grátis do mês". Nunca usuárias, perfis, sessões, assinaturas, biblioteca, progresso, jobs de geração.
+// vínculos de casal), tags, categorias e séries (só as publicadas, ou todas com --include-drafts; o dono de uma série entra
+// no escopo de personagens) e o "grátis do mês". Nunca usuárias, perfis, sessões, assinaturas, biblioteca, progresso, jobs de geração.
 import { isLocalHost, die } from "./_lib.mjs";
 
 export const DEV_SERVICE_URL = "postgres://app_service:dev-service-local@127.0.0.1:56432/entrelinhas";
@@ -26,8 +27,19 @@ export async function readAsService(client, fn) {
 
 export async function readScope(client, { includeDrafts }) {
   const stories = (await client.query(`select id from public.stories ${includeDrafts ? "" : "where status = 'published'"} order by id`)).rows.map((r) => r.id);
+  const where = includeDrafts ? "" : "where published";
+  const categories = (await client.query(`select id from public.categories ${where} order by id`)).rows.map((r) => r.id);
+  const series = (await client.query(`select id from public.series ${where} order by id`)).rows.map((r) => r.id);
   const chars = new Set(
-    (await client.query("select id from public.characters where status = 'published' or id in (select character_id from public.story_characters where story_id = any($1::uuid[]))", [stories])).rows.map((r) => r.id),
+    (
+      await client.query(
+        `select id from public.characters
+          where status = 'published'
+             or id in (select character_id from public.story_characters where story_id = any($1::uuid[]))
+             or id in (select character_id from public.series where id = any($2::uuid[]) and character_id is not null)`,
+        [stories, series],
+      )
+    ).rows.map((r) => r.id),
   );
   // vínculos de casal: puxa os dois lados para dentro do escopo
   for (let i = 0; i < 2; i++) {
@@ -43,7 +55,7 @@ export async function readScope(client, { includeDrafts }) {
     }
   }
   const tags = (await client.query("select id from public.tags order by id")).rows.map((r) => r.id);
-  return { stories, characters: [...chars].sort(), tags };
+  return { stories, characters: [...chars].sort(), tags, categories, series };
 }
 
 /** Arquivos referenciados pelo escopo: [{ bucket, path, ref }] (bucket lógico = prefixo no S3). */
@@ -59,6 +71,12 @@ export async function readFileRefs(client, scope) {
   }
   for (const r of (await client.query("select id, avatar_path from public.characters where id = any($1::uuid[])", [scope.characters])).rows) {
     add("character-avatars", r.avatar_path, `characters.avatar_path ${r.id}`);
+  }
+  for (const r of (await client.query("select id, cover_path from public.categories where id = any($1::uuid[])", [scope.categories])).rows) {
+    add("covers", r.cover_path, `categories.cover_path ${r.id}`);
+  }
+  for (const r of (await client.query("select id, cover_path from public.series where id = any($1::uuid[])", [scope.series])).rows) {
+    add("covers", r.cover_path, `series.cover_path ${r.id}`);
   }
   return refs;
 }

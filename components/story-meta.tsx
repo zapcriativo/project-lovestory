@@ -1,5 +1,5 @@
 import { minutesForWords } from "@/lib/story-text";
-import { formatDate } from "@/lib/format";
+import { formatDate, formatReleaseDate } from "@/lib/format";
 import { Badge, cx, Icon } from "@/components/ui";
 
 type DurationSource = {
@@ -155,4 +155,19 @@ export function IntensityFlames({
       )}
     </span>
   );
+}
+
+/**
+ * Situação de publicação de uma história para as telas de admin: rascunho, publicada sem data de lançamento,
+ * agendada (data no futuro) ou no ar. Calculada no servidor (o texto depende do "agora").
+ */
+export function storyPublishState(
+  status: string,
+  publishAt: string | null,
+  now: Date = new Date(),
+): { state: "draft" | "no_date" | "scheduled" | "live"; label: string } {
+  if (status !== "published") return { state: "draft", label: "Rascunho" };
+  if (!publishAt) return { state: "no_date", label: "Publicada sem data" };
+  if (new Date(publishAt) > now) return { state: "scheduled", label: `Agendada · ${formatReleaseDate(publishAt)}` };
+  return { state: "live", label: "Publicada" };
 }

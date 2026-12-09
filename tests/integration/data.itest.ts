@@ -117,6 +117,8 @@ afterAll(async () => {
   await db.withServiceDb(async (tx) => {
     await tx.execute(sql`delete from public.monthly_free_stories`);
     await tx.execute(sql`delete from public.stories where slug like ${`itest-${RUN}-%`}`);
+    await tx.execute(sql`delete from public.series where slug like ${`itest-${RUN}-%`}`);
+    await tx.execute(sql`delete from public.categories where slug like ${`itest-${RUN}-%`}`);
     await tx.execute(sql`delete from public.characters where slug like ${`itest-${RUN}-%`}`);
     await tx.execute(sql`delete from public.tags where slug like ${`itest-${RUN}-%`}`);
     for (const w of savedWindows) {
@@ -421,6 +423,141 @@ describe("(h) catálogo com tags, busca, origem e elenco", () => {
     session.userId = null;
     expect(await data.getCatalog({ q: RUN })).toEqual([]);
     expect(await data.getCharacters()).toEqual([]);
+  });
+});
+
+describe("(i) categorias e séries", () => {
+  const sid = { s1: randomUUID(), s2: randomUUID(), s3: randomUUID(), draft: randomUUID(), future: randomUUID(), loose: randomUUID() };
+  const cid = { a: randomUUID(), b: randomUUID(), hidden: randomUUID(), empty: randomUUID() };
+  const serId = { pub: randomUUID(), draft: randomUUID() };
+  const chr = { couple: randomUUID(), partner: randomUUID() };
+  const cslug = (n: string) => slug(`cat-${n}`);
+  const sslug = (n: string) => slug(`ser-${n}`);
+  const names = async (f: Parameters<DataMod["getCatalog"]>[0]) => (await data.getCatalog(f)).map((s) => s.id);
+
+  beforeAll(async () => {
+    await db.withServiceDb(async (tx) => {
+      await tx.execute(sql`insert into public.stories (id, slug, title, status, publish_at) values
+        (${sid.s1}, ${slug("cs1")}, ${"Série parte A " + RUN}, 'published', now() - interval '5 days'),
+        (${sid.s2}, ${slug("cs2")}, ${"Série parte B " + RUN}, 'published', now() - interval '3 days'),
+        (${sid.s3}, ${slug("cs3")}, ${"Série parte C " + RUN}, 'published', now() - interval '1 day'),
+        (${sid.draft}, ${slug("csd")}, ${"Série rascunho " + RUN}, 'draft', now() - interval '1 day'),
+        (${sid.future}, ${slug("csf")}, ${"Série agendada " + RUN}, 'published', now() + interval '2 days'),
+        (${sid.loose}, ${slug("csl")}, ${"Solta " + RUN}, 'published', now() - interval '2 days')`);
+      await tx.execute(sql`insert into public.story_contents (story_id, body) select id, ${body} from public.stories where slug like ${`itest-${RUN}-cs%`}`);
+      await tx.execute(sql`insert into public.categories (id, slug, name, description, published, sort_order) values
+        (${cid.a}, ${cslug("a")}, 'Tema A', 'Descrição A', true, 10),
+        (${cid.b}, ${cslug("b")}, 'Tema B', '', true, 20),
+        (${cid.hidden}, ${cslug("oculta")}, 'Tema oculto', '', false, 30),
+        (${cid.empty}, ${cslug("vazia")}, 'Tema sem histórias lançadas', '', true, 40)`);
+      await tx.execute(sql`insert into public.story_categories (story_id, category_id) values
+        (${sid.s1}, ${cid.a}), (${sid.s2}, ${cid.a}), (${sid.draft}, ${cid.a}), (${sid.future}, ${cid.a}),
+        (${sid.s2}, ${cid.b}), (${sid.s3}, ${cid.b}), (${sid.s1}, ${cid.hidden}), (${sid.draft}, ${cid.empty})`);
+      // Dono da série: um casal (a individual BR do arquivo faz parte dele).
+      await tx.execute(sql`insert into public.characters (id, slug, name, kind, age, status) values (${chr.partner}, ${slug("parceira")}, 'Parceira', 'individual', 29, 'published')`);
+      await tx.execute(sql`insert into public.characters (id, slug, name, kind, status) values (${chr.couple}, ${slug("casal")}, 'Casal da série', 'couple', 'published')`);
+      await tx.execute(sql`insert into public.character_members (couple_id, member_id) values (${chr.couple}, ${ids.charBR}), (${chr.couple}, ${chr.partner})`);
+      await tx.execute(sql`insert into public.story_characters (story_id, character_id, role) values (${sid.s1}, ${chr.couple}, 'protagonist')`);
+      await tx.execute(sql`insert into public.series (id, slug, title, synopsis, character_id, published, sort_order) values
+        (${serId.pub}, ${sslug("pub")}, 'Série de teste', 'Sinopse', ${chr.couple}, true, 1),
+        (${serId.draft}, ${sslug("rasc")}, 'Série em rascunho', '', null, false, 2)`);
+      await tx.execute(sql`insert into public.series_stories (story_id, series_id, position) values
+        (${sid.s1}, ${serId.pub}, 1), (${sid.draft}, ${serId.pub}, 2), (${sid.s2}, ${serId.pub}, 3), (${sid.future}, ${serId.pub}, 4), (${sid.s3}, ${serId.pub}, 5),
+        (${sid.loose}, ${serId.draft}, 1)`);
+    });
+  });
+
+  afterAll(async () => {
+    await db.withServiceDb(async (tx) => {
+      await tx.execute(sql`delete from public.series where slug like ${`itest-${RUN}-%`}`);
+      await tx.execute(sql`delete from public.categories where slug like ${`itest-${RUN}-%`}`);
+      await tx.execute(sql`delete from public.characters where slug like ${`itest-${RUN}-%`}`);
+    });
+  });
+
+  it("getCategories: só publicadas com história lançada, na ordem do admin, com a contagem", async () => {
+    session.userId = ids.free1;
+    const mine = (await data.getCategories()).filter((c) => c.slug.startsWith(`itest-${RUN}-`));
+    expect(mine.map((c) => [c.slug, c.published_stories])).toEqual([
+      [cslug("a"), 2], // s1 e s2 (rascunho e agendada não contam)
+      [cslug("b"), 2],
+    ]);
+    expect(mine[0]).toMatchObject({ name: "Tema A", description: "Descrição A", cover_path: null });
+  });
+
+  it("getCategoryBySlug: histórias lançadas no formato do catálogo, com acesso; oculta/vazia = null", async () => {
+    session.userId = ids.free1;
+    const page = await data.getCategoryBySlug(cslug("a"));
+    expect(page?.category).toMatchObject({ slug: cslug("a"), name: "Tema A", published: true, published_stories: 2 });
+    expect(page?.stories.map((s) => s.id)).toEqual([sid.s2, sid.s1]); // publish_at desc; sem rascunho nem agendada
+    expect(page?.stories[0]).toMatchObject({ tags: [], cast: [] });
+    expect(page?.stories.every((s) => s.access.level === "sample")).toBe(true);
+    expect(await data.getCategoryBySlug(cslug("oculta"))).toBeNull(); // não publicada
+    expect(await data.getCategoryBySlug(cslug("vazia"))).toBeNull(); // só história em rascunho
+    expect(await data.getCategoryBySlug("nao-existe")).toBeNull();
+  });
+
+  it("filtro categories: OU dentro do grupo, E com os demais filtros; categoria oculta/inexistente não vaza", async () => {
+    session.userId = ids.free1;
+    expect(await names({ categories: [cslug("a")] })).toEqual([sid.s2, sid.s1]);
+    expect(new Set(await names({ categories: [cslug("a"), cslug("b")] }))).toEqual(new Set([sid.s1, sid.s2, sid.s3]));
+    expect(await names({ categories: [cslug("a")], q: `parte A ${RUN}` })).toEqual([sid.s1]);
+    // E com personagem: a individual BR herda as histórias do casal (só a s1 está ligada a ele)
+    expect(await names({ categories: [cslug("a"), cslug("b")], character: slug("br") })).toEqual([sid.s1]);
+    expect(await names({ categories: [cslug("b")], character: slug("br") })).toEqual([]);
+    expect(await names({ categories: [cslug("oculta")] })).toEqual([]); // o RLS esconde a categoria não publicada
+    expect(await names({ categories: ["nao-existe"] })).toEqual([]);
+    expect(await names({ categories: [] , q: `Solta ${RUN}` })).toEqual([sid.loose]); // lista vazia = sem filtro
+  });
+
+  it("getSeriesBySlug: partes lançadas em ordem, numeradas só entre as lançadas; rascunho = null", async () => {
+    session.userId = ids.free1;
+    const page = await data.getSeriesBySlug(sslug("pub"));
+    expect(page?.total).toBe(3);
+    expect(page?.parts.map((p) => [p.part, p.story.id])).toEqual([[1, sid.s1], [2, sid.s2], [3, sid.s3]]);
+    expect(page?.series).toMatchObject({ slug: sslug("pub"), title: "Série de teste", published: true, published_stories: 3 });
+    expect(page?.series.owner?.slug).toBe(slug("casal"));
+    expect(page?.parts[0].story.access.level).toBe("sample"); // o acesso continua por história
+    expect(await data.getSeriesBySlug(sslug("rasc"))).toBeNull();
+  });
+
+  it("getSeriesForStory: Parte X de N, anterior e próxima só entre as lançadas", async () => {
+    session.userId = ids.free1;
+    const mid = await data.getSeriesForStory(sid.s2);
+    expect(mid).toMatchObject({ part: 2, total: 3 });
+    expect(mid?.series).toMatchObject({ slug: sslug("pub"), title: "Série de teste" });
+    expect(mid?.previous).toMatchObject({ id: sid.s1, part: 1 }); // pula o rascunho que está entre as duas
+    expect(mid?.next).toMatchObject({ id: sid.s3, part: 3 }); // pula a agendada
+    const first = await data.getSeriesForStory(sid.s1);
+    expect(first).toMatchObject({ part: 1, total: 3, previous: null });
+    expect(first?.next).toMatchObject({ id: sid.s2, part: 2 });
+    expect((await data.getSeriesForStory(sid.s3))?.next).toBeNull();
+    expect(await data.getSeriesForStory(sid.loose)).toBeNull(); // a série dela não está publicada
+    expect(await data.getSeriesForStory(randomUUID())).toBeNull();
+    expect(await data.getSeriesForStory("nao-e-uuid")).toBeNull();
+  });
+
+  it("getSeriesByCharacter: dona direta e, na individual, a do casal de que faz parte", async () => {
+    session.userId = ids.free1;
+    expect((await data.getSeriesByCharacter(chr.couple)).map((x) => x.slug)).toEqual([sslug("pub")]);
+    const viaMember = await data.getSeriesByCharacter(ids.charBR);
+    expect(viaMember.map((x) => x.slug)).toEqual([sslug("pub")]);
+    expect(viaMember[0]).toMatchObject({ title: "Série de teste", published_stories: 3 });
+    expect(await data.getSeriesByCharacter(ids.charUS)).toEqual([]);
+    expect(await data.getSeriesByCharacter("nao-e-uuid")).toEqual([]);
+  });
+
+  it("não vaza para visitante nem some a série quando só resta uma história liberada", async () => {
+    session.userId = null;
+    expect(await data.getCategories()).toEqual([]);
+    expect(await data.getCategoryBySlug(cslug("a"))).toBeNull();
+    expect(await data.getSeriesBySlug(sslug("pub"))).toBeNull();
+    expect(await data.getSeriesForStory(sid.s2)).toBeNull();
+    expect(await data.getSeriesByCharacter(chr.couple)).toEqual([]);
+    // Despublicar duas das três lançadas: "Parte X de N" passa a contar só a que sobrou.
+    await db.withServiceDb((tx) => tx.execute(sql`update public.stories set status = 'draft' where id in (${sid.s1}, ${sid.s3})`));
+    session.userId = ids.free1;
+    expect(await data.getSeriesForStory(sid.s2)).toMatchObject({ part: 1, total: 1, previous: null, next: null });
   });
 });
 

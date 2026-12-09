@@ -6,8 +6,9 @@
 //   node scripts/prod/copy-content.mjs --apply      # grava (pede o host) — só confirma se a conferência bater
 //   --include-drafts: copia também os rascunhos (padrão: só histórias publicadas)
 //
-// Copia: tags, characters, character_members, stories, story_contents, story_assets, story_tags, story_characters e
-// monthly_free_stories (created_by vira NULL: não copiamos perfis). Mantém UUIDs, status, publish_at e always_free.
+// Copia: tags, characters, character_members, stories, categories, series, story_contents, story_assets, story_tags,
+// story_characters, story_categories, series_stories e monthly_free_stories (created_by vira NULL: não copiamos perfis).
+// Categorias e séries: só as publicadas (todas com --include-drafts); os vínculos só entram quando os dois lados estão no escopo. Mantém UUIDs, status, publish_at e always_free.
 // NÃO copia: usuárias, perfis, sessões, assinaturas, biblioteca, progresso, generation_jobs/steps/custos.
 // Idempotente (upsert por chave primária; vínculos que sumiram na origem são removidos no destino, só dentro do escopo).
 import { banner, checkTarget, confirmHost, connect, die, need, parseArgs } from "./_lib.mjs";
@@ -21,16 +22,21 @@ const dst = checkTarget("PROD_DATABASE_URL_SERVICE", need("PROD_DATABASE_URL_SER
 const srcU = new URL(srcUrl);
 if (srcU.hostname === dst.host && (srcU.port || "5432") === dst.port && srcU.pathname.replace(/^\//, "") === dst.db) die("Origem e destino são o MESMO banco.");
 
-// ordem respeita as FKs e os gatilhos (casal valida os dois lados)
+// ordem respeita as FKs e os gatilhos (casal valida os dois lados). `ids` pode ser uma lista de escopos: os UUIDs de tabelas
+// diferentes nunca colidem, então vínculos de duas pontas (story_categories, series_stories) usam a união dos dois.
 const TABLES = [
   { t: "tags", pk: ["id"], scope: "id = any($1::uuid[])", ids: "tags" },
   { t: "characters", pk: ["id"], scope: "id = any($1::uuid[])", ids: "characters" },
   { t: "stories", pk: ["id"], scope: "id = any($1::uuid[])", ids: "stories" },
+  { t: "categories", pk: ["id"], scope: "id = any($1::uuid[])", ids: "categories" },
+  { t: "series", pk: ["id"], scope: "id = any($1::uuid[])", ids: "series" },
   { t: "character_members", pk: ["couple_id", "member_id"], scope: "couple_id = any($1::uuid[]) and member_id = any($1::uuid[])", ids: "characters", prune: true },
   { t: "story_contents", pk: ["story_id"], scope: "story_id = any($1::uuid[])", ids: "stories" },
   { t: "story_assets", pk: ["id"], scope: "story_id = any($1::uuid[])", ids: "stories", prune: true },
   { t: "story_tags", pk: ["story_id", "tag_id"], scope: "story_id = any($1::uuid[])", ids: "stories", prune: true },
   { t: "story_characters", pk: ["story_id", "character_id"], scope: "story_id = any($1::uuid[])", ids: "stories", prune: true },
+  { t: "story_categories", pk: ["story_id", "category_id"], scope: "story_id = any($1::uuid[]) and category_id = any($1::uuid[])", ids: ["stories", "categories"], prune: true },
+  { t: "series_stories", pk: ["story_id"], scope: "story_id = any($1::uuid[]) and series_id = any($1::uuid[])", ids: ["stories", "series"], prune: true },
   { t: "monthly_free_stories", pk: ["id"], scope: "story_id = any($1::uuid[])", ids: "stories", prune: true, nullify: ["created_by"] },
 ];
 const IGNORED_IN_HASH = ["updated_at"]; // gatilhos *_updated_at renovam a data ao gravar
@@ -48,7 +54,7 @@ const dstDb = await connect(dst.url);
 let failed = false;
 try {
   const scope = await readAsService(src, (c) => readScope(c, opts));
-  console.log(`Escopo: ${scope.stories.length} histórias${opts.includeDrafts ? " (com rascunhos)" : " publicadas"}, ${scope.characters.length} personagens, ${scope.tags.length} tags`);
+  console.log(`Escopo: ${scope.stories.length} histórias${opts.includeDrafts ? " (com rascunhos)" : " publicadas"}, ${scope.characters.length} personagens, ${scope.tags.length} tags, ${scope.categories.length} categorias, ${scope.series.length} séries`);
   if (!scope.stories.length) console.log("aviso: nenhuma história no escopo.");
   if (opts.apply) await confirmHost(dst.host, "no banco em");
 
@@ -59,7 +65,7 @@ try {
 
   const report = [];
   for (const spec of TABLES) {
-    const ids = scope[spec.ids];
+    const ids = [].concat(spec.ids).flatMap((k) => scope[k]);
     const sc = await cols(src, spec.t);
     const dc = await cols(dstDb, spec.t);
     if (sc.join() !== dc.join()) die(`Colunas de ${spec.t} diferem entre origem e destino. Origem: ${sc.join(",")} | Destino: ${dc.join(",")}. Aplique as migrations (setup-db).`);
@@ -78,6 +84,17 @@ try {
       }
     }
 
+    // Remove ANTES de gravar: o vínculo que saiu da origem não pode colidir com um que entrou (ex.: posição de série).
+    let pruned = 0;
+    if (spec.prune) {
+      const res = await dstDb.query(
+        `delete from public.${spec.t} x where ${spec.scope}
+           and (${spec.pk.map((c) => `x.${c}`).join(", ")}) not in (select ${spec.pk.join(", ")} from jsonb_populate_recordset(null::public.${spec.t}, $2::jsonb))`,
+        [ids, JSON.stringify(rows.map((r) => Object.fromEntries(spec.pk.map((c) => [c, r[c]]))))],
+      );
+      pruned = res.rowCount;
+    }
+
     // colunas geradas (ex.: story_contents.sample) são recalculadas pelo banco: ficam fora do INSERT
     const insCols = (await colInfo(dstDb, spec.t)).filter((r) => !r.gen).map((r) => r.column_name);
     const setCols = insCols.filter((c) => !spec.pk.includes(c));
@@ -94,15 +111,6 @@ try {
         if (r.ins) inserted++;
         else updated++;
       }
-    }
-    let pruned = 0;
-    if (spec.prune) {
-      const res = await dstDb.query(
-        `delete from public.${spec.t} x where ${spec.scope}
-           and (${spec.pk.map((c) => `x.${c}`).join(", ")}) not in (select ${spec.pk.join(", ")} from jsonb_populate_recordset(null::public.${spec.t}, $2::jsonb))`,
-        [ids, JSON.stringify(rows.map((r) => Object.fromEntries(spec.pk.map((c) => [c, r[c]]))))],
-      );
-      pruned = res.rowCount;
     }
 
     // as colunas anuladas (created_by) ficam fora do hash dos dois lados

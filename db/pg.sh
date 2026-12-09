@@ -41,7 +41,8 @@ case "${1:-}" in
       apply_as_owner "/$f"
     done
     apply_as_owner /supabase/seed.sql
-    echo "Banco recriado: compat + $(ls supabase/migrations/*.sql | wc -l | tr -d ' ') migrations + seed."
+    apply_as_owner /supabase/seed.dev.sql
+    echo "Banco recriado: compat + $(ls supabase/migrations/*.sql | wc -l | tr -d ' ') migrations + seed (+ exemplos de dev)."
     ;;
   test)
     "${COMPOSE[@]}" exec -T db bash -c \

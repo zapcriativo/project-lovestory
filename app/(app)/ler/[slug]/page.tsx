@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { getCatalog, getCurrentFreeStory, getProgress, getStoryBySlug, getStoryReading, requireViewer } from "@/lib/data";
+import { getCatalog, getCurrentFreeStory, getProgress, getSeriesForStory, getStoryBySlug, getStoryReading, requireViewer } from "@/lib/data";
 import { parseStoryText } from "@/lib/story-text";
 import { StoryBody } from "@/components/story-body";
 import { ReaderProgress } from "@/components/reader-progress";
@@ -32,6 +32,8 @@ export default async function ReaderPage({ params, searchParams }: PageProps<"/l
   const [freeStory, alwaysFree] = isSample ? await Promise.all([getCurrentFreeStory(), getCatalog({ alwaysFree: true })]) : [null, []];
   const otherFree = freeStory && freeStory.id !== story.id ? freeStory : null;
   const hasAlwaysFree = alwaysFree.some((s) => s.id !== story.id);
+  // Só no fim da história inteira (a amostra tem outra chamada): a próxima parte da série, se houver.
+  const nextPart = isSample ? null : ((await getSeriesForStory(story.id!))?.next ?? null);
 
   const duration = durationLabel(story);
   const protagonists = cast.filter((c) => c.role === "protagonist");
@@ -184,12 +186,17 @@ export default async function ReaderPage({ params, searchParams }: PageProps<"/l
           </p>
           <p className="font-serif text-xl text-cream">Fim</p>
           <div className="flex flex-wrap justify-center gap-3">
+            {nextPart && (
+              <Link href={`/historia/${nextPart.slug}`} className={buttonStyles.primary}>
+                Próxima parte da série · Parte {nextPart.part} <Icon name="arrow-right" />
+              </Link>
+            )}
             {protagonists[0] && (
               <Link href={`/personagem/${protagonists[0].slug}`} className={buttonStyles.outline}>
                 Mais com {protagonists[0].name}
               </Link>
             )}
-            <Link href="/descobrir" className={buttonStyles.primary}>
+            <Link href="/descobrir" className={nextPart ? buttonStyles.outline : buttonStyles.primary}>
               Descobrir mais histórias <Icon name="arrow-right" />
             </Link>
           </div>

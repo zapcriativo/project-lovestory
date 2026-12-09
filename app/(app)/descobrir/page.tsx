@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { coverUrl, getCatalog, getCharacters, getCurrentFreeStory, getFollowedCharactersNews, getLibrary, getOrigins, requireViewer } from "@/lib/data";
+import { coverUrl, getCatalog, getCategories, getCharacters, getCurrentFreeStory, getFollowedCharactersNews, getLibrary, getOrigins, requireViewer } from "@/lib/data";
 import { HeroCarousel, type HeroSlide } from "@/components/hero-carousel";
 import { StoryCard, StoryGrid } from "@/components/story-card";
+import { CollectionCard, storiesCountLabel } from "@/components/collection-card";
 import { Badge, buttonStyles, Icon } from "@/components/ui";
 import { AllCircle, CharacterCircle } from "@/components/character-avatar";
 import { countryFlag, countryLabel, isCountryCode } from "@/lib/format";
@@ -19,7 +20,7 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
   const origem = typeof params.origem === "string" && isCountryCode(params.origem.toUpperCase()) ? params.origem.toUpperCase() : undefined;
 
   const viewer = await requireViewer();
-  const [all, filtered, characters, origins, news, library, freeStory] = await Promise.all([
+  const [all, filtered, characters, origins, news, library, freeStory, categories] = await Promise.all([
     getCatalog(),
     getCatalog({ character: personagem, origin: origem }),
     getCharacters({ origin: origem, protagonistsOnly: true }),
@@ -27,6 +28,7 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
     getFollowedCharactersNews(),
     getLibrary(viewer),
     getCurrentFreeStory(),
+    getCategories(),
   ]);
 
   const progressBySlug = new Map(library.filter((i) => i.progress).map((i) => [i.story.slug, i]));
@@ -100,6 +102,28 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
               />
             ))}
           </StoryGrid>
+        </section>
+      )}
+
+      {categories.length > 0 && (
+        <section className="space-y-4" aria-labelledby="themes-title">
+          <h2 id="themes-title" className="font-serif text-3xl text-cream">
+            Explorar por tema
+          </h2>
+          <ul className="no-scrollbar -mx-4 flex snap-x gap-4 overflow-x-auto px-4 pb-1 pt-1 md:mx-0 md:grid md:grid-cols-4 md:gap-x-4 md:gap-y-6 md:overflow-visible md:px-0">
+            {categories.map((c) => (
+              <li key={c.id} className="w-36 shrink-0 snap-start md:w-auto">
+                <CollectionCard
+                  href={`/categoria/${c.slug}`}
+                  slug={c.slug}
+                  title={c.name}
+                  coverPath={c.cover_path}
+                  coverAlt={c.cover_alt}
+                  caption={storiesCountLabel(c.published_stories)}
+                />
+              </li>
+            ))}
+          </ul>
         </section>
       )}
 

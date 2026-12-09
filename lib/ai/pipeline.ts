@@ -11,6 +11,7 @@ import {
   generation_steps,
   stories,
   story_assets,
+  story_categories,
   story_characters,
   story_contents,
   story_tags,
@@ -223,6 +224,9 @@ export async function createGenerationJob(input: { theme: string; context: strin
       .returning({ id: generation_jobs.id });
 
     await tx.insert(generation_steps).values(steps.map((s, i) => ({ ...s, job_id: job.id, position: i })));
+    // Categorias (temas) escolhidas no formulário: a história rascunho já nasce ligada a elas.
+    const categoryIds = [...new Set(settings.categoryIds ?? [])];
+    if (categoryIds.length) await tx.insert(story_categories).values(categoryIds.map((category_id) => ({ story_id: story.id, category_id })));
     return { jobId: job.id, storyId: story.id };
   });
 }

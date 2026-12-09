@@ -6,7 +6,7 @@
  *  - nomes das propriedades = nomes das colunas (snake_case), para manter o formato que o app já usava;
  *  - timestamps viram string ISO (`tstz`), como o PostgREST devolvia;
  *  - `numeric` vem como string (o código já usa Number(...));
- *  - views (`story_catalog`, `character_catalog`) são `.existing()`: já existem no banco.
+ *  - views (`story_catalog`, `character_catalog`, `category_catalog`, `series_catalog`) são `.existing()`: já existem no banco.
  */
 import { sql } from "drizzle-orm";
 import {
@@ -228,6 +228,53 @@ export const character_follows = pgTable(
   (t) => [primaryKey({ columns: [t.user_id, t.character_id] })],
 );
 
+/** Categorias (temas) com página própria e briefing base do "Gerar com IA". Uma história pode ter várias. */
+export const categories = pgTable("categories", {
+  id: uuid("id").defaultRandom().primaryKey().notNull(),
+  slug: text("slug").notNull().unique(),
+  name: text("name").notNull(),
+  description: text("description").default("").notNull(),
+  cover_path: text("cover_path"),
+  cover_alt: text("cover_alt"),
+  brief_theme: text("brief_theme").default("").notNull(),
+  brief_context: text("brief_context").default("").notNull(),
+  published: boolean("published").default(false).notNull(),
+  sort_order: integer("sort_order").default(0).notNull(),
+  created_at: tstz("created_at").default(now).notNull(),
+  updated_at: tstz("updated_at").default(now).notNull(),
+});
+
+export const story_categories = pgTable(
+  "story_categories",
+  {
+    story_id: uuid("story_id").notNull(),
+    category_id: uuid("category_id").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.story_id, t.category_id] })],
+);
+
+/** Séries: agrupam histórias em ordem; dono opcional (personagem ou casal). */
+export const series = pgTable("series", {
+  id: uuid("id").defaultRandom().primaryKey().notNull(),
+  slug: text("slug").notNull().unique(),
+  title: text("title").notNull(),
+  synopsis: text("synopsis").default("").notNull(),
+  cover_path: text("cover_path"),
+  cover_alt: text("cover_alt"),
+  character_id: uuid("character_id"),
+  published: boolean("published").default(false).notNull(),
+  sort_order: integer("sort_order").default(0).notNull(),
+  created_at: tstz("created_at").default(now).notNull(),
+  updated_at: tstz("updated_at").default(now).notNull(),
+});
+
+/** Uma história em no máximo uma série (PK em story_id); `position` 1, 2, 3... (única por série, pode ter lacunas). */
+export const series_stories = pgTable("series_stories", {
+  story_id: uuid("story_id").primaryKey().notNull(),
+  series_id: uuid("series_id").notNull(),
+  position: integer("position").notNull(),
+});
+
 export const library_entries = pgTable(
   "library_entries",
   {
@@ -329,4 +376,38 @@ export const story_catalog = pgView("story_catalog", {
   free_until: tstz("free_until"),
   is_free_now: boolean("is_free_now"),
   always_free: boolean("always_free").notNull(),
+}).existing();
+
+export const category_catalog = pgView("category_catalog", {
+  id: uuid("id").notNull(),
+  slug: text("slug").notNull(),
+  name: text("name").notNull(),
+  description: text("description").notNull(),
+  cover_path: text("cover_path"),
+  cover_alt: text("cover_alt"),
+  brief_theme: text("brief_theme").notNull(),
+  brief_context: text("brief_context").notNull(),
+  published: boolean("published").notNull(),
+  sort_order: integer("sort_order").notNull(),
+  created_at: tstz("created_at").notNull(),
+  updated_at: tstz("updated_at").notNull(),
+  published_stories: integer("published_stories"),
+}).existing();
+
+export const series_catalog = pgView("series_catalog", {
+  id: uuid("id").notNull(),
+  slug: text("slug").notNull(),
+  title: text("title").notNull(),
+  synopsis: text("synopsis").notNull(),
+  cover_path: text("cover_path"),
+  cover_alt: text("cover_alt"),
+  character_id: uuid("character_id"),
+  published: boolean("published").notNull(),
+  sort_order: integer("sort_order").notNull(),
+  created_at: tstz("created_at").notNull(),
+  updated_at: tstz("updated_at").notNull(),
+  published_stories: integer("published_stories"),
+  owner_name: text("owner_name"),
+  owner_slug: text("owner_slug"),
+  owner_kind: character_kind("owner_kind"),
 }).existing();

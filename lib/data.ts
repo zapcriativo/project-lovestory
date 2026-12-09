@@ -28,6 +28,8 @@ import { storage } from "@/lib/storage";
 import { withViewer, type Tx } from "@/lib/db/client";
 import {
   act_references,
+  categories,
+  category_catalog,
   character_catalog,
   character_follows,
   character_members,
@@ -38,9 +40,12 @@ import {
   monthly_free_stories,
   profiles,
   reading_progress,
+  series_catalog,
+  series_stories,
   stories,
   story_assets,
   story_catalog,
+  story_categories,
   story_characters,
   story_contents,
   story_tags,
@@ -54,7 +59,8 @@ import { buildListenReading, parseListenPlan, type ListenReading } from "@/lib/a
 import { layoutListenImages, type AdminListenImage } from "@/lib/ai/edit-image";
 
 export type { ReaderIntimateImage };
-import { storyIdsByCharacter } from "@/lib/character-stories";
+import { couplesOfMembers, storyIdsByCharacter } from "@/lib/character-stories";
+import { locateInSeries, numberVisibleParts } from "@/lib/series";
 
 export type StoryRow = InferSelectViewModel<typeof story_catalog>;
 export type StoryAssetRow = InferSelectModel<typeof story_assets>;
@@ -301,6 +307,8 @@ export type CatalogFilters = {
   characters?: string[];
   /** ISO-2: histórias com alguma personagem dessa origem. */
   origin?: string;
+  /** Slugs de categorias (/buscar, /categoria): basta uma delas (OU dentro do grupo); E com os demais filtros. */
+  categories?: string[];
 };
 
 /** Personagens do elenco de cada história (só as visíveis), protagonistas primeiro. */
@@ -355,6 +363,24 @@ async function storyIdsForCharacterFilters(tx: Tx, filters: CatalogFilters) {
   return byCharacter ?? byOrigin;
 }
 
+/** Ids das histórias em alguma das categorias dadas (slugs); null = sem filtro. O RLS esconde categoria não publicada e história não lançada. */
+async function storyIdsForCategories(tx: Tx, slugs: string[] | undefined) {
+  const wanted = [...new Set((slugs ?? []).filter(Boolean))];
+  if (!wanted.length) return null;
+  const links = await tx
+    .select({ story_id: story_categories.story_id })
+    .from(story_categories)
+    .innerJoin(categories, eq(categories.id, story_categories.category_id))
+    .where(inArray(categories.slug, wanted));
+  return new Set(links.map((l) => l.story_id));
+}
+
+/** Interseção de dois filtros de ids; null = "sem filtro" (não restringe). */
+function intersectIds(a: Set<string> | null, b: Set<string> | null) {
+  if (a && b) return new Set([...a].filter((id) => b.has(id)));
+  return a ?? b;
+}
+
 async function loadCatalog(tx: Tx, viewer: Viewer | null, filters: CatalogFilters, only?: { storyIds: string[] }) {
   const conditions: (SQL | undefined)[] = [eq(story_catalog.status, "published"), lte(story_catalog.publish_at, new Date().toISOString())];
   if (filters.freeNow) conditions.push(eq(story_catalog.is_free_now, true));
@@ -367,7 +393,7 @@ async function loadCatalog(tx: Tx, viewer: Viewer | null, filters: CatalogFilter
     }
   }
 
-  let restrict = await storyIdsForCharacterFilters(tx, filters);
+  let restrict = intersectIds(await storyIdsForCharacterFilters(tx, filters), await storyIdsForCategories(tx, filters.categories));
   if (only) restrict = restrict ? new Set(only.storyIds.filter((id) => restrict!.has(id))) : new Set(only.storyIds);
   if (restrict) {
     if (!restrict.size) return [];
@@ -778,6 +804,229 @@ export async function getFollowedCharactersNews(now = new Date()): Promise<{ sto
   });
 }
 
+// --- Categorias e séries ---------------------------------------------------------------
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Categoria (tema) como as leitoras a veem. A capa sai por `coverUrl(cover_path)`. */
+export type CategorySummary = {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  cover_path: string | null;
+  cover_alt: string | null;
+  /** Histórias lançadas (publicadas e publish_at <= agora) nesta categoria. */
+  published_stories: number;
+};
+
+/** Categoria com o estado de publicação (só admin enxerga uma não publicada). */
+export type CategoryDetail = CategorySummary & { published: boolean };
+
+type CategoryCatalogRow = InferSelectViewModel<typeof category_catalog>;
+
+function toCategorySummary(row: CategoryCatalogRow): CategorySummary {
+  return {
+    id: row.id,
+    slug: row.slug,
+    name: row.name,
+    description: row.description,
+    cover_path: row.cover_path ?? null,
+    cover_alt: row.cover_alt ?? null,
+    published_stories: row.published_stories ?? 0,
+  };
+}
+
+/**
+ * Categorias que as leitoras veem (prateleira "Explorar por tema"): publicadas e com ao menos uma história lançada,
+ * na ordem do admin (sort_order, depois nome). Visitante sem login: [].
+ */
+export async function getCategories(): Promise<CategorySummary[]> {
+  if (!(await getSessionUserId())) return [];
+  const rows = await withSessionDb((tx) =>
+    tx
+      .select()
+      .from(category_catalog)
+      .where(and(eq(category_catalog.published, true), gt(category_catalog.published_stories, 0)))
+      .orderBy(asc(category_catalog.sort_order), asc(category_catalog.name)),
+  );
+  return rows.map(toCategorySummary);
+}
+
+/**
+ * Página da categoria: a categoria e as histórias LANÇADAS dela, no mesmo formato do catálogo (`CatalogStory`, com
+ * `access`, tags e elenco; mais em destaque/recentes primeiro). null quando a leitora não pode ver (não publicada ou
+ * sem história lançada); admin enxerga também rascunhos (mas as histórias seguem só as lançadas).
+ */
+export async function getCategoryBySlug(rawSlug: string): Promise<{ category: CategoryDetail; stories: CatalogStory[] } | null> {
+  const slug = stripControlChars(rawSlug);
+  const viewer = await getViewer();
+  if (!viewer) return null;
+  return withViewer(viewer.id, async (tx) => {
+    const [row] = await tx.select().from(category_catalog).where(eq(category_catalog.slug, slug)).limit(1);
+    if (!row) return null;
+    if (!viewer.isAdmin && (!row.published || !((row.published_stories ?? 0) > 0))) return null;
+    const links = await tx.select({ story_id: story_categories.story_id }).from(story_categories).where(eq(story_categories.category_id, row.id));
+    const list = await loadCatalog(tx, viewer, {}, { storyIds: links.map((l) => l.story_id) });
+    return { category: { ...toCategorySummary(row), published: row.published }, stories: list };
+  });
+}
+
+/** Série como as leitoras a veem. A capa sai por `coverUrl(cover_path)`; o dono só vem se for visível (publicado, com história lançada). */
+export type SeriesSummary = {
+  id: string;
+  slug: string;
+  title: string;
+  synopsis: string;
+  cover_path: string | null;
+  cover_alt: string | null;
+  /** Histórias lançadas da série ("N de N partes" conta só estas). */
+  published_stories: number;
+  /** Personagem ou casal dono (círculo); null se a série não tem dono ou ele não é visível. */
+  owner: CharacterSummary | null;
+};
+
+type SeriesCatalogRow = InferSelectViewModel<typeof series_catalog>;
+
+async function toSeriesSummaries(tx: Tx, rows: SeriesCatalogRow[]): Promise<SeriesSummary[]> {
+  const ownerIds = [...new Set(rows.flatMap((r) => (r.character_id ? [r.character_id] : [])))];
+  const owners = new Map((await visibleSummaries(tx, ownerIds)).map((r) => [r.id, toSummary(r)]));
+  return rows.map((r) => ({
+    id: r.id,
+    slug: r.slug,
+    title: r.title,
+    synopsis: r.synopsis,
+    cover_path: r.cover_path ?? null,
+    cover_alt: r.cover_alt ?? null,
+    published_stories: r.published_stories ?? 0,
+    owner: r.character_id ? (owners.get(r.character_id) ?? null) : null,
+  }));
+}
+
+/**
+ * Página da série: dados da série e as partes LANÇADAS em ordem (`part` = 1, 2, 3... entre as lançadas, não a posição
+ * gravada), cada uma com a história no formato do catálogo (com o `access` da pessoa; o acesso continua por história).
+ * null quando a leitora não pode ver (não publicada ou sem história lançada); admin enxerga também rascunhos
+ * (mas as partes seguem só as lançadas).
+ */
+export async function getSeriesBySlug(
+  rawSlug: string,
+): Promise<{ series: SeriesSummary & { published: boolean }; parts: { part: number; story: CatalogStory }[]; total: number } | null> {
+  const slug = stripControlChars(rawSlug);
+  const viewer = await getViewer();
+  if (!viewer) return null;
+  return withViewer(viewer.id, async (tx) => {
+    const [row] = await tx.select().from(series_catalog).where(eq(series_catalog.slug, slug)).limit(1);
+    if (!row) return null;
+    if (!viewer.isAdmin && (!row.published || !((row.published_stories ?? 0) > 0))) return null;
+    const links = await tx
+      .select({ story_id: series_stories.story_id })
+      .from(series_stories)
+      .where(eq(series_stories.series_id, row.id))
+      .orderBy(asc(series_stories.position));
+    const catalog = await loadCatalog(tx, viewer, {}, { storyIds: links.map((l) => l.story_id) });
+    const byId = new Map(catalog.map((s) => [s.id, s]));
+    const parts = numberVisibleParts(
+      links.flatMap((l) => byId.get(l.story_id) ?? []),
+      new Set(byId.keys()),
+    ).map(({ part, item }) => ({ part, story: item }));
+    const [summary] = await toSeriesSummaries(tx, [row]);
+    return { series: { ...summary, published: row.published }, parts, total: parts.length };
+  });
+}
+
+/** Parte vizinha (anterior/próxima) de uma série, para os botões da história e do fim da leitura. */
+export type SeriesNeighbor = {
+  id: string;
+  slug: string;
+  title: string;
+  cover_path: string | null;
+  cover_alt: string | null;
+  /** Número da parte (1-based, entre as lançadas). */
+  part: number;
+};
+
+export type StorySeries = {
+  series: { id: string; slug: string; title: string; synopsis: string; cover_path: string | null; cover_alt: string | null; published: boolean; owner: CharacterSummary | null };
+  /** "Parte X": posição desta história entre as LANÇADAS da série (1-based). */
+  part: number;
+  /** "de N": quantas histórias lançadas a série tem (a história atual sempre conta). */
+  total: number;
+  previous: SeriesNeighbor | null;
+  next: SeriesNeighbor | null;
+};
+
+/**
+ * A série a que a história pertence: ela, a parte da história ("Parte X de N", contando só histórias lançadas) e as
+ * partes vizinhas lançadas. null se a história não está em série ou a pessoa não pode ver a série (não publicada).
+ * Uma vizinha não lançada (rascunho/agendada) nunca aparece como anterior/próxima nem entra na contagem.
+ */
+export async function getSeriesForStory(storyId: string): Promise<StorySeries | null> {
+  if (!UUID_RE.test(storyId)) return null;
+  const viewer = await getViewer();
+  if (!viewer) return null;
+  return withViewer(viewer.id, async (tx) => {
+    const [link] = await tx.select({ series_id: series_stories.series_id }).from(series_stories).where(eq(series_stories.story_id, storyId)).limit(1);
+    if (!link) return null;
+    const [row] = await tx.select().from(series_catalog).where(eq(series_catalog.id, link.series_id)).limit(1);
+    if (!row || (!viewer.isAdmin && !row.published)) return null;
+
+    const siblings = await tx
+      .select({ story_id: series_stories.story_id })
+      .from(series_stories)
+      .where(eq(series_stories.series_id, row.id))
+      .orderBy(asc(series_stories.position));
+    const released = await tx
+      .select({ id: story_catalog.id, slug: story_catalog.slug, title: story_catalog.title, cover_path: story_catalog.cover_path, cover_alt: story_catalog.cover_alt })
+      .from(story_catalog)
+      .where(and(inArray(story_catalog.id, siblings.map((s) => s.story_id)), eq(story_catalog.status, "published"), lte(story_catalog.publish_at, new Date().toISOString())));
+    const byId = new Map(released.map((s) => [s.id, s]));
+    // A história atual sempre conta (a leitora só chega a uma lançada; o admin pode abrir uma ainda em rascunho).
+    const place = locateInSeries(siblings.map((s) => s.story_id), new Set(byId.keys()), storyId);
+    if (!place) return null;
+    const neighbor = (id: string | null, part: number | null): SeriesNeighbor | null => {
+      const s = id ? byId.get(id) : undefined;
+      return s && part ? { id: s.id, slug: s.slug, title: s.title, cover_path: s.cover_path ?? null, cover_alt: s.cover_alt ?? null, part } : null;
+    };
+    const [summary] = await toSeriesSummaries(tx, [row]);
+    return {
+      series: {
+        id: summary.id,
+        slug: summary.slug,
+        title: summary.title,
+        synopsis: summary.synopsis,
+        cover_path: summary.cover_path,
+        cover_alt: summary.cover_alt,
+        published: row.published,
+        owner: summary.owner,
+      },
+      part: place.part,
+      total: place.total,
+      previous: neighbor(place.previousId, place.previousPart),
+      next: neighbor(place.nextId, place.nextPart),
+    };
+  });
+}
+
+/**
+ * Séries do "canal" da personagem: as que ela é dona e, sendo individual, as dos casais de que faz parte
+ * (`couplesOfMembers`). Só publicadas com ao menos uma história lançada, na ordem do admin (sort_order, depois título).
+ */
+export async function getSeriesByCharacter(characterId: string): Promise<SeriesSummary[]> {
+  if (!UUID_RE.test(characterId)) return [];
+  const viewer = await getViewer();
+  if (!viewer) return [];
+  return withViewer(viewer.id, async (tx) => {
+    const couples = (await couplesOfMembers(tx, [characterId])).get(characterId) ?? [];
+    const rows = await tx
+      .select()
+      .from(series_catalog)
+      .where(and(inArray(series_catalog.character_id, [characterId, ...couples]), eq(series_catalog.published, true), gt(series_catalog.published_stories, 0)))
+      .orderBy(asc(series_catalog.sort_order), asc(series_catalog.title));
+    return toSeriesSummaries(tx, rows);
+  });
+}
+
 // --- Admin ----------------------------------------------------------------------------
 
 /** Todas as personagens (inclui rascunhos) com contagens, para as telas de admin. */
@@ -810,6 +1059,76 @@ async function loadStoryCast(tx: Tx, storyId: string) {
 export async function getStoryCastAdmin(storyId: string) {
   const admin = await requireAdmin();
   return withViewer(admin.id, (tx) => loadStoryCast(tx, storyId));
+}
+
+/** /admin/categorias: todas as categorias (inclui não publicadas), na ordem do admin, com `published_stories` (só lançadas). */
+export async function getAdminCategories() {
+  const admin = await requireAdmin();
+  return withViewer(admin.id, (tx) => tx.select().from(category_catalog).orderBy(asc(category_catalog.sort_order), asc(category_catalog.name)));
+}
+
+/** Uma categoria para edição: linha completa (com briefing) e as histórias ligadas (inclui rascunhos/agendadas). null se não existir. */
+export async function getAdminCategory(id: string) {
+  const admin = await requireAdmin();
+  if (!UUID_RE.test(id)) return null;
+  return withViewer(admin.id, async (tx) => {
+    const [category] = await tx.select().from(category_catalog).where(eq(category_catalog.id, id)).limit(1);
+    if (!category) return null;
+    const linked = await tx
+      .select({ id: stories.id, slug: stories.slug, title: stories.title, status: stories.status, publish_at: stories.publish_at })
+      .from(story_categories)
+      .innerJoin(stories, eq(stories.id, story_categories.story_id))
+      .where(eq(story_categories.category_id, id))
+      .orderBy(asc(stories.title));
+    return { category, stories: linked };
+  });
+}
+
+/** /admin/series: todas as séries (inclui não publicadas), com `published_stories` (lançadas), `total_stories` (todas) e o dono. */
+export async function getAdminSeries() {
+  const admin = await requireAdmin();
+  return withViewer(admin.id, async (tx) => {
+    const rows = await tx.select().from(series_catalog).orderBy(asc(series_catalog.sort_order), asc(series_catalog.title));
+    const totals = await tx
+      .select({ series_id: series_stories.series_id, total: sql<number>`count(*)::int` })
+      .from(series_stories)
+      .groupBy(series_stories.series_id);
+    const byId = new Map(totals.map((t) => [t.series_id, Number(t.total)]));
+    return rows.map((r) => ({ ...r, total_stories: byId.get(r.id) ?? 0 }));
+  });
+}
+
+/**
+ * Uma série para edição: linha completa, as histórias dela em ordem (`stories`, com `position`) e as histórias que
+ * ainda não estão em nenhuma série (`availableStories`; uma história só pode estar em uma série). null se não existir.
+ */
+export async function getAdminSeriesDetail(id: string) {
+  const admin = await requireAdmin();
+  if (!UUID_RE.test(id)) return null;
+  return withViewer(admin.id, async (tx) => {
+    const [series] = await tx.select().from(series_catalog).where(eq(series_catalog.id, id)).limit(1);
+    if (!series) return null;
+    const linked = await tx
+      .select({
+        story_id: series_stories.story_id,
+        position: series_stories.position,
+        title: stories.title,
+        slug: stories.slug,
+        status: stories.status,
+        publish_at: stories.publish_at,
+        cover_path: stories.cover_path,
+      })
+      .from(series_stories)
+      .innerJoin(stories, eq(stories.id, series_stories.story_id))
+      .where(eq(series_stories.series_id, id))
+      .orderBy(asc(series_stories.position));
+    const availableStories = await tx
+      .select({ id: stories.id, slug: stories.slug, title: stories.title, status: stories.status, publish_at: stories.publish_at })
+      .from(stories)
+      .where(sql`not exists (select 1 from public.series_stories ss where ss.story_id = ${stories.id})`)
+      .orderBy(asc(stories.title));
+    return { series, stories: linked, availableStories };
+  });
 }
 
 /** A história está salva na biblioteca da pessoa? */
@@ -916,10 +1235,12 @@ export async function getAdminStory(id: string) {
     const assets = await tx.select().from(story_assets).where(eq(story_assets.story_id, id)).orderBy(asc(story_assets.created_at));
     const windows = await tx.select().from(monthly_free_stories).where(eq(monthly_free_stories.story_id, id)).orderBy(desc(monthly_free_stories.starts_at));
     const tagLinks = await tx.select({ tag_id: story_tags.tag_id }).from(story_tags).where(eq(story_tags.story_id, id));
+    const categoryLinks = await tx.select({ category_id: story_categories.category_id }).from(story_categories).where(eq(story_categories.story_id, id));
+    const [seriesLink] = await tx.select({ series_id: series_stories.series_id, position: series_stories.position }).from(series_stories).where(eq(series_stories.story_id, id)).limit(1);
     const cast = await loadStoryCast(tx, id);
-    return { story, content, assets, windows, tagLinks, cast };
+    return { story, content, assets, windows, tagLinks, categoryLinks, seriesLink: seriesLink ?? null, cast };
   });
-  const { story, content, assets, windows, tagLinks, cast } = db;
+  const { story, content, assets, windows, tagLinks, categoryLinks, seriesLink, cast } = db;
   if (!story) return null;
   const body = content?.body ?? "";
   // URLs assinadas (1 h) das mídias da história e da narração, para prévia e players do admin (admin tem acesso completo).
@@ -928,6 +1249,10 @@ export async function getAdminStory(id: string) {
   return {
     story,
     tagIds: tagLinks.map((t) => t.tag_id),
+    /** Ids das categorias da história (checkboxes do formulário). */
+    categoryIds: categoryLinks.map((c) => c.category_id),
+    /** Série da história (id e posição) ou null. */
+    seriesLink,
     body,
     /** Amostra calculada pelo banco (a que a leitora grátis recebe). */
     sample: content?.sample ?? "",

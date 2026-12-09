@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useActionState, useState } from "react";
 import { saveStory } from "@/lib/actions/admin";
 import { buttonStyles, Field, FormMessage, inputStyles } from "@/components/ui";
@@ -20,8 +21,14 @@ export type StoryFormValues = {
   publish_at: string;
   target_minutes: number | null;
   tagIds: string[];
+  categoryIds: string[];
   cast: { characterId: string; role: "protagonist" | "supporting" }[];
 };
+
+export type CategoryOption = { id: string; name: string; published: boolean };
+
+/** Série atual da história (só leitura aqui; edita-se na tela da série). */
+export type StorySeriesInfo = { id: string; title: string; position: number };
 
 export type CastOption = { id: string; name: string; kind: "individual" | "couple"; status: "draft" | "published" };
 
@@ -34,7 +41,19 @@ function slugify(text: string) {
     .replace(/^-+|-+$/g, "");
 }
 
-export function StoryForm({ values, tags, characters }: { values: StoryFormValues; tags: TagRow[]; characters: CastOption[] }) {
+export function StoryForm({
+  values,
+  tags,
+  characters,
+  categories,
+  series,
+}: {
+  values: StoryFormValues;
+  tags: TagRow[];
+  characters: CastOption[];
+  categories: CategoryOption[];
+  series?: StorySeriesInfo | null;
+}) {
   const [state, action, pending] = useActionState(saveStory, null);
   const [cast, setCast] = useState<Record<string, "protagonist" | "supporting">>(
     () => Object.fromEntries(values.cast.map((c) => [c.characterId, c.role])),
@@ -113,6 +132,55 @@ export function StoryForm({ values, tags, characters }: { values: StoryFormValue
           </div>
         ))}
       </fieldset>
+
+      <fieldset className="space-y-3">
+        <legend className="text-sm font-medium text-cream">Categorias (temas)</legend>
+        {/* Sempre enviado: sem nenhuma marcada, limpa as categorias da história. */}
+        <input type="hidden" name="categories_edited" value="1" />
+        {categories.length === 0 ? (
+          <p className="text-sm text-muted">
+            Nenhuma categoria cadastrada ainda.{" "}
+            <Link href="/admin/categorias/nova" className="text-rose hover:underline">
+              Criar categoria
+            </Link>
+          </p>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {categories.map((c) => (
+              <label
+                key={c.id}
+                className="flex min-h-9 cursor-pointer items-center gap-1.5 rounded-full border border-line px-3 py-1 text-sm has-[:checked]:border-rose has-[:checked]:bg-rose/15 has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-rose"
+              >
+                <input type="checkbox" name="categories" value={c.id} defaultChecked={values.categoryIds.includes(c.id)} className="sr-only" />
+                {c.name}
+                {!c.published && <span className="text-xs text-amber">rascunho</span>}
+              </label>
+            ))}
+          </div>
+        )}
+        <p className="text-xs text-muted">Uma história pode ter vários temas. Categoria em rascunho só aparece para as leitoras depois de publicada.</p>
+      </fieldset>
+
+      <div className="space-y-1">
+        <p className="text-sm font-medium text-cream">Série</p>
+        {series ? (
+          <p className="text-sm text-cream/90">
+            Parte {series.position} da série{" "}
+            <Link href={`/admin/series/${series.id}`} className="font-semibold text-rose underline-offset-2 hover:underline">
+              {series.title}
+            </Link>
+            . A ordem e a lista de partes são editadas na tela da série.
+          </p>
+        ) : (
+          <p className="text-sm text-muted">
+            Não faz parte de nenhuma série. Para incluir, abra uma série em{" "}
+            <Link href="/admin/series" className="text-rose hover:underline">
+              Séries
+            </Link>{" "}
+            e adicione esta história.
+          </p>
+        )}
+      </div>
 
       <fieldset className="space-y-3">
         <legend className="text-sm font-medium text-cream">Elenco</legend>

@@ -38,6 +38,7 @@ export function Chip({ active, href, children }: { active?: boolean; href: strin
     <Link
       href={href}
       scroll={false}
+      aria-current={active ? "true" : undefined}
       className={cx(
         "shrink-0 rounded-full border px-4 py-1.5 text-sm transition",
         active ? "border-rose bg-rose font-semibold text-night" : "border-line text-cream hover:border-rose/70",

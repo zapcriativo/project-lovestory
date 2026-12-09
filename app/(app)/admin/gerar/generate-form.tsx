@@ -28,6 +28,7 @@ export function GenerateForm({
   sceneImageModel,
   ttsModel,
   characters,
+  categories,
   tags,
 }: {
   enabled: boolean;
@@ -43,6 +44,8 @@ export function GenerateForm({
   sceneImageModel: string;
   ttsModel: string;
   characters: { id: string; name: string; kind: "individual" | "couple"; status: "draft" | "published"; stories: number; avatarUrl: string | null }[];
+  /** Categorias (temas) existentes, com o briefing base (Tema/Contexto) de cada uma. */
+  categories: { id: string; name: string; published: boolean; briefTheme: string; briefContext: string }[];
   /** Tags de representação e estilo existentes (a intensidade tem campo próprio). */
   tags: { slug: string; name: string; kind: "representation" | "style" }[];
 }) {
@@ -54,6 +57,19 @@ export function GenerateForm({
   const [textModel, setTextModel] = useState(defaultTextModel);
   const [castIds, setCastIds] = useState<string[]>([]);
   const [tagSlugs, setTagSlugs] = useState<string[]>([]);
+  const [categoryIds, setCategoryIds] = useState<string[]>([]);
+  // Qual categoria marcada fornece o briefing; sem escolha (ou se a escolhida foi desmarcada), vale a primeira marcada.
+  const [briefId, setBriefId] = useState<string | null>(null);
+  const briefCategory = categories.find((c) => c.id === (briefId && categoryIds.includes(briefId) ? briefId : categoryIds[0]));
+  const hasBrief = Boolean(briefCategory && (briefCategory.briefTheme || briefCategory.briefContext));
+  const [briefNotice, setBriefNotice] = useState<string | null>(null);
+  const useBrief = () => {
+    if (!briefCategory) return;
+    // Só preenche o que o briefing tem; nada é sobrescrito sem este clique. Respeita os tetos dos campos (500 e 4000).
+    if (briefCategory.briefTheme) setTheme(briefCategory.briefTheme.slice(0, 500));
+    if (briefCategory.briefContext) setContext(briefCategory.briefContext.slice(0, 4000));
+    setBriefNotice(`Tema e Contexto preenchidos com o briefing de ${briefCategory.name}. Edite à vontade.`);
+  };
   // Representações que se contradizem (hétero com sáfico/lésbico/gay): não bloqueia, só avisa.
   const tagConflict = tagSlugs.includes("hetero") && tagSlugs.some((s) => ["safico", "lesbico", "gay"].includes(s));
   const [opts, setOpts] = useState({ minutes: 10, images: true, narration: true, ambient: true });
@@ -151,6 +167,69 @@ export function GenerateForm({
           Regras fixas sempre valem: só adultos (18+), consentimento claro, nada de pessoas reais.
         </span>
       </label>
+
+      {categories.length > 0 && (
+        <fieldset className="min-w-0 space-y-2">
+          <legend className="mb-1 text-sm font-medium text-cream">Categorias (até 10)</legend>
+          <p className="text-xs text-muted">Opcional. A história nasce já ligada a estes temas (dá para mudar depois na edição da história).</p>
+          <div className="flex flex-wrap gap-2">
+            {categories.map((c) => {
+              const checked = categoryIds.includes(c.id);
+              const full = !checked && categoryIds.length >= 10;
+              return (
+                <label
+                  key={c.id}
+                  className={cx(
+                    "flex min-h-9 cursor-pointer items-center gap-2 rounded-full border px-3 py-1 text-sm focus-within:outline focus-within:outline-2 focus-within:outline-rose",
+                    checked ? "border-rose bg-rose/15 text-cream" : "border-line text-cream",
+                    full && "cursor-not-allowed opacity-50",
+                  )}
+                >
+                  <input
+                    type="checkbox"
+                    name="category_ids"
+                    value={c.id}
+                    checked={checked}
+                    disabled={full}
+                    onChange={(e) => {
+                      setCategoryIds(e.target.checked ? [...categoryIds, c.id] : categoryIds.filter((x) => x !== c.id));
+                      setBriefNotice(null);
+                    }}
+                    className="sr-only"
+                  />
+                  {c.name}
+                  {!c.published && <span className="text-xs text-amber">rascunho</span>}
+                </label>
+              );
+            })}
+          </div>
+          {briefCategory && (
+            <div className="flex flex-wrap items-center gap-3 rounded-lg border border-line/60 bg-plum/60 px-3 py-2.5">
+              {categoryIds.length > 1 && (
+                <label className="flex items-center gap-2 text-sm text-cream">
+                  <span className="text-muted">Briefing de</span>
+                  <select value={briefCategory.id} onChange={(e) => setBriefId(e.target.value)} className={cx(inputStyles, "w-auto py-1.5")}>
+                    {categoryIds.map((id) => (
+                      <option key={id} value={id}>
+                        {categories.find((c) => c.id === id)?.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <button type="button" onClick={useBrief} disabled={!hasBrief} className={cx(buttonStyles.outline, "py-1.5 text-sm")}>
+                <Icon name="sparkle" className="size-4" /> Usar briefing da categoria
+              </button>
+              <span className="text-xs text-muted" role="status">
+                {briefNotice ??
+                  (hasBrief
+                    ? "Preenche Tema e Contexto com o briefing de " + briefCategory.name + " (substitui o que estiver escrito)."
+                    : briefCategory.name + " não tem briefing cadastrado. Edite a categoria para adicionar.")}
+              </span>
+            </div>
+          )}
+        </fieldset>
+      )}
 
       {characters.length > 0 && (
         <fieldset className="min-w-0 space-y-2">

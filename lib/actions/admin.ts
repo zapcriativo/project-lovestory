@@ -8,7 +8,7 @@ import { z } from "zod";
 import { and, asc, eq, gt, inArray, lt, sql } from "drizzle-orm";
 import { requireAdmin } from "@/lib/data";
 import { pgErrorCode, withViewer, type Tx } from "@/lib/db/client";
-import { monthly_free_stories, stories, story_assets, story_characters, story_contents, story_tags, tags as tagsTable } from "@/lib/db/schema";
+import { monthly_free_stories, stories, story_assets, story_categories, story_characters, story_contents, story_tags, tags as tagsTable } from "@/lib/db/schema";
 import { storage } from "@/lib/storage";
 import { brtInputToIso } from "@/lib/datetime";
 import { clampFreeWindow, freeMonthClashMessage, monthWindow, monthWindowFor } from "@/lib/schedule";
@@ -60,18 +60,26 @@ async function canPublish(tx: Tx, storyId: string | null, publishAt: string | nu
 /**
  * Cria/atualiza a história (metadados). Campos: id, title, slug, tagline, synopsis, cover_brief, cover_alt,
  * status (draft|published), featured ("on"), publish_at (datetime-local BRT), target_minutes, `tags` repetido
- * (ids) e `cast` repetido ("<characterId>:<protagonist|supporting>"; `cast_edited` sem `cast` = limpar elenco).
+ * (ids), `categories` repetido (ids de categorias; `categories_edited` sem `categories` = limpar as categorias; sem
+ * nenhum dos dois, as categorias atuais ficam como estão) e `cast` repetido ("<characterId>:<protagonist|supporting>";
+ * `cast_edited` sem `cast` = limpar elenco).
  * Publicar exige texto e publish_at. O texto é salvo por saveStoryText.
  */
 export async function saveStory(_prev: FormState, formData: FormData): Promise<FormState> {
   const viewer = await requireAdmin();
-  const raw = Object.fromEntries([...formData.entries()].filter(([k]) => k !== "tags" && k !== "cast"));
+  const raw = Object.fromEntries([...formData.entries()].filter(([k]) => k !== "tags" && k !== "cast" && k !== "categories"));
   const parsed = storySchema.safeParse(raw);
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Confira os campos." };
   const { id, featured, publish_at, target_minutes, ...fields } = parsed.data;
   const tags = formData.getAll("tags").map(String);
   // Elenco: campo `cast` repetido, cada um "<characterId>:<protagonist|supporting>". Sem nenhum `cast` nem
   // `cast_edited`, o elenco atual fica como está (formulários antigos não apagam vínculos).
+  // Categorias: campo `categories` repetido (ids). Como o elenco, só mexe nos vínculos se o formulário mandou
+  // `categories` ou `categories_edited` (formulários antigos não apagam categorias).
+  const categoriesParsed = z.array(z.uuid("Categoria inválida.")).max(10, "No máximo 10 categorias por história.").safeParse([...new Set(formData.getAll("categories").map(String).filter(Boolean))]);
+  if (!categoriesParsed.success) return { error: categoriesParsed.error.issues[0]?.message ?? "Categorias inválidas." };
+  const touchCategories = formData.has("categories") || formData.has("categories_edited");
+  const categoryIds = categoriesParsed.data;
   const castParsed = z.array(castEntrySchema).max(12, "Elenco com no máximo 12 personagens.").safeParse(formData.getAll("cast").map(String));
   if (!castParsed.success) return { error: castParsed.error.issues[0]?.message ?? "Elenco inválido." };
   const touchCast = formData.has("cast") || formData.has("cast_edited");
@@ -113,6 +121,17 @@ export async function saveStory(_prev: FormState, formData: FormData): Promise<F
     });
   } catch {
     return { error: "A história foi salva, mas não foi possível salvar as tags." };
+  }
+
+  if (touchCategories) {
+    try {
+      await withViewer(viewer.id, async (tx) => {
+        await tx.delete(story_categories).where(eq(story_categories.story_id, storyId));
+        if (categoryIds.length) await tx.insert(story_categories).values(categoryIds.map((category_id) => ({ story_id: storyId, category_id })));
+      });
+    } catch (e) {
+      return { error: pgErrorCode(e) === "23503" ? "A história foi salva, mas alguma categoria escolhida não existe mais." : "A história foi salva, mas não foi possível salvar as categorias." };
+    }
   }
 
   if (touchCast) {

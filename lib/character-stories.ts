@@ -4,6 +4,21 @@ import type { Tx } from "@/lib/db/client";
 import { character_members, story_characters } from "@/lib/db/schema";
 
 /**
+ * Para cada personagem, os ids dos casais de que ela faz parte (só individuais têm; casal devolve lista vazia).
+ * Base de "o que a individual herda do casal": novelinhas (storyIdsByCharacter) e séries cujo dono é o casal.
+ */
+export async function couplesOfMembers(tx: Tx, characterIds: string[]): Promise<Map<string, string[]>> {
+  const result = new Map<string, string[]>(characterIds.map((id) => [id, []]));
+  if (!characterIds.length) return result;
+  const memberships = await tx
+    .select({ couple_id: character_members.couple_id, member_id: character_members.member_id })
+    .from(character_members)
+    .where(inArray(character_members.member_id, characterIds));
+  for (const m of memberships) result.get(m.member_id)!.push(m.couple_id);
+  return result;
+}
+
+/**
  * Para cada personagem, os ids das novelinhas ligadas a ela. Uma personagem individual
  * herda as novelinhas dos casais de que faz parte; um casal só tem as vinculadas a ele.
  * Não filtra por status: quem chama filtra pela consulta de novelinhas (e o RLS vale).
@@ -12,14 +27,9 @@ export async function storyIdsByCharacter(tx: Tx, characterIds: string[]): Promi
   const result = new Map<string, Set<string>>(characterIds.map((id) => [id, new Set<string>()]));
   if (!characterIds.length) return result;
 
-  const memberships = await tx
-    .select({ couple_id: character_members.couple_id, member_id: character_members.member_id })
-    .from(character_members)
-    .where(inArray(character_members.member_id, characterIds));
-  const couplesOf = new Map<string, string[]>();
-  for (const m of memberships) couplesOf.set(m.member_id, [...(couplesOf.get(m.member_id) ?? []), m.couple_id]);
+  const couplesOf = await couplesOfMembers(tx, characterIds);
 
-  const lookup = [...new Set([...characterIds, ...memberships.map((m) => m.couple_id)])];
+  const lookup = [...new Set([...characterIds, ...[...couplesOf.values()].flat()])];
   const links = await tx
     .select({ story_id: story_characters.story_id, character_id: story_characters.character_id })
     .from(story_characters)

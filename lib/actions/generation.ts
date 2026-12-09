@@ -6,7 +6,7 @@ import { z } from "zod";
 import { and, eq, inArray } from "drizzle-orm";
 import { requireAdmin } from "@/lib/data";
 import { viewerDb, withViewer } from "@/lib/db/client";
-import { characters, generation_jobs, generation_steps, tags } from "@/lib/db/schema";
+import { categories, characters, generation_jobs, generation_steps, tags } from "@/lib/db/schema";
 import { veniceEnabled, veniceModels } from "@/lib/venice/client";
 import { isAllowedTextModel } from "@/lib/ai/models";
 import { planParts } from "@/lib/ai/length";
@@ -20,6 +20,7 @@ import type { FormState } from "@/lib/actions/auth";
  * Formulário do gerador. Campos: theme, context, minutes (3 a maxMinutesFor(intensity): 60 na leve/média,
  * 10 na intensa), intensity (leve|media|intensa),
  * images/narration/ambient ("on"), text_model, cast_ids (repetido), tag_slugs (repetido; tags de representação/estilo),
+ * category_ids (repetido; ids de categorias: a história rascunho nasce ligada a elas; só ligam, os prompts não mudam),
  * acts (repetido, NA ORDEM da cena íntima; ids de ACT_OPTIONS em lib/ai/acts.ts, no máximo MAX_ACTS; omitido = a action
  * sorteia o padrão: 4 atos, o 1º sempre sexo oral; id desconhecido = erro "Ato ou posição inválido."). Sucesso: redireciona
  * para /admin/gerar/<jobId>.
@@ -27,7 +28,7 @@ import type { FormState } from "@/lib/actions/auth";
 export async function startGeneration(_prev: FormState, formData: FormData): Promise<FormState> {
   const viewer = await requireAdmin();
   if (!veniceEnabled()) return { error: "Configure VENICE_API_KEY no .env.local para gerar com IA." };
-  const parsed = startSchema.safeParse({ ...Object.fromEntries(formData), castIds: [...new Set(formData.getAll("cast_ids").map(String).filter(Boolean))], tagSlugs: [...new Set(formData.getAll("tag_slugs").map(String).filter(Boolean))], acts: [...new Set(formData.getAll("acts").map(String).filter(Boolean))] });
+  const parsed = startSchema.safeParse({ ...Object.fromEntries(formData), castIds: [...new Set(formData.getAll("cast_ids").map(String).filter(Boolean))], tagSlugs: [...new Set(formData.getAll("tag_slugs").map(String).filter(Boolean))], categoryIds: [...new Set(formData.getAll("category_ids").map(String).filter(Boolean))], acts: [...new Set(formData.getAll("acts").map(String).filter(Boolean))] });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Confira os campos." };
   const d = parsed.data;
   const envModel = veniceModels.text();
@@ -44,6 +45,11 @@ export async function startGeneration(_prev: FormState, formData: FormData): Pro
       tx.select({ slug: tags.slug }).from(tags).where(and(inArray(tags.slug, d.tagSlugs), inArray(tags.kind, [...CHOOSABLE_TAG_KINDS]))),
     );
     if (found.length !== d.tagSlugs.length) return { error: "Alguma tag escolhida não existe." };
+  }
+
+  if (d.categoryIds.length) {
+    const found = await withViewer(viewer.id, (tx) => tx.select({ id: categories.id }).from(categories).where(inArray(categories.id, d.categoryIds)));
+    if (found.length !== d.categoryIds.length) return { error: "Alguma categoria escolhida não existe." };
   }
 
   const length = planParts(d.minutes, d.intensity);
@@ -66,6 +72,7 @@ export async function startGeneration(_prev: FormState, formData: FormData): Pro
         // Sem escolha: padrão sorteado (o 1º é sempre sexo oral). A lista fica gravada no job (settings.acts).
         acts: normalizeActs(d.acts),
         ...(d.tagSlugs.length ? { tagSlugs: d.tagSlugs } : {}),
+        ...(d.categoryIds.length ? { categoryIds: d.categoryIds } : {}),
       },
     }));
   } catch {

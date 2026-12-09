@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { characterAvatarUrl, getAdminCharacters, getGenerationOverview } from "@/lib/data";
+import { characterAvatarUrl, getAdminCategories, getAdminCharacters, getGenerationOverview } from "@/lib/data";
 import { veniceEnabled, veniceModels } from "@/lib/venice/client";
 import { textModelOptions } from "@/lib/ai/models";
 import { formatReleaseDate } from "@/lib/format";
@@ -13,7 +13,7 @@ export const metadata: Metadata = { title: "Gerar com IA" };
 const statusLabel = { running: "Gerando", paused: "Pausada", done: "Pronta para revisar", failed: "Falhou", canceled: "Cancelada" } as const;
 
 export default async function GeneratePage() {
-  const characters = await getAdminCharacters();
+  const [characters, categories] = await Promise.all([getAdminCharacters(), getAdminCategories()]);
   const { tagRows, jobs } = await getGenerationOverview(CHOOSABLE_TAG_KINDS);
 
   return (
@@ -38,6 +38,7 @@ export default async function GeneratePage() {
           intimateEditModel={veniceModels.intimateEdit()}
           sceneImageModel={veniceModels.sceneImage()}
           ttsModel={veniceModels.tts()}
+          categories={categories.map((c) => ({ id: c.id, name: c.name, published: c.published, briefTheme: c.brief_theme, briefContext: c.brief_context }))}
           tags={(tagRows ?? []).map((t) => ({ slug: t.slug, name: t.name, kind: t.kind as "representation" | "style" }))}
           characters={characters
             .filter((c) => c.kind === "individual")

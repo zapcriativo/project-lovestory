@@ -24,6 +24,8 @@ export type GenerationSettings = {
   castIds?: string[];
   /** Slugs de tags (representação/estilo) escolhidas pelo editor; a história deve refletir todas. */
   tagSlugs?: string[];
+  /** Categorias (temas) escolhidas pelo editor: só ligam a história rascunho às categorias (story_categories); os prompts não mudam. */
+  categoryIds?: string[];
   /**
    * Atos e posições da cena íntima, em ordem (ids de lib/ai/acts.ts): a cena do texto os percorre nessa ordem e as
    * imagens íntimas combinam com eles. Ausente (jobs antigos e gerações só de mídia): sem atos definidos.

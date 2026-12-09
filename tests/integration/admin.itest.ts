@@ -39,6 +39,9 @@ type DbMod = typeof import("@/lib/db/client");
 let db: DbMod;
 let authPool: PgPool;
 let admin: typeof import("@/lib/actions/admin");
+let adminCategories: typeof import("@/lib/actions/admin-categories");
+let adminSeries: typeof import("@/lib/actions/admin-series");
+let data: typeof import("@/lib/data");
 let adminCharacters: typeof import("@/lib/actions/admin-characters");
 let generation: typeof import("@/lib/actions/generation");
 let listen: typeof import("@/lib/actions/listen");
@@ -81,6 +84,9 @@ beforeAll(async () => {
   db = await import("@/lib/db/client");
   schema = await import("@/lib/db/schema");
   admin = await import("@/lib/actions/admin");
+  adminCategories = await import("@/lib/actions/admin-categories");
+  adminSeries = await import("@/lib/actions/admin-series");
+  data = await import("@/lib/data");
   adminCharacters = await import("@/lib/actions/admin-characters");
   generation = await import("@/lib/actions/generation");
   listen = await import("@/lib/actions/listen");
@@ -107,6 +113,8 @@ afterAll(async () => {
     await tx.execute(sql`delete from public.monthly_free_stories`);
     await tx.execute(sql`delete from public.generation_jobs where theme like ${`%itest-adm-${RUN}%`} or story_id in (select id from public.stories where slug like ${`itest-adm-${RUN}-%`} or title like ${`%itest-adm-${RUN}%`})`);
     await tx.execute(sql`delete from public.stories where slug like ${`itest-adm-${RUN}-%`} or title like ${`%itest-adm-${RUN}%`} or title = 'Gerando história…'`);
+    await tx.execute(sql`delete from public.series where slug like ${`itest-adm-${RUN}-%`}`);
+    await tx.execute(sql`delete from public.categories where slug like ${`itest-adm-${RUN}-%`}`);
     await tx.execute(sql`delete from public.characters where slug like ${`itest-adm-${RUN}-%`}`);
     await tx.execute(sql`delete from public.tags where slug like ${`itest-adm-${RUN}-%`}`);
     for (const w of savedWindows) {
@@ -619,3 +627,219 @@ describe("(f) mídia: upload/remoção de assets e capa (armazenamento em memór
     }
   });
 });
+
+describe("(g) categorias e séries (admin)", () => {
+  const img = () => new File([new Uint8Array([1, 2, 3])], "capa.webp", { type: "image/webp" }) as unknown as string;
+  const catId = async (name: string, extra: Record<string, string> = {}) => {
+    const url = await redirectedTo(adminCategories.saveCategory(null, fd({ name, slug: slug(`cat-${name}`.toLowerCase().replace(/\s+/g, "-")), published: "on", ...extra })));
+    return url!.split("/").pop()!;
+  };
+  const storyCategoryIds = async (storyId: string) =>
+    (await svc((tx) => tx.select().from(schema.story_categories).where(eq(schema.story_categories.story_id, storyId)))).map((l) => l.category_id).sort();
+
+  it("leitora comum é barrada: redireciona e nada é gravado", async () => {
+    session.userId = ids.reader;
+    expect(await redirectedTo(adminCategories.saveCategory(null, fd({ name: "Hack", slug: slug("cat-hack") })))).toBe("/descobrir");
+    expect(await redirectedTo(adminSeries.saveSeries(null, fd({ title: "Hack", slug: slug("ser-hack") })))).toBe("/descobrir");
+    expect(await redirectedTo(adminSeries.setSeriesStories({ seriesId: randomUUID(), storyIds: [] }))).toBe("/descobrir");
+    expect(await redirectedTo(adminCategories.reorderCategories({ ids: [randomUUID()] }))).toBe("/descobrir");
+    expect(await svc((tx) => tx.select().from(schema.categories).where(eq(schema.categories.slug, slug("cat-hack"))))).toHaveLength(0);
+    expect(await svc((tx) => tx.select().from(schema.series).where(eq(schema.series.slug, slug("ser-hack"))))).toHaveLength(0);
+  });
+
+  it("saveCategory: valida, cria (redirect), recusa slug repetido, edita e despublica", async () => {
+    session.userId = ids.admin;
+    expect(await adminCategories.saveCategory(null, fd({ name: "", slug: slug("cat-x") }))).toEqual({ error: "Nome obrigatório." });
+    expect(await adminCategories.saveCategory(null, fd({ name: "X", slug: "Slug Ruim" }))).toEqual({ error: "Slug só com letras minúsculas, números e hífen." });
+    const url = await redirectedTo(
+      adminCategories.saveCategory(null, fd({ name: "  Reencontros  ", slug: slug("cat-reencontros"), description: "Descrição", brief_theme: "Tema base", brief_context: "Contexto base", published: "on", sort_order: "5" })),
+    );
+    expect(url).toMatch(/^\/admin\/categorias\/[0-9a-f-]{36}$/);
+    const id = url!.split("/").pop()!;
+    const [row] = await svc((tx) => tx.select().from(schema.categories).where(eq(schema.categories.id, id)));
+    expect(row).toMatchObject({ name: "Reencontros", description: "Descrição", brief_theme: "Tema base", brief_context: "Contexto base", published: true, sort_order: 5, cover_path: null });
+    expect(await adminCategories.saveCategory(null, fd({ name: "Outra", slug: slug("cat-reencontros") }))).toEqual({ error: "Já existe uma categoria com esse slug." });
+    expect(await adminCategories.saveCategory(null, fd({ id, name: "Reencontros 2", slug: slug("cat-reencontros"), brief_theme: "Novo tema" }))).toEqual({ success: "Categoria salva." });
+    const [edited] = await svc((tx) => tx.select().from(schema.categories).where(eq(schema.categories.id, id)));
+    expect(edited).toMatchObject({ name: "Reencontros 2", published: false, brief_theme: "Novo tema", brief_context: "" }); // sem "published" = rascunho
+    expect(await adminCategories.saveCategory(null, fd({ id: randomUUID(), name: "Fantasma", slug: slug("cat-fantasma") }))).toEqual({ error: "Não foi possível salvar." });
+  });
+
+  it("capa da categoria: envia, troca (apaga a antiga), valida formato/tamanho e remove", async () => {
+    const { memoryObjects } = await import("@/lib/storage");
+    session.userId = ids.admin;
+    const id = await catId("Capa");
+    expect(await adminCategories.uploadCategoryCover(null, fd({ category_id: id }))).toEqual({ error: "Escolha uma imagem." });
+    expect(await adminCategories.uploadCategoryCover(null, fd({ category_id: id, file: new File([new Uint8Array([1])], "a.gif", { type: "image/gif" }) as unknown as string }))).toEqual({ error: "Use PNG, JPG ou WEBP." });
+    expect(await adminCategories.uploadCategoryCover(null, fd({ category_id: randomUUID(), file: img() }))).toEqual({ error: "Categoria não encontrada." });
+    expect(await adminCategories.uploadCategoryCover(null, fd({ category_id: id, file: img() }))).toEqual({ success: "Capa atualizada." });
+    const [c1] = await svc((tx) => tx.select().from(schema.categories).where(eq(schema.categories.id, id)));
+    expect(c1.cover_path).toMatch(new RegExp(`^${id}/\\d+\\.webp$`));
+    expect(c1.cover_alt).toBe("Capa da categoria Capa");
+    expect(memoryObjects().has(`covers/${c1.cover_path}`)).toBe(true);
+    expect(data.coverUrl(c1.cover_path)).toBe(`/media/covers/${c1.cover_path}`);
+    await new Promise((r) => setTimeout(r, 5)); // nome novo (timestamp) para a troca
+    await adminCategories.uploadCategoryCover(null, fd({ category_id: id, file: img() }));
+    const [c2] = await svc((tx) => tx.select().from(schema.categories).where(eq(schema.categories.id, id)));
+    expect(c2.cover_path).not.toBe(c1.cover_path);
+    expect(memoryObjects().has(`covers/${c1.cover_path}`)).toBe(false); // a antiga foi apagada
+    expect(memoryObjects().has(`covers/${c2.cover_path}`)).toBe(true);
+    await adminCategories.removeCategoryCover(fd({ category_id: id }));
+    expect((await svc((tx) => tx.select().from(schema.categories).where(eq(schema.categories.id, id))))[0].cover_path).toBeNull();
+    expect(memoryObjects().has(`covers/${c2.cover_path}`)).toBe(false);
+  });
+
+  it("reorderCategories grava a ordem; getAdminCategories lista (inclui rascunho) com contagem de lançadas", async () => {
+    session.userId = ids.admin;
+    const a = await catId("Ordem A");
+    const b = await catId("Ordem B", { published: undefined as unknown as string });
+    const c = await catId("Ordem C");
+    expect(await adminCategories.reorderCategories({ ids: [c, a, b] })).toEqual({ ok: true, count: 3 });
+    const list = (await data.getAdminCategories()).filter((x) => [a, b, c].includes(x.id));
+    expect(list.map((x) => x.id)).toEqual([c, a, b]);
+    expect(list.map((x) => x.sort_order)).toEqual([10, 20, 30]);
+    expect(list.find((x) => x.id === b)?.published).toBe(false);
+    expect(await adminCategories.reorderCategories({ ids: [a, randomUUID()] })).toEqual({ ok: false, error: "Categoria não encontrada." });
+    expect(await adminCategories.reorderCategories({ ids: [] })).toEqual({ ok: false, error: "Dados inválidos." });
+  });
+
+  it("saveStory com categorias: grava, mantém quando o campo não vem, limpa com categories_edited, valida", async () => {
+    session.userId = ids.admin;
+    const c1 = await catId("Hist 1");
+    const c2 = await catId("Hist 2");
+    const url = await redirectedTo(admin.saveStory(null, fd({ title: `Com categorias itest-adm-${RUN}`, slug: slug("hist-cat"), status: "draft", categories: [c1, c2, c1] })));
+    const storyId = url!.split("/").pop()!;
+    expect(await storyCategoryIds(storyId)).toEqual([c1, c2].sort());
+    const base = { id: storyId, title: `Com categorias itest-adm-${RUN}`, slug: slug("hist-cat"), status: "draft" };
+    expect(await admin.saveStory(null, fd(base))).toEqual({ success: "História salva." }); // formulário antigo: não mexe
+    expect(await storyCategoryIds(storyId)).toEqual([c1, c2].sort());
+    expect(await admin.saveStory(null, fd({ ...base, categories: [c2] }))).toEqual({ success: "História salva." });
+    expect(await storyCategoryIds(storyId)).toEqual([c2]);
+    expect(await admin.saveStory(null, fd({ ...base, categories_edited: "1" }))).toEqual({ success: "História salva." });
+    expect(await storyCategoryIds(storyId)).toEqual([]);
+    expect(await admin.saveStory(null, fd({ ...base, categories: ["nao-e-uuid"] }))).toEqual({ error: "Categoria inválida." });
+    expect(await admin.saveStory(null, fd({ ...base, categories: [randomUUID()] }))).toEqual({ error: "A história foi salva, mas alguma categoria escolhida não existe mais." });
+    // getAdminStory devolve os ids marcados (checkboxes) e a série (nenhuma)
+    await admin.saveStory(null, fd({ ...base, categories: [c1] }));
+    const detail = await data.getAdminStory(storyId);
+    expect(detail?.categoryIds).toEqual([c1]);
+    expect(detail?.seriesLink).toBeNull();
+    // getAdminCategory mostra as histórias ligadas (inclui rascunhos)
+    expect((await data.getAdminCategory(c1))?.stories.map((x) => x.id)).toEqual([storyId]);
+    expect(await data.getAdminCategory("nao-e-uuid")).toBeNull();
+  });
+
+  it("deleteCategory remove a categoria e os vínculos, sem apagar histórias; apaga a capa", async () => {
+    const { memoryObjects } = await import("@/lib/storage");
+    session.userId = ids.admin;
+    const id = await catId("Apagar");
+    const story = await newStory();
+    await svc((tx) => tx.insert(schema.story_categories).values({ story_id: story, category_id: id }));
+    await adminCategories.uploadCategoryCover(null, fd({ category_id: id, file: img() }));
+    const [c] = await svc((tx) => tx.select().from(schema.categories).where(eq(schema.categories.id, id)));
+    expect(await redirectedTo(adminCategories.deleteCategory(fd({ id })))).toBe("/admin/categorias");
+    expect(await svc((tx) => tx.select().from(schema.categories).where(eq(schema.categories.id, id)))).toHaveLength(0);
+    expect(await storyCategoryIds(story)).toEqual([]);
+    expect(await svc((tx) => tx.select().from(schema.stories).where(eq(schema.stories.id, story)))).toHaveLength(1);
+    expect(memoryObjects().has(`covers/${c.cover_path}`)).toBe(false);
+  });
+
+  it("saveSeries: valida, cria com dono (redirect), recusa slug repetido e dono inexistente, edita", async () => {
+    session.userId = ids.admin;
+    const [owner] = await svc((tx) => tx.insert(schema.characters).values({ slug: slug("ser-dona"), name: "Dona", kind: "individual", age: 30, status: "published" }).returning({ id: schema.characters.id }));
+    expect(await adminSeries.saveSeries(null, fd({ title: "", slug: slug("ser-a") }))).toEqual({ error: "Título obrigatório." });
+    expect(await adminSeries.saveSeries(null, fd({ title: "X", slug: "Ruim Slug" }))).toEqual({ error: "Slug só com letras minúsculas, números e hífen." });
+    expect(await adminSeries.saveSeries(null, fd({ title: "X", slug: slug("ser-b"), character_id: randomUUID() }))).toEqual({ error: "O dono da série não existe mais." });
+    const url = await redirectedTo(adminSeries.saveSeries(null, fd({ title: " Minha série ", slug: slug("ser-a"), synopsis: "Sinopse", character_id: owner.id, published: "on", sort_order: "3" })));
+    expect(url).toMatch(/^\/admin\/series\/[0-9a-f-]{36}$/);
+    const id = url!.split("/").pop()!;
+    const [row] = await svc((tx) => tx.select().from(schema.series).where(eq(schema.series.id, id)));
+    expect(row).toMatchObject({ title: "Minha série", synopsis: "Sinopse", character_id: owner.id, published: true, sort_order: 3 });
+    expect(await adminSeries.saveSeries(null, fd({ title: "Outra", slug: slug("ser-a") }))).toEqual({ error: "Já existe uma série com esse slug." });
+    expect(await adminSeries.saveSeries(null, fd({ id, title: "Minha série", slug: slug("ser-a"), published: "on" }))).toEqual({ success: "Série salva." });
+    expect((await svc((tx) => tx.select().from(schema.series).where(eq(schema.series.id, id))))[0].character_id).toBeNull(); // dono vazio = sem dono
+    // excluir a personagem dona não apaga a série
+    await svc((tx) => tx.update(schema.series).set({ character_id: owner.id }).where(eq(schema.series.id, id)));
+    await svc((tx) => tx.delete(schema.characters).where(eq(schema.characters.id, owner.id)));
+    expect((await svc((tx) => tx.select().from(schema.series).where(eq(schema.series.id, id))))[0].character_id).toBeNull();
+  });
+
+  it("setSeriesStories: adiciona, reordena e remove com posições consecutivas; recusa história de outra série", async () => {
+    session.userId = ids.admin;
+    const sA = (await redirectedTo(adminSeries.saveSeries(null, fd({ title: "Série A", slug: slug("ser-s-a"), published: "on" }))))!.split("/").pop()!;
+    const sB = (await redirectedTo(adminSeries.saveSeries(null, fd({ title: "Série B", slug: slug("ser-s-b") }))))!.split("/").pop()!;
+    const [h1, h2, h3, h4] = [await newStory({ title: `Parte um itest-adm-${RUN}` }), await newStory(), await newStory(), await newStory()];
+    const links = async (seriesId: string) =>
+      (await svc((tx) => tx.select().from(schema.series_stories).where(eq(schema.series_stories.series_id, seriesId)).orderBy(schema.series_stories.position))).map((l) => [l.story_id, l.position]);
+
+    expect(await adminSeries.setSeriesStories({ seriesId: sA, storyIds: [h1, h2, h3] })).toEqual({ ok: true, count: 3 });
+    expect(await links(sA)).toEqual([[h1, 1], [h2, 2], [h3, 3]]);
+    // reordenar (troca de lugar) e remover numa chamada só
+    expect(await adminSeries.setSeriesStories({ seriesId: sA, storyIds: [h3, h1] })).toEqual({ ok: true, count: 2 });
+    expect(await links(sA)).toEqual([[h3, 1], [h1, 2]]);
+    // a história removida fica livre para outra série
+    expect(await adminSeries.setSeriesStories({ seriesId: sB, storyIds: [h2, h4] })).toEqual({ ok: true, count: 2 });
+    // uma história só pode estar em uma série
+    expect(await adminSeries.setSeriesStories({ seriesId: sB, storyIds: [h2, h1] })).toMatchObject({ ok: false, error: expect.stringContaining("já está na série “Série A”") });
+    expect(await links(sB)).toEqual([[h2, 1], [h4, 2]]); // nada mudou na recusa
+    expect(await links(sA)).toEqual([[h3, 1], [h1, 2]]);
+    expect(await adminSeries.setSeriesStories({ seriesId: sA, storyIds: [h1, h1] })).toEqual({ ok: false, error: "Há histórias repetidas na lista." });
+    expect(await adminSeries.setSeriesStories({ seriesId: sA, storyIds: [randomUUID()] })).toEqual({ ok: false, error: "História não encontrada." });
+    expect(await adminSeries.setSeriesStories({ seriesId: randomUUID(), storyIds: [] })).toEqual({ ok: false, error: "Série não encontrada." });
+    expect(await adminSeries.setSeriesStories({ seriesId: "nao-e-uuid", storyIds: [] })).toMatchObject({ ok: false });
+
+    // leitura do admin: contagens, histórias em ordem e as soltas para escolher
+    const listed = (await data.getAdminSeries()).filter((x) => [sA, sB].includes(x.id));
+    expect(listed.map((x) => [x.id, x.total_stories, x.published_stories])).toEqual([[sA, 2, 0], [sB, 2, 0]]); // rascunhos: nenhuma lançada
+    const detail = await data.getAdminSeriesDetail(sA);
+    expect(detail?.series).toMatchObject({ id: sA, title: "Série A" });
+    expect(detail?.stories.map((x) => [x.story_id, x.position])).toEqual([[h3, 1], [h1, 2]]);
+    expect(detail?.availableStories.map((x) => x.id)).not.toContain(h1);
+    expect(detail?.availableStories.map((x) => x.id)).not.toContain(h2); // já está na série B
+    expect((await data.getAdminStory(h1))?.seriesLink).toEqual({ series_id: sA, position: 2 });
+    expect(await data.getAdminSeriesDetail("nao-e-uuid")).toBeNull();
+
+    // esvaziar; e excluir a história remove o vínculo; excluir a série solta as histórias
+    expect(await adminSeries.setSeriesStories({ seriesId: sA, storyIds: [] })).toEqual({ ok: true, count: 0 });
+    expect(await links(sA)).toEqual([]);
+    expect(await redirectedTo(admin.deleteStory(fd({ id: h4 })))).toBe("/admin");
+    expect(await links(sB)).toEqual([[h2, 1]]);
+    expect(await redirectedTo(adminSeries.deleteSeries(fd({ id: sB })))).toBe("/admin/series");
+    expect(await svc((tx) => tx.select().from(schema.series).where(eq(schema.series.id, sB)))).toHaveLength(0);
+    expect(await svc((tx) => tx.select().from(schema.stories).where(eq(schema.stories.id, h2)))).toHaveLength(1);
+  });
+
+  it("capa da série: envia, valida e remove", async () => {
+    const { memoryObjects } = await import("@/lib/storage");
+    session.userId = ids.admin;
+    const id = (await redirectedTo(adminSeries.saveSeries(null, fd({ title: "Com capa", slug: slug("ser-capa") }))))!.split("/").pop()!;
+    expect(await adminSeries.uploadSeriesCover(null, fd({ series_id: id }))).toEqual({ error: "Escolha uma imagem." });
+    expect(await adminSeries.uploadSeriesCover(null, fd({ series_id: randomUUID(), file: img() }))).toEqual({ error: "Série não encontrada." });
+    expect(await adminSeries.uploadSeriesCover(null, fd({ series_id: id, file: img() }))).toEqual({ success: "Capa atualizada." });
+    const [row] = await svc((tx) => tx.select().from(schema.series).where(eq(schema.series.id, id)));
+    expect(row.cover_path).toMatch(new RegExp(`^${id}/\\d+\\.webp$`));
+    expect(row.cover_alt).toBe("Capa da série Com capa");
+    expect(memoryObjects().has(`covers/${row.cover_path}`)).toBe(true);
+    await adminSeries.removeSeriesCover(fd({ series_id: id }));
+    expect(memoryObjects().has(`covers/${row.cover_path}`)).toBe(false);
+  });
+
+  it("startGeneration com category_ids: a história rascunho nasce ligada às categorias; categoria inexistente é recusada", async () => {
+    session.userId = ids.admin;
+    const c1 = await catId("Gerar 1");
+    const c2 = await catId("Gerar 2");
+    const form = { theme: `tema de teste itest-adm-${RUN} com categorias`, minutes: "5", intensity: "leve" };
+    expect(await generation.startGeneration(null, fd({ ...form, category_ids: [randomUUID()] }))).toEqual({ error: "Alguma categoria escolhida não existe." });
+    expect(await generation.startGeneration(null, fd({ ...form, category_ids: ["nao-e-uuid"] }))).toEqual({ error: "Categoria inválida." });
+    const url = await redirectedTo(generation.startGeneration(null, fd({ ...form, category_ids: [c1, c2, c1] })));
+    const jobId = url!.split("/").pop()!;
+    const [job] = await svc((tx) => tx.select().from(schema.generation_jobs).where(eq(schema.generation_jobs.id, jobId)));
+    expect(job.settings).toMatchObject({ categoryIds: [c1, c2] });
+    expect(await storyCategoryIds(job.story_id!)).toEqual([c1, c2].sort());
+    // sem categorias: nada é ligado
+    const url2 = await redirectedTo(generation.startGeneration(null, fd(form)));
+    const [job2] = await svc((tx) => tx.select().from(schema.generation_jobs).where(eq(schema.generation_jobs.id, url2!.split("/").pop()!)));
+    expect(await storyCategoryIds(job2.story_id!)).toEqual([]);
+  });
+});
+
