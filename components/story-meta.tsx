@@ -1,5 +1,6 @@
 import { minutesForWords } from "@/lib/story-text";
 import { formatDate, formatReleaseDate } from "@/lib/format";
+import { SAO_PAULO_TZ } from "@/lib/constants";
 import { Badge, cx, Icon } from "@/components/ui";
 
 type DurationSource = {
@@ -170,4 +171,19 @@ export function storyPublishState(
   if (!publishAt) return { state: "no_date", label: "Publicada sem data" };
   if (new Date(publishAt) > now) return { state: "scheduled", label: `Agendada · ${formatReleaseDate(publishAt)}` };
   return { state: "live", label: "Publicada" };
+}
+
+/** "Lança 12/01 às 19h30" (America/Sao_Paulo); "19h" quando os minutos são zero. */
+export function launchLabel(iso: string): string {
+  const parts = new Intl.DateTimeFormat("pt-BR", {
+    timeZone: SAO_PAULO_TZ,
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(iso));
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
+  const minute = get("minute");
+  return `Lança ${get("day")}/${get("month")} às ${get("hour")}h${minute === "00" ? "" : minute}`;
 }

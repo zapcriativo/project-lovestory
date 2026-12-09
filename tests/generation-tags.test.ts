@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { startGenerationSchema } from "@/lib/ai/generation-form";
-import { biblePrompt, type GenerationSettings } from "@/lib/ai/prompts";
+import { biblePrompt, partPrompt, type GenerationSettings } from "@/lib/ai/prompts";
 import { MAX_CHOSEN_TAGS, mergeStoryTagIds } from "@/lib/ai/tags";
 
 const base = { theme: "Um reencontro em Paraty, dez anos depois.", minutes: "10", intensity: "media", castIds: [] };
@@ -49,5 +49,21 @@ describe("mergeStoryTagIds", () => {
   });
   it("sem escolhidas: comportamento antigo", () => {
     expect(mergeStoryTagIds(tags, { intensity: "media", fromAi: ["hetero"] })).toEqual(["1", "5"]);
+  });
+});
+
+describe("regra de cidade real famosa", () => {
+  it("a bíblia exige cidade real nomeada, respeita a do editor e mantém as regras de segurança", () => {
+    const [sys, user] = biblePrompt("t", "Em Paraty.", settings, all);
+    expect(user.content).toContain("CIDADE REAL, de fama internacional");
+    expect(user.content).toContain("RESPEITE a do editor");
+    expect(user.content).toContain("gírias regionais");
+    expect(user.content).toContain("pessoas reais");
+    expect(sys.content).toContain("adultos");
+  });
+  it("a escrita das partes repete a regra", () => {
+    const bible = { title: "T", subtitle: "", synopsis: "", tags: [], setting: "Lisboa", tone: "x", art_direction: "", characters: [], cover_brief: "", cover_alt: "", parts: [{ number: 1, outline: "o" }] };
+    const c = partPrompt(bible as never, settings, 1, [], "")[1].content;
+    expect(c).toContain("CIDADE REAL");
   });
 });

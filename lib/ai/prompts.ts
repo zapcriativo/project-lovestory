@@ -156,6 +156,12 @@ ${perPart}
 const EDITOR_ROLE = `Você é editora-chefe de uma plataforma brasileira de histórias românticas e eróticas para maiores de 18 anos.
 Cada história é completa (começo, meio e fim) e é lida ou ouvida de uma vez, com narração em áudio.`;
 
+/**
+ * Cenário em cidade real e famosa (decisão de produto: as histórias serão traduzidas e cidades conhecidas
+ * no mundo todo se traduzem e se localizam melhor). Vale para a bíblia e para a escrita das partes.
+ */
+export const CITY_RULE = `Cenário: a história acontece em uma CIDADE REAL, de fama internacional (ex.: Paris, Roma, Lisboa, Nova York, Rio de Janeiro, Buenos Aires, Tóquio), citada pelo NOME no texto e em "setting". Bairros, pontos conhecidos, ruas e comidas reais da cidade dão cor local. Se o Contexto do editor já citar uma cidade, RESPEITE a do editor (não troque, mesmo que seja menos famosa). Se não citar nenhuma, escolha uma cidade famosa coerente com os personagens (origem, língua, clima), nunca uma cidade genérica ("uma cidade grande") nem inventada. Prefira expressões claras a gírias regionais muito fechadas e a trocadilhos locais em excesso, para o texto traduzir bem (sem proibir: só não abuse). Cidade real é permitido; pessoas reais, marcas pessoais e estabelecimentos reais identificáveis como protagonistas não.`;
+
 export function biblePrompt(
   theme: string,
   context: string,
@@ -203,12 +209,14 @@ Duração: cerca de ${settings.targetMinutes} minutos de narração (≈ ${words
 Número de partes do roteiro: ${settings.parts}
 Intensidade: ${settings.intensity} — ${INTENSITY_GUIDE[settings.intensity]}
 ${settings.intensity === "intensa" ? intensaStructure(settings) : ""}${actsBlock}${tagsBlock}${castBlock}
+${CITY_RULE}
+
 Devolva JSON com:
 - "title": título curto e marcante (até 40 caracteres).
 - "subtitle": chamada de uma frase (até 110 caracteres), como "Um encontro improvável em um bar de São Paulo e tudo o que vem depois."
 - "synopsis": sinopse de 2 a 3 frases, sem spoilers do final.
 - "tags": slugs escolhidos SOMENTE desta lista: ${tagSlugs.join(", ")}. Inclua ao menos uma representação, um estilo e exatamente uma intensidade${chosenTags.length ? ", mais todas as tags escolhidas pelo editor" : ""}.
-- "setting": cidade/lugar e época.
+- "setting": a cidade real e famosa (nomeada) e o lugar específico nela, mais a época.
 - "tone": tom e estilo da narração (pessoa do narrador, ritmo).
 - "art_direction": em INGLÊS, a paleta e a direção de arte das ILUSTRAÇÕES em aquarela desta história, derivadas do LUGAR e do CLIMA (não use uma paleta romântica padrão de vinho/ameixa/âmbar): 4 a 6 cores com nome de pigmento e onde aparecem, mais a luz típica do lugar. Ex.: Santos, armazém no porto → "sea-mist blues, oxidized rust, dull teal, sun-bleached cream, flat grey-white morning light off the water"; Lille no inverno → "rain greys, wet ochre, brick red, slate blue, pale diffuse daylight"; Detroit → "snow blue, tungsten yellow, steel grey, soot black, cold fluorescent and street light". Uma frase só.${
     settings.artDirection?.trim()
@@ -310,6 +318,7 @@ ${JSON.stringify({ title: bible.title, setting: bible.setting, tone: bible.tone,
 
 Intensidade: ${settings.intensity} — ${INTENSITY_GUIDE[settings.intensity]}
 ${partActsBlock(settings, number, total)}
+${CITY_RULE}
 ${previousSummaries.length ? `O que já aconteceu nas partes anteriores:\n${previousSummaries.map((s, i) => `${i + 1}. ${s}`).join("\n")}` : "Esta é a abertura: apresente os personagens e o cenário."}
 ${previousEnding ? `Final do trecho anterior (continue EXATAMENTE daqui, sem repetir nem resumir):\n"""${previousEnding}"""` : ""}
 

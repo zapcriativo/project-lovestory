@@ -1,11 +1,20 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { getAdminCharacters } from "@/lib/data";
-import { countryFlag, countryLabel } from "@/lib/format";
+import { countryFlag, countryLabel, isCountryCode } from "@/lib/format";
 import { CharacterAvatar } from "@/components/character-avatar";
 import { Badge, buttonStyles } from "@/components/ui";
 
 export const metadata: Metadata = { title: "Personagens" };
+
+/** "32 anos · Itália" (campos vazios somem). Casal não tem idade; a origem vem da lista dos membros. */
+function characterFacts(c: { kind: string; age: number | null; origin_country: string | null; origins: string[] | null }) {
+  if (c.kind === "couple") return (c.origins ?? []).map((code) => countryLabel(code) || code).join(", ");
+  const country = c.origin_country?.trim();
+  return [c.age ? `${c.age} anos` : "", country ? (isCountryCode(country.toUpperCase()) ? countryLabel(country.toUpperCase()) : country) : ""]
+    .filter(Boolean)
+    .join(" · ");
+}
 
 export default async function AdminCharactersPage() {
   const characters = await getAdminCharacters();
@@ -42,7 +51,10 @@ export default async function AdminCharactersPage() {
                 <td className="px-4 py-3">
                   <Link href={`/admin/personagens/${c.id}`} className="flex items-center gap-3">
                     <CharacterAvatar character={{ slug: c.slug, name: c.name, kind: c.kind, avatar_path: c.avatar_path, avatar_alt: c.avatar_alt }} size="sm" />
-                    <span className="font-medium text-cream">{c.name}</span>
+                    <span className="min-w-0">
+                      <span className="block font-medium text-cream">{c.name}</span>
+                      {characterFacts(c) && <span className="block text-xs text-muted">{characterFacts(c)}</span>}
+                    </span>
                   </Link>
                 </td>
                 <td className="hidden px-4 py-3 md:table-cell">{c.kind === "couple" ? "Casal" : "Individual"}</td>

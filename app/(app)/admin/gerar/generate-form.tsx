@@ -165,7 +165,7 @@ export function GenerateForm({
           className={textareaClass}
         />
         <span className="block text-xs text-muted">
-          Regras fixas sempre valem: só adultos (18+), consentimento claro, nada de pessoas reais.
+          Regras fixas sempre valem: só adultos (18+), consentimento claro, nada de pessoas reais. O cenário é sempre uma cidade real e famosa: cite a sua no contexto ou a IA escolhe uma.
         </span>
       </label>
 

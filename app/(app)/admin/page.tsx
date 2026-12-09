@@ -4,7 +4,7 @@ import { getAdminStoryList } from "@/lib/data";
 import { StoryCover } from "@/components/story-cover";
 import { Badge, buttonStyles } from "@/components/ui";
 import { formatReleaseDate } from "@/lib/format";
-import { durationLabel } from "@/components/story-meta";
+import { durationLabel, launchLabel } from "@/components/story-meta";
 import { DeleteStoryButton } from "./historias/[id]/delete-story-button";
 
 export const metadata: Metadata = { title: "Admin" };
@@ -84,7 +84,10 @@ export default async function AdminHome() {
                       <Badge tone="rose">No ar</Badge>
                     </span>
                   ) : (
-                    <Badge tone="amber">Agendada</Badge>
+                    <span className="flex flex-col items-start gap-1">
+                      <Badge tone="amber">Agendada</Badge>
+                      <span className="whitespace-nowrap text-xs text-muted">{launchLabel(s.publish_at)}</span>
+                    </span>
                   )}
                 </td>
                 <td className="hidden px-4 py-3 text-muted md:table-cell">
