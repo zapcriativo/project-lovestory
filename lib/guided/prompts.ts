@@ -4,12 +4,14 @@
 
 import { ACTS_CONSENT, SAFETY_RULES } from "@/lib/ai/prompts";
 import { GUIDED_LINE_COUNTS, GUIDED_POOL_KINDS, GUIDED_TOYS, toyLabel, type GuidedLevel, type GuidedLineKind, type GuidedPoolKind } from "@/lib/guided/options";
-import { stripMusicTags } from "@/lib/guided/tags";
+import { parseSilenceSeconds, silenceTag, stripMusicTags } from "@/lib/guided/tags";
 
 /** Marcas de voz/som aceitas no texto das falas, mais as de música (que dividem a fala em partes; ver lib/guided/tags.ts). */
 export const GUIDED_MARKS = ["[breath]", "[sigh]", "[moan]", "[moan_loud]", "[moan_whisper]", "[pause]", "[playmusic]", "[pausemusic]"] as const;
 const MARK_NAMES = "breath|sigh|moan_loud|moan_whisper|moan|pause|playmusic|pausemusic";
 const MARK_RE = new RegExp(`\\[(${MARK_NAMES})\\]`, "g");
+/** `[pauseXs]` (X = segundos, silêncio feito pelo player; só o admin usa, a IA não): qualquer marca com número, o valor é conferido depois. */
+const SILENCE_RE = /\[\s*pause\s*([-+]?\d[\d.,]*)\s*s\s*\]/gi;
 const SOUND_RE = /\[(breath|sigh|moan|moan_loud|moan_whisper)\]/g;
 /** No máximo quantos sons ([breath]/[sigh]/[moan*]) por fala, para não virar caricatura. */
 export const GUIDED_MAX_SOUNDS = 2;
@@ -253,8 +255,14 @@ export function normalizeGuidedLine(raw: unknown, kind: GuidedLineKind): string 
   if (typeof raw !== "string") return "";
   let t = raw
     .replace(/<[^>]*>/g, " ")
+    // [pauseXs] válida vira a forma canônica ([pause2.5s], sem espaço, com ponto); fora de 1–60 s é descartada (o admin é
+    // avisado antes, em saveGuidedLine; aqui nada quebra).
+    .replace(SILENCE_RE, (_, n: string) => {
+      const sec = parseSilenceSeconds(n);
+      return sec === null ? " " : ` ${silenceTag(sec)} `;
+    })
     .replace(new RegExp(`\\[\\s*(${MARK_NAMES})\\s*\\]`, "gi"), (_, m: string) => `[${m.toLowerCase()}]`)
-    .replace(new RegExp(`\\[(?!(?:${MARK_NAMES})\\])[^\\]]*\\]`, "g"), " ")
+    .replace(new RegExp(`\\[(?!(?:${MARK_NAMES}|pause\\d+(?:\\.\\d+)?s)\\])[^\\]]*\\]`, "g"), " ")
     .replace(/[\p{Extended_Pictographic}‍️]/gu, "")
     .replace(/\.{3,}/g, "…")
     .replace(/…{4,}/g, "………")
@@ -281,7 +289,7 @@ export function normalizeGuidedLine(raw: unknown, kind: GuidedLineKind): string 
   // Nunca fica uma marca pela metade (corte ou colchete aberto solto): seria lida em voz alta.
   t = t.replace(/\[[^\]]*$/, "").trim();
   // Só marcas, sem fala: não serve.
-  if (!t.replace(MARK_RE, "").replace(/[\s.,!?…]/g, "")) return "";
+  if (!t.replace(MARK_RE, "").replace(SILENCE_RE, "").replace(/[\s.,!?…]/g, "")) return "";
   return t;
 }
 
@@ -337,7 +345,7 @@ const stripAccents = (t: string) => t.normalize("NFD").replace(/\p{M}/gu, "");
 /** A fala tem palavra proibida no nível 1? (sempre false no nível 2). */
 export function violatesGuidedLevel(text: string, level: GuidedLevel): boolean {
   if (level !== 1) return false;
-  const plain = stripAccents(text.replace(/\[[a-z_-]+\]/g, " ")).toLowerCase();
+  const plain = stripAccents(text.replace(/\[[a-z0-9_.-]+\]/g, " ")).toLowerCase();
   return LEVEL1_FORBIDDEN.test(plain) || LEVEL1_CONTEXT.test(plain);
 }
 
@@ -353,10 +361,12 @@ const listOf = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
 /**
  * Limpa uma fala GERADA: normaliza, no nível 1 troca o gemido alto pelo baixinho (o alto é só do 2) e tira marca de música
- * de tudo que não é introdução (a IA só põe [playmusic] na introdução; o admin pode pôr nas outras à mão).
+ * de tudo que não é introdução (a IA só põe [playmusic] na introdução; o admin pode pôr nas outras à mão) e qualquer
+ * [pauseXs] (silêncio é só do admin).
  */
 function generated(raw: unknown, kind: GuidedLineKind, level: GuidedLevel): string {
-  let t = normalizeGuidedLine(raw, kind);
+  // [pauseXs] é só do admin: se a IA escrever uma, ela sai (a fala segue sem o silêncio).
+  let t = normalizeGuidedLine(typeof raw === "string" ? raw.replace(SILENCE_RE, " ") : raw, kind);
   if (level === 1) t = t.replace(/\[moan_loud\]/g, "[moan]");
   if (kind !== "intro") t = normalizeGuidedLine(stripMusicTags(t), kind);
   return t;

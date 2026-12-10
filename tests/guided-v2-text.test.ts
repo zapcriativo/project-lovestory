@@ -116,8 +116,8 @@ describe("kinds, rótulos e legenda das marcas", () => {
     expect(GUIDED_LINE_KIND_LABELS.continuar).toBe("Continuar (preenchimento)");
     expect(GUIDED_LINE_KIND_LABELS.pular).toBe("Pular para o próximo");
   });
-  it("GUIDED_TAGS traz as 8 marcas com rótulo e descrição", () => {
-    expect(GUIDED_TAGS.map((t) => t.tag)).toEqual(["[breath]", "[sigh]", "[moan]", "[moan_loud]", "[moan_whisper]", "[pause]", "[playmusic]", "[pausemusic]"]);
+  it("GUIDED_TAGS traz as 9 marcas com rótulo e descrição", () => {
+    expect(GUIDED_TAGS.map((t) => t.tag)).toEqual(["[breath]", "[sigh]", "[moan]", "[moan_loud]", "[moan_whisper]", "[pause]", "[pauseXs]", "[playmusic]", "[pausemusic]"]);
     expect(GUIDED_TAGS.every((t) => t.label && t.hint)).toBe(true);
     expect(GUIDED_STYLE_VERSION).toBe(2);
   });

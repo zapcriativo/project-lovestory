@@ -193,11 +193,11 @@ export function pickSkipLine<L extends { lineId: string }>(lines: readonly L[], 
   return pool[Math.floor(rand() * pool.length) % pool.length];
 }
 
-/** Marcas de narração e de música que nunca aparecem na legenda. */
-const MARKS = /\[\s*(?:breath|sigh|moan|moan_loud|moan_whisper|pause|playmusic|pausemusic)\s*\]/gi;
+/** Marcas de narração, de música e de silêncio ([pause8s]) que nunca aparecem na legenda. */
+const MARKS = /\[\s*(?:breath|sigh|moan|moan_loud|moan_whisper|pause|playmusic|pausemusic|pause\s*[-+]?\d[\d.,]*\s*s)\s*\]/gi;
 
 /**
- * Texto da legenda: tira as marcas conhecidas ([breath], [moan_loud], [pause], [playmusic]…) e qualquer outra entre
+ * Texto da legenda: tira as marcas conhecidas ([breath], [moan_loud], [pause], [pause8s], [playmusic]…) e qualquer outra entre
  * colchetes ou tags de etiqueta, e ajeita os espaços.
  */
 export function cleanCaption(text: string): string {

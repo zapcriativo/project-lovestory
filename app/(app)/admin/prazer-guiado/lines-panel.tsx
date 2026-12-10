@@ -13,7 +13,7 @@ import {
   setGuidedLinesPublished,
 } from "@/lib/actions/admin-guided";
 import type { GuidedAdminLine } from "@/lib/data";
-import { GUIDED_DELIVERIES, GUIDED_LINE_KIND_LABELS, GUIDED_STYLE_VERSION, GUIDED_TAGS, GUIDED_TOYS, toyLabel, type GuidedDelivery, type GuidedLineKind, type GuidedPoolKind } from "@/lib/guided/options";
+import { GUIDED_DELIVERIES, GUIDED_LINE_KIND_LABELS, GUIDED_STYLE_VERSION, GUIDED_TAGS, GUIDED_TOYS, tagInsertText, toyLabel, type GuidedDelivery, type GuidedLineKind, type GuidedPoolKind } from "@/lib/guided/options";
 import { Badge, buttonStyles, cx, FormMessage, inputStyles } from "@/components/ui";
 import { checkboxCls, CostAction, labelCls, rejectedNote, usd, type Estimate, type RunResult } from "./admin-parts";
 import { insertTag } from "./insert-tag";
@@ -72,7 +72,7 @@ function LineTextarea({
             type="button"
             title={t.hint}
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => add(t.tag)}
+            onClick={() => add(tagInsertText(t))}
             className="rounded-full border border-line px-2 py-0.5 text-xs text-cream hover:border-rose/70 focus-visible:outline-2 focus-visible:outline-rose"
           >
             {t.label}

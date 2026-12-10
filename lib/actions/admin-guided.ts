@@ -34,6 +34,7 @@ import {
 import { buildGuidedActLinesPrompt, buildGuidedPoolLinesPrompt, filterGuidedLevel, normalizeGuidedLine, parseGuidedActLines, parseGuidedPoolLines, resolveGuidedLineEdit } from "@/lib/guided/prompts";
 import { GUIDED_MEDIA_BUCKET, narrateGuidedLineAudio, spentCostOf, withSpentCost } from "@/lib/guided/speech";
 import { guidedTtsText } from "@/lib/guided/speech-text";
+import { narrationKey, silenceMarksError } from "@/lib/guided/tags";
 import { parseAudioParts } from "@/lib/guided/catalog";
 import { filterGuidedVariety } from "@/lib/guided/variety";
 import {
@@ -242,8 +243,9 @@ export type GuidedLineInput = z.input<typeof lineSchema>;
 
 /**
  * Cria/edita uma fala. O texto é limpo (marcas aceitas: GUIDED_TAGS em lib/guided/options.ts: [breath] [sigh] [moan]
- * [moan_loud] [moan_whisper] [pause] [playmusic] [pausemusic]). Mudou o texto: o áudio antigo (e as partes) é descartado (o
- * banco limpa os caminhos e os arquivos são apagados) e a fala precisa ser narrada de novo. `delivery` não apaga o áudio:
+ * [moan_loud] [moan_whisper] [pause] [pauseXs] [playmusic] [pausemusic]). Mudou o texto: o áudio antigo (e as partes) é
+ * descartado (o banco limpa os caminhos e os arquivos são apagados) e a fala precisa ser narrada de novo, EXCETO se só mudou
+ * o número X de um [pauseXs] (o silêncio é lido do texto na hora de montar a sessão). [pauseXs] fora de 1–60 s: erro. `delivery` não apaga o áudio:
  * vale na próxima narração.
  */
 export async function saveGuidedLine(input: GuidedLineInput): Promise<GuidedAdminResult<{ id: string; text: string; audioCleared: boolean }>> {
@@ -252,6 +254,9 @@ export async function saveGuidedLine(input: GuidedLineInput): Promise<GuidedAdmi
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Confira a fala." };
   const v = parsed.data;
   const kind = v.kind as GuidedLineKind;
+  // [pauseXs] fora de 1–60 s: avisa em vez de a limpeza do texto descartá-la em silêncio.
+  const silenceError = silenceMarksError(v.text);
+  if (silenceError) return { ok: false, error: silenceError };
   const newText = v.id ? null : normalizeGuidedLine(v.text, kind);
   if (!v.id && !newText) return { ok: false, error: "A fala ficou vazia." };
   try {
@@ -275,7 +280,9 @@ export async function saveGuidedLine(input: GuidedLineInput): Promise<GuidedAdmi
             ...(v.position !== undefined ? { position: v.position } : {}),
           })
           .where(eq(guided_lines.id, v.id));
-        const cleared = edit.changed && Boolean(old.audio);
+        // Mudar só o número X de um [pauseXs] não invalida o áudio (o banco decide igual: guided_narration_key); pôr, tirar
+        // ou mover uma marca, sim.
+        const cleared = edit.changed && narrationKey(edit.text) !== narrationKey(old.text) && Boolean(old.audio);
         return { id: v.id, text: edit.text, stale: cleared ? lineFiles({ audio: old.audio, parts: old.parts }) : [] };
       }
       const [{ max }] = await tx

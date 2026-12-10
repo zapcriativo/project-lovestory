@@ -12,8 +12,9 @@ import { guidedTtsText } from "@/lib/guided/speech-text";
 import { splitGuidedMusicTags } from "@/lib/guided/tags";
 
 // Narração de UMA fala do Prazer Guiado: TTS na voz/modelo da narradora, aparado nas pontas (xAI em WAV) e gravado em
-// guided-media/linhas/<id>-<hex>.mp3. A fala é dividida nas marcas [playmusic]/[pausemusic] e CADA PARTE vira um arquivo
-// (lib/guided/tags.ts); sem marcas é um arquivo só, como antes. As marcas de som e o embrulho (<soft>/<whisper>/<loud>)
+// guided-media/linhas/<id>-<hex>.mp3. A fala é dividida nas marcas [playmusic]/[pausemusic] e [pauseXs] e CADA PARTE vira um
+// arquivo (lib/guided/tags.ts); sem marcas é um arquivo só, como antes. O silêncio [pauseXs] NÃO gera áudio nem custo: só
+// parte a fala; os segundos são lidos do texto atual na hora de montar o plano (lib/guided/session.ts). As marcas de som e o embrulho (<soft>/<whisper>/<loud>)
 // vêm de guidedTtsText. Nenhuma transação fica aberta aqui: quem chama grava os caminhos depois.
 
 export const GUIDED_MEDIA_BUCKET = "guided-media";
@@ -39,7 +40,7 @@ export type NarratedLine = {
   seconds: number;
   costUsd: number;
   characters: number;
-  /** Só quando a fala tem marca de música; sem marca, null (um arquivo só). */
+  /** Só quando a fala tem marca de música ou foi partida por um silêncio [pauseXs] (2+ partes faladas); senão, null (um arquivo só). */
   parts: NarratedPart[] | null;
 };
 
@@ -119,6 +120,6 @@ export async function narrateGuidedLineAudio(
     seconds: Math.round(spoken.reduce((s, p) => s + p.seconds, 0) * 100) / 100,
     costUsd,
     characters,
-    parts: hasMusic ? narrated : null,
+    parts: hasMusic || spoken.length > 1 ? narrated : null,
   };
 }

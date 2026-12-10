@@ -85,11 +85,22 @@ export type GuidedDelivery = (typeof GUIDED_DELIVERIES)[number];
 /** Versão do estilo de texto das falas geradas: 1 = antes de dez/2026 (robótico), 2 = conversa natural, narradora presente. */
 export const GUIDED_STYLE_VERSION = 2;
 
-export type GuidedTag = { tag: string; label: string; hint: string; group: "som" | "pausa" | "musica" };
+export type GuidedTag = {
+  tag: string;
+  label: string;
+  hint: string;
+  group: "som" | "pausa" | "musica";
+  /** O que o botão "Inserir marca" e o "copiar" colocam no texto, quando é um exemplo editável (ex.: `[pauseXs]` → `[pause3s]`). */
+  insert?: string;
+};
+
+/** Texto que entra na fala ao inserir/copiar a marca. */
+export const tagInsertText = (t: GuidedTag): string => t.insert ?? t.tag;
 
 /**
  * Marcas aceitas no texto de uma fala (a legenda do editor do admin). Sons e pausas vão para o TTS xAI; as de música NÃO
- * vão para a voz: dividem a fala em partes, e o player liga/pausa a faixa no ponto da marca.
+ * vão para a voz: dividem a fala em partes, e o player liga/pausa a faixa no ponto da marca. O silêncio `[pauseXs]` também
+ * não vai para a voz: divide a fala e o player espera X segundos (sem áudio gerado).
  */
 export const GUIDED_TAGS = [
   { tag: "[breath]", label: "Respiração", hint: "Respiro audível, como quem se emociona vendo.", group: "som" },
@@ -98,6 +109,13 @@ export const GUIDED_TAGS = [
   { tag: "[moan_loud]", label: "Gemido alto", hint: "Gemido de prazer forte, em voz alta. Só no nível 2 e com parcimônia.", group: "som" },
   { tag: "[moan_whisper]", label: "Gemido sussurrado", hint: "Gemido de prazer sussurrado, bem íntimo.", group: "som" },
   { tag: "[pause]", label: "Pausa", hint: "Pausa curta (cerca de 1 s) antes de seguir.", group: "pausa" },
+  {
+    tag: "[pauseXs]",
+    insert: "[pause3s]",
+    label: "Silêncio",
+    hint: "Silêncio de X segundos (1 a 60), sem custo de áudio; troque o X (ex.: [pause8s] ou [pause2.5s]). A fala é cortada aqui.",
+    group: "pausa",
+  },
   { tag: "[playmusic]", label: "Ligar a música", hint: "A fala é cortada aqui e a música começa (ou retoma de onde parou).", group: "musica" },
   { tag: "[pausemusic]", label: "Pausar a música", hint: "A fala é cortada aqui e a música pausa com fade.", group: "musica" },
 ] as const satisfies readonly GuidedTag[];

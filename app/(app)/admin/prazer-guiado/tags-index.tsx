@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { GUIDED_TAGS, type GuidedTag } from "@/lib/guided/options";
+import { GUIDED_TAGS, tagInsertText, type GuidedTag } from "@/lib/guided/options";
 import { cx } from "@/components/ui";
 
 const GROUP_TITLES: Record<string, string> = { som: "Sons", pausa: "Pausa", musica: "Música" };
@@ -45,9 +45,9 @@ export function TagsIndex() {
 
   const groups = [...new Set(GUIDED_TAGS.map((t) => t.group))].map((g) => ({ id: g, title: GROUP_TITLES[g] ?? g, tags: GUIDED_TAGS.filter((t) => t.group === g) as readonly GuidedTag[] }));
 
-  const copy = async (tag: string) => {
-    if (!(await copyText(tag))) return;
-    setCopied(tag);
+  const copy = async (t: GuidedTag) => {
+    if (!(await copyText(tagInsertText(t)))) return;
+    setCopied(t.tag);
     if (timer.current) window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => setCopied(null), 1600);
   };
@@ -58,7 +58,7 @@ export function TagsIndex() {
         <h2 id="tags-index-title" className="text-sm font-semibold text-cream">
           Marcas das falas
         </h2>
-        <p className="text-xs text-muted">Escreva a marca dentro do texto da fala. As marcas de música não vão para a voz. Toque numa marca para copiar.</p>
+        <p className="text-xs text-muted">Escreva a marca dentro do texto da fala. As marcas de música e de silêncio não vão para a voz. Toque numa marca para copiar (no silêncio, troque o X pelos segundos).</p>
       </div>
       <div className="grid gap-x-6 gap-y-3 md:grid-cols-3">
         {groups.map((g) => (
@@ -69,8 +69,8 @@ export function TagsIndex() {
                 <li key={t.tag} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                   <button
                     type="button"
-                    onClick={() => void copy(t.tag)}
-                    aria-label={`Copiar ${t.tag} (${t.label})`}
+                    onClick={() => void copy(t)}
+                    aria-label={`Copiar ${tagInsertText(t)} (${t.label})`}
                     className={cx(
                       "rounded-full border px-2.5 py-0.5 font-mono text-xs transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose",
                       copied === t.tag ? "border-rose bg-rose text-night" : "border-line bg-night/60 text-cream hover:border-rose/70",

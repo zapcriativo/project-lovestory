@@ -12,12 +12,17 @@
 // nenhuma fala até o primeiro cue do primeiro segmento de aquecimento (ou do primeiro ato, sem aquecimento) o traz, o plano
 // o insere nesse cue.
 //
+// Silêncio `[pauseXs]` (lib/guided/tags.ts): é lido do TEXTO ATUAL da fala (não do que foi narrado) e vira espaço entre os
+// cues (e antes do primeiro / depois do último), contado na duração da fala e, portanto, do segmento: nenhum cue se
+// sobrepõe. Mudar só o número X não exige narrar de novo. Se o texto atual não casa com as partes narradas (marca posta
+// ou tirada depois da narração, marca inválida), o plano usa as partes como estão, sem silêncio, e não quebra.
+//
 // O catálogo que chega aqui já passou pelo RLS (lib/actions/guided.ts lê com o papel da pessoa): sem Premium, só vêm as
 // introduções. Quem decide o acesso é o banco; esta função só monta o roteiro. O que não está pronto (sem imagem, sem
 // instrução ou sem incentivo com áudio) fica de fora SEM derrubar a sessão e é contado em `plan.skipped`.
 
 import type { GuidedLevel, GuidedLineKind, GuidedOptions, GuidedPhase } from "@/lib/guided/options";
-import { stripMusicTags, type GuidedMusicAction } from "@/lib/guided/tags";
+import { hasSilenceTags, stripMusicTags, tokenizeGuidedLine, type GuidedMusicAction } from "@/lib/guided/tags";
 
 export type CatalogAct = {
   id: string;
@@ -155,11 +160,75 @@ function partsOf(l: CatalogLine): readonly CatalogLinePart[] {
   return [{ path: l.audioPath, seconds: Math.max(0.5, Number(l.audioSeconds) || 0), music: null, text: stripMusicTags(l.text) }];
 }
 
-/** Duração total da fala no plano: partes + folgas entre elas. */
-const lineSeconds = (l: CatalogLine) => {
+/** Um passo da fala no plano: o áudio de uma parte (ou só a ação de música, `path` null), a `offset` s do começo da fala. */
+type LineStep = { offset: number; path: string | null; seconds: number; music: GuidedMusicAction | null; text: string };
+type LineLayout = { steps: LineStep[]; seconds: number };
+
+/** Partes narradas (com arquivo) da fala, na ordem: as gravadas ou o arquivo único. */
+function spokenPartsOf(l: CatalogLine): CatalogLinePart[] {
+  return partsOf(l).filter((p) => p.path);
+}
+
+/**
+ * Fala COM silêncio `[pauseXs]`: monta os passos pelo texto atual, casando cada trecho de texto com a parte narrada de
+ * mesma ordem. null = sem marca válida ou o texto não casa com o que foi narrado (cai no plano sem silêncio).
+ */
+function silentLayout(l: CatalogLine): LineLayout | null {
+  if (!hasSilenceTags(l.text)) return null;
+  const tokens = tokenizeGuidedLine(l.text);
+  const spoken = spokenPartsOf(l);
+  if (spoken.length !== tokens.filter((t) => t.kind === "text").length) return null;
+  const steps: LineStep[] = [];
+  let t = 0; // fim do último trecho (fala ou silêncio)
+  let afterSpeech = false; // logo depois de uma fala (a folga entre partes ainda vale)
+  let pending: GuidedMusicAction | null = null;
+  let k = 0;
+  const startAt = () => (afterSpeech ? t + GUIDED_TIMING.partGap : t);
+  for (const tok of tokens) {
+    if (tok.kind === "music") {
+      pending = tok.action;
+    } else if (tok.kind === "silence") {
+      // Uma ação de música que vem antes do silêncio acontece já, não depois da espera.
+      if (pending) {
+        steps.push({ offset: t, path: null, seconds: 0, music: pending, text: "" });
+        pending = null;
+      }
+      t += tok.seconds;
+      afterSpeech = false;
+    } else {
+      const part = spoken[k++];
+      const at = startAt();
+      steps.push({ offset: at, path: part.path, seconds: part.seconds, music: pending, text: part.text || tok.text });
+      pending = null;
+      t = at + part.seconds;
+      afterSpeech = true;
+    }
+  }
+  if (pending) {
+    const at = startAt();
+    steps.push({ offset: at, path: null, seconds: 0, music: pending, text: "" });
+    t = at;
+  }
+  return { steps, seconds: t };
+}
+
+/** Passos e duração da fala (com silêncio, se tiver; senão uma parte atrás da outra com a folga entre elas). */
+function layoutOf(l: CatalogLine): LineLayout {
+  const silent = silentLayout(l);
+  if (silent) return silent;
   const parts = partsOf(l);
-  return parts.reduce((s, p) => s + p.seconds, 0) + GUIDED_TIMING.partGap * (parts.length - 1);
-};
+  const steps: LineStep[] = [];
+  let t = 0;
+  for (const p of parts) {
+    steps.push({ offset: t, path: p.path, seconds: p.seconds, music: p.music, text: p.text });
+    t += p.seconds + GUIDED_TIMING.partGap;
+  }
+  // A folga só vale ENTRE as partes.
+  return { steps, seconds: parts.reduce((s, p) => s + p.seconds, 0) + GUIDED_TIMING.partGap * (parts.length - 1) };
+}
+
+/** Duração total da fala no plano: partes + folgas entre elas + silêncios. */
+const lineSeconds = (l: CatalogLine) => layoutOf(l).seconds;
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -181,15 +250,9 @@ export function linePicker(lines: readonly CatalogLine[], rand: () => number) {
   };
 }
 
-/** Um cue por parte da fala, em sequência (`at` da parte seguinte = fim da anterior + folga). */
+/** Um cue por parte da fala, em sequência (`at` da parte seguinte = fim da anterior + folga, ou + o silêncio da marca). */
 function cuesOf(line: CatalogLine, at: number): GuidedCue[] {
-  const out: GuidedCue[] = [];
-  let t = at;
-  for (const part of partsOf(line)) {
-    out.push({ at: round2(t), lineId: line.id, kind: line.kind, audioPath: part.path, seconds: part.seconds, text: part.text, music: part.music });
-    t += part.seconds + GUIDED_TIMING.partGap;
-  }
-  return out;
+  return layoutOf(line).steps.map((s) => ({ at: round2(at + s.offset), lineId: line.id, kind: line.kind, audioPath: s.path, seconds: s.seconds, text: s.text, music: s.music }));
 }
 
 /** O ato entra? Móvel compatível, nenhuma restrição excluída, brinquedo exigido escolhido. */

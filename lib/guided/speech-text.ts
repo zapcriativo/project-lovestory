@@ -8,7 +8,8 @@
 //   Não existe marca própria de "gemido alto" nem de "gemido sussurrado": `[moan_loud]` vira `<loud>[moan]</loud>` e
 //   `[moan_whisper]` vira `<whisper>[moan]</whisper>` (a voz do gemido muda, o som é o mesmo `[moan]`). Convém pôr uma
 //   interjeição curta ao lado ("Ah… [moan_whisper]"): wrapper sozinho em volta de uma marca é o ponto menos garantido.
-//   As marcas `[playmusic]`/`[pausemusic]` nunca chegam aqui: a fala já foi dividida nelas (lib/guided/tags.ts).
+//   As marcas `[playmusic]`/`[pausemusic]` e os silêncios `[pauseXs]` (X = segundos, feitos pelo player, sem áudio) nunca
+//   chegam aqui: a fala já foi dividida nelas e `stripMusicTags` tira qualquer resto (lib/guided/tags.ts).
 //
 // Menos robótico (decisões desta versão):
 //   - `<soft>` só em fala íntima (instrução, incentivo, preenchimento, brinquedo, transição, final). Introdução e "pular"

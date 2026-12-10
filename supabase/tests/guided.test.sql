@@ -3,7 +3,7 @@
 -- publicado (admin também o rascunho); só admin escreve; a pessoa registra e lê só as próprias sessões.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(54);
+select plan(62);
 
 create function pg_temp.login(p_uid uuid) returns void language plpgsql as $$
 begin
@@ -77,6 +77,33 @@ update public.guided_lines set text = 'Outro texto' where id = 'b1000000-0000-00
 select is((select audio_parts from public.guided_lines where id = 'b1000000-0000-0000-0000-000000000009'), null,
   'texto mudou sem trocar o áudio: as partes também são descartadas');
 delete from public.guided_lines where id = 'b1000000-0000-0000-0000-000000000009';
+-- Silêncio [pauseXs] (migration 20261230000000): mudar só o X não descarta o áudio; pôr/tirar/mover a marca, sim.
+select is(public.guided_narration_key('Oi [pause8s] tchau [ Pause 2,5 s ]'), 'Oi [pause*] tchau [pause*]',
+  'chave de narração: cada [pauseXs] vira [pause*] (espaços, vírgula e caixa não importam)');
+select is(public.guided_narration_key('Oi [pause] [long-pause] [breath]'), 'Oi [pause] [long-pause] [breath]',
+  'chave de narração: [pause] curta e outras marcas ficam como estão');
+insert into public.guided_lines (id, kind, level, text, audio_path, audio_seconds, audio_parts, voice) values
+  ('b1000000-0000-0000-0000-00000000000a', 'intro', 1, 'Fiquem quietos [pause8s] agora vem', 'linhas/sil-p1.mp3', 4,
+   '[{"path":"linhas/sil-p1.mp3","seconds":2,"music":null,"text":"Fiquem quietos"},{"path":"linhas/sil-p2.mp3","seconds":2,"music":null,"text":"agora vem"}]', 'ara');
+update public.guided_lines set text = 'Fiquem quietos [pause12s] agora vem' where id = 'b1000000-0000-0000-0000-00000000000a';
+select is((select audio_path from public.guided_lines where id = 'b1000000-0000-0000-0000-00000000000a'), 'linhas/sil-p1.mp3',
+  'só o X da marca mudou: o áudio (caminho) é mantido');
+select is((select jsonb_array_length(audio_parts) from public.guided_lines where id = 'b1000000-0000-0000-0000-00000000000a'), 2,
+  'só o X da marca mudou: as partes também são mantidas');
+select is((select voice from public.guided_lines where id = 'b1000000-0000-0000-0000-00000000000a'), 'ara',
+  'só o X da marca mudou: a voz registrada é mantida');
+update public.guided_lines set text = 'Fiquem quietos [ pause 2,5 s ] agora vem' where id = 'b1000000-0000-0000-0000-00000000000a';
+select is((select audio_seconds from public.guided_lines where id = 'b1000000-0000-0000-0000-00000000000a'), 4.00,
+  'X com vírgula e espaços: ainda é só o número: áudio mantido');
+update public.guided_lines set text = 'Fiquem quietos agora vem' where id = 'b1000000-0000-0000-0000-00000000000a';
+select is((select audio_path from public.guided_lines where id = 'b1000000-0000-0000-0000-00000000000a'), null,
+  'marca tirada: o áudio é descartado (a fala vira outros pedaços)');
+update public.guided_lines set text = 'Fiquem quietos [pause3s] agora vem', audio_path = 'linhas/sil-p1.mp3', audio_seconds = 4,
+  audio_parts = '[{"path":"linhas/sil-p1.mp3","seconds":2,"music":null,"text":"Fiquem quietos"}]' where id = 'b1000000-0000-0000-0000-00000000000a';
+update public.guided_lines set text = 'Fiquem [pause3s] quietos agora vem' where id = 'b1000000-0000-0000-0000-00000000000a';
+select is((select audio_parts from public.guided_lines where id = 'b1000000-0000-0000-0000-00000000000a'), null,
+  'marca movida de lugar: as partes são descartadas');
+delete from public.guided_lines where id = 'b1000000-0000-0000-0000-00000000000a';
 select is((select count(*)::int from public.guided_lines where style_version = 1 and delivery = 'auto'), (select count(*)::int from public.guided_lines),
   'padrão: estilo versão 1 e entrega auto');
 select is((select count(*)::int from public.guided_narrators where is_default), 1, 'seed: uma narradora padrão');
