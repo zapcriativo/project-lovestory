@@ -47,7 +47,7 @@ export const guidedLinesPerCall = (scope: "act" | "pool", kind?: GuidedPoolKind)
   if (scope === "act") return GUIDED_LINE_COUNTS.act.instrucao + GUIDED_LINE_COUNTS.act.incentivo;
   const c = GUIDED_LINE_COUNTS.pool;
   if (kind) return kind === "brinquedo" ? c.brinquedo * GUIDED_TOYS_COUNT : c[kind];
-  return c.intro + c.transicao + c.final + c.brinquedo * GUIDED_TOYS_COUNT + c.continuar + c.pular;
+  return c.intro + c.transicao + c.brinquedo * GUIDED_TOYS_COUNT + c.continuar + c.pular;
 };
 
 /** "Gerar imagem" de um ato: 2 variantes no Seedream (o fallback Qwen pode custar mais em caso de bloqueio). */

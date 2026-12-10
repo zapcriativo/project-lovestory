@@ -149,7 +149,10 @@ describe("prompts no estilo conversa natural", () => {
     expect(a).toContain(GUIDED_STYLE_EXAMPLES.instrucao[0]);
     expect(a).toContain("Variedade OBRIGATÓRIA");
     const pool = user(buildGuidedPoolLinesPrompt({ level: 2 }));
-    for (const k of ["intro", "continuar", "pular", "transicao", "final"] as const) expect(pool).toContain(GUIDED_STYLE_EXAMPLES[k][0]);
+    for (const k of ["intro", "continuar", "pular", "transicao"] as const) expect(pool).toContain(GUIDED_STYLE_EXAMPLES[k][0]);
+    // O banco geral não pede mais `final` (o final é um ato).
+    expect(pool).not.toContain(GUIDED_STYLE_EXAMPLES.final[0]);
+    expect(pool).not.toContain('"finals"');
     for (const k of Object.keys(GUIDED_STYLE_EXAMPLES) as (keyof typeof GUIDED_STYLE_EXAMPLES)[]) expect(GUIDED_STYLE_EXAMPLES[k].length).toBeGreaterThanOrEqual(3);
     expect(pool).toContain("[playmusic]");
   });

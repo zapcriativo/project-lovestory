@@ -3,7 +3,7 @@
 -- publicado (admin também o rascunho); só admin escreve; a pessoa registra e lê só as próprias sessões.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(62);
+select plan(72);
 
 create function pg_temp.login(p_uid uuid) returns void language plpgsql as $$
 begin
@@ -111,6 +111,19 @@ select is((select count(*)::int from public.guided_acts where phase = 'aquecimen
 select is((select count(*)::int from public.guided_acts where phase = 'ato'), 18, 'seed: 18 atos');
 select ok(exists (select 1 from public.guided_acts where slug = 'oral-nela-na-cadeira' and 'cadeira' = any(furniture)),
   'seed: oral nela na cadeira');
+-- Atos finais (migration 20270101000000): 3 atos, rascunho, sem imagem; restrição só nos que têm quem recusar.
+select is((select array_agg(slug order by position) from public.guided_acts where phase = 'final' and category = 'final'),
+  array['gozam-juntos', 'goza-na-boca', 'goza-nos-peitos'], 'seed: 3 atos finais (fase e categoria final)');
+select is((select count(*)::int from public.guided_acts where phase = 'final' and (published or image_path is not null)), 0,
+  'seed: finais nascem rascunho e sem imagem');
+select is((select array_agg(slug order by slug) from public.guided_acts where phase = 'final' and tags <> '{}'),
+  array['goza-na-boca', 'goza-nos-peitos'], 'seed: o final "juntos" não tem marca de restrição');
+select throws_ok($$ insert into public.guided_acts (slug, name, phase, category) values ('fase-invalida', 'X', 'xyz', 'posicao') $$,
+  '23514', null, 'fase fora da lista');
+select throws_ok($$ insert into public.guided_acts (slug, name, phase, category) values ('final-sem-cat', 'X', 'final', 'oral') $$,
+  '23514', null, 'fase final exige a categoria final');
+select throws_ok($$ insert into public.guided_acts (slug, name, phase, category) values ('ato-cat-final', 'X', 'ato', 'final') $$,
+  '23514', null, 'categoria final só na fase final');
 
 -- Visitante ---------------------------------------------------------------------------------------
 select pg_temp.logout();
@@ -185,7 +198,7 @@ select is((select count(*)::int from public.readable_guided_media(array['atos/or
 select pg_temp.login('a9000000-0000-0000-0000-000000000009');
 select is(public.can_use_guided(), true, 'admin: Prazer Guiado completo');
 select is((select count(*)::int from public.guided_lines), 8, 'admin: vê também as falas em rascunho');
-select is((select count(*)::int from public.guided_acts), 24, 'admin: vê todo o catálogo');
+select is((select count(*)::int from public.guided_acts), 27, 'admin: vê todo o catálogo (inclui os 3 finais)');
 select is((select count(*)::int from public.readable_guided_media(array['linhas/incentivo-2.mp3', 'atos/rascunho.webp', 'qualquer/coisa.mp3'])), 2,
   'admin: arquivos em rascunho, mas nunca caminho não referenciado');
 select lives_ok($$ insert into public.guided_lines (kind, level, toy, text) values ('brinquedo', 2, 'vibrador', 'Liga o vibrador.') $$,
@@ -198,6 +211,19 @@ select is((select count(*)::int from public.guided_sessions), 1, 'admin lê as s
 
 select pg_temp.login('a1000000-0000-0000-0000-000000000001');
 select is((select count(*)::int from public.guided_sessions), 1, 'grátis lê a própria sessão');
+
+-- Ato final publicado: o catálogo aparece como o de qualquer ato; arquivo só para quem tem Premium ----------------------
+select pg_temp.login('a9000000-0000-0000-0000-000000000009');
+select lives_ok($$ update public.guided_acts set published = true, image_path = 'atos/gozam-juntos.webp' where slug = 'gozam-juntos' $$,
+  'admin publica um ato final com imagem');
+select pg_temp.login('a2000000-0000-0000-0000-000000000002');
+select is((select array_agg(slug) from public.guided_acts where phase = 'final'), array['gozam-juntos'],
+  'Premium: só o final publicado (os rascunhos não aparecem)');
+select is((select count(*)::int from public.readable_guided_media(array['atos/gozam-juntos.webp'])), 1,
+  'Premium: imagem do ato final publicado');
+select pg_temp.login('a1000000-0000-0000-0000-000000000001');
+select is((select count(*)::int from public.readable_guided_media(array['atos/gozam-juntos.webp'])), 0,
+  'grátis: a imagem do ato final não sai (só a introdução)');
 
 select * from finish();
 rollback;

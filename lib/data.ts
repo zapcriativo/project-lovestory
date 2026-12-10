@@ -2177,6 +2177,8 @@ export async function getGuidedAdminOverview() {
     narrators: await tx.select().from(guided_narrators).orderBy(asc(guided_narrators.sort_order), asc(guided_narrators.name)),
     narrator: await loadDefaultNarrator(tx),
   }));
+  // Falas gerais `final` antigas ficam no banco, mas o plano não as usa mais: não entram nas contagens.
+  data.lines = data.lines.filter((l) => l.act_id || l.kind !== "final");
   const lines = data.lines.map(toCatalogLine);
   const urls = await signGuidedMediaFor(admin.id, [
     ...data.acts.flatMap((a) => (a.image_path ? [a.image_path] : [])),
@@ -2261,11 +2263,11 @@ export async function getGuidedAdminAct(id: string) {
   };
 }
 
-/** Aba "Falas gerais": introduções, transições, finais e falas de brinquedo, por nível. */
+/** Aba "Falas gerais": introduções, transições, falas de brinquedo, preenchimento e pular, por nível (sem as `final` antigas). */
 export async function getGuidedAdminPool() {
   const admin = await requireAdmin();
   const data = await withViewer(admin.id, async (tx) => ({
-    lines: await tx.select().from(guided_lines).where(sql`${guided_lines.act_id} is null`).orderBy(asc(guided_lines.kind), asc(guided_lines.position)),
+    lines: await tx.select().from(guided_lines).where(sql`${guided_lines.act_id} is null and ${guided_lines.kind} <> 'final'`).orderBy(asc(guided_lines.kind), asc(guided_lines.position)),
     narrator: await loadDefaultNarrator(tx),
   }));
   const lines = await adminLines(admin.id, data.lines, data.narrator?.voice ?? null);

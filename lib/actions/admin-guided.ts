@@ -132,11 +132,12 @@ const actSchema = z
   })
   .refine((v) => v.minSeconds <= v.maxSeconds, { message: "Duração mínima maior que a máxima.", path: ["minSeconds"] })
   .refine((v) => (v.phase === "aquecimento") === (v.category === "aquecimento"), { message: "Passo de aquecimento usa a categoria aquecimento.", path: ["category"] })
+  .refine((v) => (v.phase === "final") === (v.category === "final"), { message: "Ato final usa a categoria final (e só ele).", path: ["category"] })
   .refine((v) => !v.storyActId || isActId(v.storyActId), { message: "Ato dos contos inválido.", path: ["storyActId"] });
 
 export type GuidedActInput = z.input<typeof actSchema>;
 
-/** Cria/atualiza um ato ou passo de aquecimento. Devolve o id. Erros: validação, slug repetido. */
+/** Cria/atualiza um ato, ato final ou passo de aquecimento. Devolve o id. Erros: validação, slug repetido. */
 export async function saveGuidedAct(input: GuidedActInput): Promise<GuidedAdminResult<{ id: string }>> {
   const admin = await requireAdmin();
   const parsed = actSchema.safeParse(input);
@@ -145,8 +146,8 @@ export async function saveGuidedAct(input: GuidedActInput): Promise<GuidedAdminR
   const row = {
     slug: v.slug,
     name: v.name,
-    phase: v.phase as "aquecimento" | "ato",
-    category: v.category as "aquecimento" | "oral" | "posicao" | "anal",
+    phase: v.phase as "aquecimento" | "ato" | "final",
+    category: v.category as "aquecimento" | "oral" | "posicao" | "anal" | "final",
     description: v.description,
     furniture: [...new Set(v.furniture)],
     tags: [...new Set(v.tags)],
@@ -237,7 +238,7 @@ const lineSchema = z
     published: z.boolean().optional(),
     position: z.number().int().min(-100000).max(100000).optional(),
   })
-  .refine((v) => POOL_KINDS.has(v.kind as GuidedLineKind) === !v.actId, { message: "Instrução e incentivo são de um ato; introdução, transição, final, brinquedo, continuar e pular são gerais." })
+  .refine((v) => POOL_KINDS.has(v.kind as GuidedLineKind) === !v.actId, { message: "Instrução e incentivo são de um ato; introdução, transição, brinquedo, continuar e pular são gerais." })
   .refine((v) => (v.kind === "brinquedo") === Boolean(v.toy), { message: "Fala de brinquedo precisa do brinquedo (e só ela)." });
 
 export type GuidedLineInput = z.input<typeof lineSchema>;
@@ -385,7 +386,7 @@ export async function estimateGuidedLines(input: { scope: string; kind?: GuidedP
 
 /**
  * Gera com IA as falas de um escopo num nível: ato (3 instruções + 6 incentivos) ou `"pool"` (por padrão todos os tipos do
- * banco geral: 8 introduções, 3 transições, 3 finais, 2 por brinquedo, 12 de preenchimento `continuar` e 6 `pular`; `kind`
+ * banco geral: 8 introduções, 3 transições, 2 por brinquedo, 12 de preenchimento `continuar` e 6 `pular`; `kind`
  * gera só um tipo). Nascem RASCUNHO, sem áudio e com `style_version` 2 (estilo de conversa natural). `replace: true` apaga
  * antes as falas daquele escopo, nível (e tipo, se `kind`) e os áudios. Devolve quantas criou, o custo, `rejected` (no
  * nível 1, falas descartadas por baixo calão ou termo anatômico cru; sempre 0 no nível 2) e `rejectedVariety` (descartadas
@@ -468,11 +469,15 @@ const narrateSchema = z.object({
   includeStale: z.boolean().default(false),
 });
 
+/** Falas gerais `final` antigas: o plano não as usa mais (o final é um ato), então a narração e as contagens as ignoram. */
+const notLegacyFinal = sql`not (${guided_lines.act_id} is null and ${guided_lines.kind} = 'final')`;
+
 async function narrationQueue(adminId: string, input: z.output<typeof narrateSchema>) {
   return withViewer(adminId, async (tx) => {
     const narrator = await loadDefaultNarrator(tx);
     if (!narrator) return null;
     const where = and(
+      notLegacyFinal,
       input.scope === "all" ? undefined : scopeWhere(input.scope),
       input.level ? eq(guided_lines.level, input.level) : undefined,
       input.kind ? eq(guided_lines.kind, input.kind) : undefined,
@@ -1094,7 +1099,7 @@ export async function estimateGuidedMissing(): Promise<
       .select({ act: guided_lines.act_id, level: guided_lines.level, kind: guided_lines.kind, n: sql<number>`count(*)::int` })
       .from(guided_lines)
       .groupBy(guided_lines.act_id, guided_lines.level, guided_lines.kind);
-    const noAudio = await tx.select({ text: guided_lines.text, kind: guided_lines.kind, delivery: guided_lines.delivery }).from(guided_lines).where(isNull(guided_lines.audio_path));
+    const noAudio = await tx.select({ text: guided_lines.text, kind: guided_lines.kind, delivery: guided_lines.delivery }).from(guided_lines).where(and(isNull(guided_lines.audio_path), notLegacyFinal));
     const music = await tx.select({ id: guided_music.id, seconds: guided_music.seconds, model: guided_music.model, audio: guided_music.audio_path }).from(guided_music);
     const narrator = await loadDefaultNarrator(tx);
     return { acts, counts, noAudio, music, model: narrator?.tts_model ?? "tts-xai-v1" };

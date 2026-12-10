@@ -1,7 +1,12 @@
 // Prazer Guiado: montagem da sessão (pura e determinística dado `rand`; testada em tests/guided-session.test.ts).
 //
 // Ordem: 1 introdução (do nível; sem ela, nenhuma) → todos os passos de aquecimento elegíveis, em ordem → atos sorteados (oral → posições → anal),
-// sem repetir, até a duração → final. Antes de cada ato vai uma fala de transição (se houver). Dentro de cada segmento:
+// sem repetir, até a duração → ATO FINAL. O final é SEMPRE o último segmento: 1 ato de fase `final` sorteado entre os
+// publicados e prontos que as restrições da pessoa não excluem (sem nenhum apto, a sessão termina sem final, sem erro,
+// e os que não estavam prontos ficam em `skipped.acts`). Tem imagem e falas por nível como um ato (instrução + incentivos),
+// e o tempo dele é reservado ANTES de dividir o resto entre os atos regulares (como o final fixo de antes), então a soma
+// continua cabendo na duração. Não existe mais fala geral `final`: o banco geral não é consultado para isso. Antes de cada
+// ato (e do final, se há algo antes) vai uma fala de transição (se houver). Dentro de cada segmento:
 // a instrução no começo (0 s, ou logo depois da transição) e, até o fim, falas de preenchimento: com falas `continuar`
 // prontas, uma a cada 10–22 s (incentivo do ato quando há, senão `continuar`; nunca a mesma duas vezes seguidas nem as
 // últimas usadas); sem elas, só os incentivos do ato a cada 35–60 s (comportamento antigo). Uma fala de brinquedo quando o
@@ -88,7 +93,7 @@ export type GuidedSegment = {
   kind: GuidedSegmentKind;
   actId: string | null;
   name: string;
-  /** Ilustração (caminho em guided-media/); null na introdução e no final (a tela mostra a narradora). */
+  /** Ilustração (caminho em guided-media/); null só na introdução (a tela mostra a narradora). O final (ato final) tem a do ato. */
   imagePath: string | null;
   /** Duração do segmento (s). O player avança sozinho ao fim; "Pular" vai para o próximo. */
   seconds: number;
@@ -128,8 +133,9 @@ export const GUIDED_TIMING = {
   tailQuiet: 8,
   /** Pausa entre a transição e a instrução. */
   afterTransition: 1,
-  /** Introdução e final: fala + respiro. */
+  /** Introdução: fala + respiro. */
   introPad: 3,
+  /** Respiro depois da última fala do ato final (o segmento nunca acaba antes da última fala + esta folga). */
   finalPad: 15,
   /** Aquecimento: no máximo esta fração da duração pedida (os passos encolhem proporcionalmente). */
   warmupShare: 0.3,
@@ -349,7 +355,7 @@ function indexLines(lines: readonly CatalogLine[], level: GuidedLevel) {
  * tinha `pause`, ele vira `play` e o `pause` segue num cue extra sem áudio logo depois (o pause continua valendo).
  */
 function ensureMusicStart(segments: readonly GuidedSegment[]) {
-  const body = segments.find((s) => s.kind === "aquecimento") ?? segments.find((s) => s.kind === "ato");
+  const body = segments.find((s) => s.kind === "aquecimento") ?? segments.find((s) => s.kind === "ato") ?? segments.find((s) => s.kind === "final");
   if (!body) return;
   for (const seg of segments) {
     for (let i = 0; i < seg.cues.length; i++) {
@@ -407,9 +413,6 @@ export function buildGuidedPlan(catalog: GuidedCatalog, options: GuidedOptions, 
   // "Vamos para o próximo": as falas `pular` prontas (a tela sorteia uma).
   const skipLines: GuidedSkipLine[] = pool("pular").map((l) => ({ lineId: l.id, audioPath: l.audioPath!, seconds: Math.max(0.5, Number(l.audioSeconds) || 0), text: stripMusicTags(l.text) }));
 
-  const finals = pool("final");
-  const finalLine = finals.length ? finals[Math.floor(rand() * finals.length)] : null;
-  const finalSeconds = finalLine ? Math.ceil(lineSeconds(finalLine) + GUIDED_TIMING.finalPad) : 0;
   const nextTransition = linePicker(pool("transicao"), rand);
   const fillers = pool("continuar");
   const filler = fillers.length ? fillerPicker(fillers, rand) : null;
@@ -431,11 +434,21 @@ export function buildGuidedPlan(catalog: GuidedCatalog, options: GuidedOptions, 
   const notReady = (act: CatalogAct): SkippedStep["reason"] | null => {
     if (!act.imagePath) return "no_image";
     if (!forAct(act.id, "instrucao").length) return "no_instruction";
-    if (act.phase === "ato" && !filler && !forAct(act.id, "incentivo").length) return "no_incentive";
+    if (act.phase !== "aquecimento" && !filler && !forAct(act.id, "incentivo").length) return "no_incentive";
     return null;
   };
   const ready = (act: CatalogAct) => notReady(act) === null;
-  const fixed = segments.reduce((s, x) => s + x.seconds, 0) + finalSeconds;
+
+  // Final: UM ato de fase `final` entre os prontos que as restrições não excluem (o mesmo `rand` do plano). O tempo é
+  // reservado já, junto com a transição que o precede, para o resto dos atos caber no que sobra.
+  const finalActs = catalog.acts.filter((a) => a.phase === "final" && actFits(a, options) && ready(a)).sort((a, b) => a.position - b.position || a.slug.localeCompare(b.slug));
+  const finalAct = finalActs.length ? finalActs[Math.floor(rand() * finalActs.length)] : null;
+  const transitionsAll = pool("transicao");
+  const leadReserve = transitionsAll.length ? Math.ceil(Math.max(...transitionsAll.map(lineSeconds)) + GUIDED_TIMING.afterTransition) : 0;
+  const finalBody = finalAct ? randInt(rand, finalAct.minSeconds, Math.max(finalAct.minSeconds, finalAct.maxSeconds)) : 0;
+  // + o respiro final que passa da folga normal do segmento (finalPad - tailQuiet).
+  const finalReserved = finalAct ? finalBody + leadReserve + Math.max(0, GUIDED_TIMING.finalPad - GUIDED_TIMING.tailQuiet) : 0;
+  const fixed = segments.reduce((s, x) => s + x.seconds, 0) + finalReserved;
 
   // Passos e atos que caberiam nas escolhas, mas não estão prontos: ficam de fora e entram na contagem do relatório.
   for (const act of catalog.acts) {
@@ -477,9 +490,7 @@ export function buildGuidedPlan(catalog: GuidedCatalog, options: GuidedOptions, 
   }
   const pickOrder = [...priority, ...shuffled.filter((a) => !priority.includes(a))];
   const hasWarmup = segments.some((s) => s.kind === "aquecimento");
-  const transitions = pool("transicao");
   // Reserva para a transição de cada ato (a mais longa), para o total nunca passar do pedido.
-  const leadReserve = transitions.length ? Math.ceil(Math.max(...transitions.map(lineSeconds)) + GUIDED_TIMING.afterTransition) : 0;
   let remaining = target - fixed - segments.filter((s) => s.kind === "aquecimento").reduce((s, x) => s + x.seconds, 0);
   const picked: { act: CatalogAct; body: number }[] = [];
   for (const act of pickOrder) {
@@ -514,9 +525,24 @@ export function buildGuidedPlan(catalog: GuidedCatalog, options: GuidedOptions, 
     segments.push({ kind: "ato", actId: act.id, name: act.name, imagePath: act.imagePath, seconds: filled.seconds, cues: [...cues, ...filled.cues] });
   });
 
-  // 4) Final.
-  if (finalLine) {
-    segments.push({ kind: "final", actId: null, name: "Final", imagePath: null, seconds: finalSeconds, cues: cuesOf(finalLine, 0) });
+  // 4) Final: o ato final sorteado, sempre por último. Transição antes dele se já há algo (além da introdução).
+  if (finalAct) {
+    const transition = segments.some((s) => s.kind !== "intro") ? nextTransition() : null;
+    const lead = transition ? Math.ceil(lineSeconds(transition) + GUIDED_TIMING.afterTransition) : 0;
+    const instruction = forAct(finalAct.id, "instrucao");
+    const first = instruction[Math.floor(rand() * instruction.length)];
+    const cues: GuidedCue[] = [];
+    let start = 0;
+    if (transition) {
+      cues.push(...cuesOf(transition, 0));
+      start = lineSeconds(transition) + GUIDED_TIMING.afterTransition;
+    }
+    const incentives = forAct(finalAct.id, "incentivo");
+    const filled = fillCues({ seconds: finalBody + lead, start, first, nextIncentive: linePicker(incentives, rand), hasIncentives: incentives.length > 0, filler, toyLine: toyLineFor(finalAct), rand });
+    // Respiro depois da última fala: o segmento não acaba cortando o áudio nem o silêncio que fecha a sessão.
+    const lastEnd = Math.max(0, ...[...cues, ...filled.cues].map((c) => c.at + c.seconds));
+    const seconds = Math.max(filled.seconds, Math.ceil(lastEnd + GUIDED_TIMING.finalPad));
+    segments.push({ kind: "final", actId: finalAct.id, name: finalAct.name, imagePath: finalAct.imagePath, seconds, cues: [...cues, ...filled.cues] });
   }
   if (music) ensureMusicStart(segments);
   return finish(segments, level, target, music, skipLines, skipped);

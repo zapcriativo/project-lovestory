@@ -45,7 +45,7 @@ export default async function EditGuidedActPage({ params }: { params: Promise<{ 
       <div className="space-y-2">
         <h2 className="font-serif text-2xl text-cream">Falas</h2>
         <p className="text-sm text-muted">
-          Instruções abrem o {a.phase === "ato" ? "ato" : "passo"}; incentivos se repetem durante. Falas novas nascem como rascunho e sem áudio. Editar o texto descarta o áudio.
+          Instruções abrem o {a.phase === "aquecimento" ? "passo" : a.phase === "final" ? "ato final" : "ato"}; incentivos se repetem durante. Falas novas nascem como rascunho e sem áudio. Editar o texto descarta o áudio.
         </p>
       </div>
       <LinesPanel actId={a.id} lines={data.lines} kinds={a.phase === "aquecimento" ? ["instrucao"] : GUIDED_ACT_KINDS} />

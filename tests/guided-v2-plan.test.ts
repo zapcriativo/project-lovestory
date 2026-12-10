@@ -23,7 +23,7 @@ function seedLike(o: { warmupsReady: number; withImages?: boolean; actsReady?: n
   seq = 0;
   const acts: CatalogAct[] = seedWarmups.map((w, i) => act({ id: w.id, name: w.name, phase: "aquecimento", category: "aquecimento", position: (i + 1) * 10, imagePath: o.withImages === false ? null : `atos/${w.id}.webp` }));
   const lines: CatalogLine[] = [];
-  if (o.pool !== false) lines.push(line({ kind: "intro" }), line({ kind: "final" }), line({ kind: "transicao" }));
+  if (o.pool !== false) lines.push(line({ kind: "intro" }), line({ kind: "transicao" }));
   seedWarmups.slice(0, o.warmupsReady).forEach((w) => lines.push(line({ kind: "instrucao", actId: w.id, audioSeconds: 15 })));
   for (let i = 0; i < (o.actsReady ?? 0); i++) {
     const a = act({ id: `a${i}`, phase: "ato", category: i % 2 ? "posicao" : "oral", minSeconds: 180, maxSeconds: 300 });
@@ -38,7 +38,7 @@ describe("bug do roteiro curto (intro + 1 aquecimento e acabou)", () => {
   it("reproduz: só o 1º passo pronto e nenhum ato elegível = ~100 s de 15 min, sem aviso", () => {
     const c = seedLike({ warmupsReady: 1 });
     const plan = buildGuidedPlan(c, opts({ minutes: 15 }), seededRandom(1));
-    expect(plan.segments.map((s) => s.kind)).toEqual(["intro", "aquecimento", "final"]);
+    expect(plan.segments.map((s) => s.kind)).toEqual(["intro", "aquecimento"]); // sem ato final pronto, termina sem final
     expect(plan.totalSeconds).toBeLessThan(plan.targetSeconds * 0.2);
     // A causa agora aparece no plano: 5 passos sem instrução com áudio ficaram de fora.
     expect(plan.skipped.warmups).toHaveLength(5);
