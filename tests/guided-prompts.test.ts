@@ -34,14 +34,14 @@ describe("prompts das falas", () => {
     }
   });
 
-  it("nível 1 pede sem baixo calão nem termo cru; nível 2 explícito com baixo calão moderado", () => {
+  it("nível 1 pede sem baixo calão nem termo cru; nível 2 explícito com baixo calão", () => {
     const n1 = user(buildGuidedActLinesPrompt({ act, level: 1 }));
     const n2 = user(buildGuidedActLinesPrompt({ act, level: 2 }));
     expect(n1).toContain(GUIDED_LEVEL_STYLE[1]);
     expect(n1).toMatch(/SEM baixo calão/);
     expect(n1).not.toContain(GUIDED_LEVEL_STYLE[2]);
     expect(n2).toContain(GUIDED_LEVEL_STYLE[2]);
-    expect(n2).toMatch(/baixo calão MODERADO/);
+    expect(n2).toMatch(/baixo calão/);
   });
 
   it("pede as quantidades do plano e as marcas de voz", () => {
