@@ -298,7 +298,7 @@ export async function saveGuidedLine(input: GuidedLineInput): Promise<GuidedAdmi
           level: v.level,
           toy: v.toy ?? null,
           text: newText!,
-          delivery: (v.delivery ?? "auto") as GuidedDelivery,
+          delivery: (v.delivery ?? "soft") as GuidedDelivery,
           style_version: GUIDED_STYLE_VERSION,
           published: v.published ?? false,
           position: v.position ?? Number(max) + 10,

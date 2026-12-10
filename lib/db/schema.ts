@@ -408,8 +408,8 @@ export const guided_lines = pgTable("guided_lines", {
    */
   audio_parts: jsonb("audio_parts").$type<{ path: string | null; seconds: number; music: "play" | "pause" | null; text: string }[] | null>(),
   voice: text("voice"),
-  /** 'auto' | 'soft' | 'plain': como o TTS xAI entrega a fala (auto decide pelo tipo). */
-  delivery: text("delivery").$type<"auto" | "soft" | "plain">().default("auto").notNull(),
+  /** 'auto' | 'soft' | 'plain': como o TTS xAI entrega a fala (padrão: soft; auto decide pelo tipo). */
+  delivery: text("delivery").$type<"auto" | "soft" | "plain">().default("soft").notNull(),
   /** Versão do estilo do texto: 1 = antes de dez/2026 (robótico), 2 = conversa natural. */
   style_version: smallint("style_version").default(1).notNull(),
   published: boolean("published").default(false).notNull(),

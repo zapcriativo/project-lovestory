@@ -85,8 +85,8 @@ function LineTextarea({
 
 type Level = 1 | 2;
 
-const DELIVERY_LABELS: Record<GuidedDelivery, string> = { auto: "Automático", soft: "Suave", plain: "Natural" };
-const DELIVERY_HELP = "Entrega da voz. Automático: a voz decide pelo tipo da fala. Suave: sussurrado e íntimo. Natural: voz normal. Vale na próxima narração.";
+const DELIVERY_LABELS: Record<GuidedDelivery, string> = { auto: "Automático", soft: "Suave (padrão)", plain: "Natural" };
+const DELIVERY_HELP = "Entrega da voz. Suave (padrão): sussurrado e íntimo. Automático: a voz decide pelo tipo da fala. Natural: voz normal. Vale na próxima narração.";
 
 function DeliverySelect({ value, onChange, id }: { value: GuidedDelivery; onChange: (v: GuidedDelivery) => void; id: string }) {
   return (
@@ -265,7 +265,7 @@ function AddLine({
 }) {
   const [kind, setKind] = useState<GuidedLineKind>(initialKind && kinds.includes(initialKind) ? initialKind : kinds[0]);
   const [toy, setToy] = useState<string>(GUIDED_TOYS[0].id);
-  const [delivery, setDelivery] = useState<GuidedDelivery>("auto");
+  const [delivery, setDelivery] = useState<GuidedDelivery>("soft");
   const [text, setText] = useState(initialText);
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
