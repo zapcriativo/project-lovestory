@@ -78,6 +78,13 @@ const en: Messages = {
     readingsShort: "Reading",
     library: "Library",
     search: "Search",
+    guided: "Guided Pleasure",
+    guidedShort: "Guided",
+  },
+
+  guided: {
+    title: "Guided Pleasure",
+    onlyPortuguese: "Available only in Portuguese for now. You can still use it.",
   },
 
   accountMenu: {

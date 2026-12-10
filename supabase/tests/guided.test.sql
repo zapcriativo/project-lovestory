@@ -1,0 +1,145 @@
+-- Prazer Guiado (migration 20261225000000): visitante não vê nada; adulta sem Premium vê a narradora e o catálogo
+-- publicado, mas só ouve a INTRODUÇÃO (falas e arquivos); Premium (assinatura ou concessão) e admin leem tudo o que está
+-- publicado (admin também o rascunho); só admin escreve; a pessoa registra e lê só as próprias sessões.
+begin;
+create extension if not exists pgtap with schema extensions;
+select plan(46);
+
+create function pg_temp.login(p_uid uuid) returns void language plpgsql as $$
+begin
+  perform set_config('request.jwt.claims', json_build_object('sub', p_uid, 'role', 'authenticated')::text, true);
+  perform set_config('role', 'authenticated', true);
+end;
+$$;
+create function pg_temp.logout() returns void language plpgsql as $$
+begin
+  perform set_config('role', 'postgres', true);
+  perform set_config('request.jwt.claims', '', true);
+end;
+$$;
+
+insert into auth.users (id, email, raw_user_meta_data) values
+  ('a1000000-0000-0000-0000-000000000001', 'gratis-guiado@teste.test', '{"birth_date": "1995-05-10", "terms_accepted": true}'),
+  ('a2000000-0000-0000-0000-000000000002', 'premium-guiado@teste.test', '{"birth_date": "1991-02-02", "terms_accepted": true}'),
+  ('a3000000-0000-0000-0000-000000000003', 'cortesia-guiado@teste.test', '{"birth_date": "1990-03-03", "terms_accepted": true}'),
+  ('a4000000-0000-0000-0000-000000000004', 'pendente-guiado@teste.test', '{"birth_date": "1992-04-04", "terms_accepted": true}'),
+  ('a9000000-0000-0000-0000-000000000009', 'admin-guiado@teste.test', '{"birth_date": "1985-05-05", "terms_accepted": true}');
+update public.profiles set role = 'admin' where id = 'a9000000-0000-0000-0000-000000000009';
+-- Conta sem idade confirmada (não adulta para o app), mesmo com Premium.
+update public.profiles set adult_confirmed_at = null, age_verification_status = 'pending' where id = 'a4000000-0000-0000-0000-000000000004';
+insert into public.subscriptions (user_id, provider, status, current_period_end, cancel_at_period_end) values
+  ('a2000000-0000-0000-0000-000000000002', 'fake', 'active', now() + interval '30 days', false),
+  ('a4000000-0000-0000-0000-000000000004', 'fake', 'active', now() + interval '30 days', false);
+insert into public.premium_grants (user_id) values ('a3000000-0000-0000-0000-000000000003');
+
+-- Catálogo do teste: um ato publicado com imagem e um rascunho; falas publicadas (intro, instrução) e uma rascunho; música.
+update public.guided_acts set published = true, image_path = 'atos/oral-nela-na-cadeira.webp'
+  where slug = 'oral-nela-na-cadeira';
+update public.guided_acts set image_path = 'atos/rascunho.webp' where slug = 'de-quatro';
+insert into public.guided_lines (id, act_id, kind, level, text, audio_path, audio_seconds, published) values
+  ('b1000000-0000-0000-0000-000000000001', null, 'intro', 1, 'Oi, vocês dois. [breath] Fiquem bem pertinho.', 'linhas/intro-1.mp3', 4.2, true),
+  ('b1000000-0000-0000-0000-000000000002', '6d000000-0000-4000-8000-000000000202', 'instrucao', 1, 'Sente na beira da cadeira.', 'linhas/instrucao-1.mp3', 3.1, true),
+  ('b1000000-0000-0000-0000-000000000003', '6d000000-0000-4000-8000-000000000202', 'incentivo', 2, 'Isso, assim mesmo. [moan]', 'linhas/incentivo-2.mp3', 2.0, false),
+  ('b1000000-0000-0000-0000-000000000004', null, 'intro', 2, 'Intro em rascunho.', 'linhas/intro-rascunho.mp3', 3.0, false);
+insert into public.guided_music (id, title, prompt, audio_path, published) values
+  ('c1000000-0000-0000-0000-000000000001', 'Soul lento', 'slow soul', 'musicas/soul.m4a', true);
+
+-- Regras do esquema --------------------------------------------------------------------------
+select throws_ok($$ insert into public.guided_lines (kind, level, text) values ('instrucao', 1, 'sem ato') $$,
+  '23514', null, 'instrução exige ato');
+select throws_ok($$ insert into public.guided_lines (kind, level, text) values ('brinquedo', 1, 'sem brinquedo') $$,
+  '23514', null, 'fala de brinquedo exige o brinquedo');
+select throws_ok($$ insert into public.guided_lines (kind, level, text) values ('intro', 3, 'nível 3') $$,
+  '23514', null, 'nível só 1 ou 2');
+update public.guided_lines set text = 'Oi, vocês dois. Fiquem pertinho.' where id = 'b1000000-0000-0000-0000-000000000001';
+select is((select audio_path from public.guided_lines where id = 'b1000000-0000-0000-0000-000000000001'), null,
+  'texto mudou sem trocar o áudio: áudio antigo é descartado');
+update public.guided_lines set audio_path = 'linhas/intro-1.mp3', audio_seconds = 4.2 where id = 'b1000000-0000-0000-0000-000000000001';
+select is((select count(*)::int from public.guided_narrators where is_default), 1, 'seed: uma narradora padrão');
+select is((select count(*)::int from public.guided_acts where phase = 'aquecimento'), 6, 'seed: 6 passos de aquecimento');
+select is((select count(*)::int from public.guided_acts where phase = 'ato'), 18, 'seed: 18 atos');
+select ok(exists (select 1 from public.guided_acts where slug = 'oral-nela-na-cadeira' and 'cadeira' = any(furniture)),
+  'seed: oral nela na cadeira');
+
+-- Visitante ---------------------------------------------------------------------------------------
+select pg_temp.logout();
+set local role anon;
+select throws_ok($$ select * from public.guided_acts $$, '42501', null, 'visitante não lê atos');
+select throws_ok($$ select * from public.guided_lines $$, '42501', null, 'visitante não lê falas');
+select throws_ok($$ select * from public.guided_narrators $$, '42501', null, 'visitante não lê narradoras');
+select throws_ok($$ select * from public.guided_music $$, '42501', null, 'visitante não lê músicas');
+select throws_ok($$ select public.readable_guided_media(array['linhas/intro-1.mp3']) $$, '42501', null,
+  'visitante não chama readable_guided_media');
+select throws_ok($$ select public.can_use_guided() $$, '42501', null, 'visitante não chama can_use_guided');
+reset role;
+
+-- Adulta sem Premium ------------------------------------------------------------------------------
+select pg_temp.login('a1000000-0000-0000-0000-000000000001');
+select is(public.can_use_guided(), false, 'grátis: sem Prazer Guiado completo');
+select is((select count(*)::int from public.guided_narrators), 1, 'grátis: vê a narradora publicada');
+select is((select count(*)::int from public.guided_acts), 1, 'grátis: vê só o ato publicado (catálogo)');
+select is((select array_agg(id order by id) from public.guided_lines), array['b1000000-0000-0000-0000-000000000001'::uuid],
+  'grátis: só a introdução publicada');
+select is((select count(*)::int from public.guided_music), 1, 'grátis: vê o título da música publicada');
+select is((select array_agg(p order by p) from public.readable_guided_media(array[
+  'linhas/intro-1.mp3', 'linhas/instrucao-1.mp3', 'atos/oral-nela-na-cadeira.webp', 'musicas/soul.m4a', 'linhas/intro-rascunho.mp3']) p),
+  array['linhas/intro-1.mp3'], 'grátis: arquivo só da introdução');
+select throws_ok($$ insert into public.guided_lines (kind, level, text) values ('intro', 1, 'invasão') $$,
+  '42501', null, 'grátis não escreve falas');
+with t as (update public.guided_acts set published = true returning 1) select is((select count(*)::int from t), 0,
+  'grátis não altera atos (RLS)');
+select throws_ok($$ insert into public.guided_narrators (name) values ('Outra') $$, '42501', null, 'grátis não cria narradora');
+select lives_ok($$ insert into public.guided_sessions (user_id, options, planned_seconds, locked)
+  values ('a1000000-0000-0000-0000-000000000001', '{"minutes": 15}', 60, true) $$, 'grátis registra a própria sessão');
+select throws_ok($$ insert into public.guided_sessions (user_id, options) values ('a2000000-0000-0000-0000-000000000002', '{}') $$,
+  '42501', null, 'não registra sessão em nome de outra pessoa');
+
+-- Conta não adulta (mesmo com assinatura) -----------------------------------------------------------
+select pg_temp.login('a4000000-0000-0000-0000-000000000004');
+select is(public.can_use_guided(), false, 'sem idade confirmada: sem Prazer Guiado');
+select is((select count(*)::int from public.guided_lines), 0, 'sem idade confirmada: nenhuma fala');
+select is((select count(*)::int from public.readable_guided_media(array['linhas/intro-1.mp3'])), 0,
+  'sem idade confirmada: nenhum arquivo');
+select throws_ok($$ insert into public.guided_sessions (user_id, options) values ('a4000000-0000-0000-0000-000000000004', '{}') $$,
+  '42501', null, 'sem idade confirmada: não registra sessão');
+
+-- Premium (assinatura) -------------------------------------------------------------------------------
+select pg_temp.login('a2000000-0000-0000-0000-000000000002');
+select is(public.can_use_guided(), true, 'Premium: Prazer Guiado completo');
+select is((select array_agg(id order by id) from public.guided_lines),
+  array['b1000000-0000-0000-0000-000000000001'::uuid, 'b1000000-0000-0000-0000-000000000002'::uuid],
+  'Premium: todas as falas publicadas (não as rascunho)');
+select is((select array_agg(p order by p) from public.readable_guided_media(array[
+  'linhas/intro-1.mp3', 'linhas/instrucao-1.mp3', 'linhas/incentivo-2.mp3', 'atos/oral-nela-na-cadeira.webp', 'atos/rascunho.webp',
+  'musicas/soul.m4a', 'qualquer/coisa.mp3']) p),
+  array['atos/oral-nela-na-cadeira.webp', 'linhas/instrucao-1.mp3', 'linhas/intro-1.mp3', 'musicas/soul.m4a'],
+  'Premium: arquivos publicados; rascunho e caminho desconhecido ficam de fora');
+select is((select count(*)::int from public.guided_sessions), 0, 'Premium não lê sessões de outra pessoa');
+with t as (delete from public.guided_lines returning 1) select is((select count(*)::int from t), 0, 'Premium não apaga falas (RLS)');
+with t as (update public.guided_music set published = false returning 1) select is((select count(*)::int from t), 0,
+  'Premium não altera músicas (RLS)');
+
+-- Premium concedido pelo admin -------------------------------------------------------------------------
+select pg_temp.login('a3000000-0000-0000-0000-000000000003');
+select is(public.can_use_guided(), true, 'concessão: Prazer Guiado completo');
+select is((select count(*)::int from public.readable_guided_media(array['atos/oral-nela-na-cadeira.webp', 'linhas/instrucao-1.mp3'])), 2,
+  'concessão: imagem e falas dos atos');
+
+-- Admin --------------------------------------------------------------------------------------------------
+select pg_temp.login('a9000000-0000-0000-0000-000000000009');
+select is(public.can_use_guided(), true, 'admin: Prazer Guiado completo');
+select is((select count(*)::int from public.guided_lines), 4, 'admin: vê também as falas em rascunho');
+select is((select count(*)::int from public.guided_acts), 24, 'admin: vê todo o catálogo');
+select is((select count(*)::int from public.readable_guided_media(array['linhas/incentivo-2.mp3', 'atos/rascunho.webp', 'qualquer/coisa.mp3'])), 2,
+  'admin: arquivos em rascunho, mas nunca caminho não referenciado');
+select lives_ok($$ insert into public.guided_lines (kind, level, toy, text) values ('brinquedo', 2, 'vibrador', 'Liga o vibrador.') $$,
+  'admin escreve falas');
+select lives_ok($$ update public.guided_acts set published = true where slug = 'de-quatro' $$, 'admin publica ato');
+select lives_ok($$ update public.guided_narrators set speed = 0.95 where is_default $$, 'admin edita a narradora');
+select is((select count(*)::int from public.guided_sessions), 1, 'admin lê as sessões (métrica)');
+
+select pg_temp.login('a1000000-0000-0000-0000-000000000001');
+select is((select count(*)::int from public.guided_sessions), 1, 'grátis lê a própria sessão');
+
+select * from finish();
+rollback;

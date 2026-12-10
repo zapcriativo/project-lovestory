@@ -10,6 +10,7 @@ const links = [
   { href: "/descobrir", key: "nav.discover", icon: "home" as const },
   { href: "/leituras", key: "nav.myReadings", icon: "book" as const },
   { href: "/biblioteca", key: "nav.library", icon: "bookmark" as const },
+  { href: "/prazer-guiado", key: "nav.guided", icon: "heart-flame" as const },
 ] as const;
 
 /**
@@ -58,6 +59,7 @@ export async function BottomNav() {
     { href: "/descobrir", label: t("nav.discover"), icon: "home" as const },
     { href: "/leituras", label: t("nav.readingsShort"), icon: "book" as const },
     { href: "/biblioteca", label: t("nav.library"), icon: "bookmark" as const },
+    { href: "/prazer-guiado", label: t("nav.guidedShort"), icon: "heart-flame" as const },
     { href: "/buscar", label: t("nav.search"), icon: "search" as const },
   ];
   return (
@@ -65,7 +67,7 @@ export async function BottomNav() {
       aria-label={t("nav.main")}
       className="fixed inset-x-0 bottom-0 z-30 border-t border-line/60 bg-night/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden"
     >
-      <div className="grid grid-cols-4">
+      <div className="grid grid-cols-5">
         {items.map((l) => (
           <NavLink key={l.href} href={l.href} variant="bottom">
             <Icon name={l.icon} />

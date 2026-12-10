@@ -80,6 +80,13 @@ const ptBR = {
     readingsShort: "Leituras",
     library: "Biblioteca",
     search: "Buscar",
+    guided: "Prazer Guiado",
+    guidedShort: "Guiado",
+  },
+
+  guided: {
+    title: "Prazer Guiado",
+    onlyPortuguese: "Disponível só em português por enquanto. Você pode usar mesmo assim.",
   },
 
   accountMenu: {

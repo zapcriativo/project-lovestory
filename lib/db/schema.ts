@@ -21,6 +21,7 @@ import {
   pgTable,
   pgView,
   primaryKey,
+  smallint,
   text,
   uuid,
 } from "drizzle-orm/pg-core";
@@ -338,6 +339,96 @@ export const series_stories = pgTable("series_stories", {
   story_id: uuid("story_id").primaryKey().notNull(),
   series_id: uuid("series_id").notNull(),
   position: integer("position").notNull(),
+});
+
+// --- Prazer Guiado (migration 20261225000000) -------------------------------------------------
+
+/** Narradoras do Prazer Guiado (voz xAI, velocidade, avatar em character-avatars/guia-<id>/). */
+export const guided_narrators = pgTable("guided_narrators", {
+  id: uuid("id").defaultRandom().primaryKey().notNull(),
+  name: text("name").notNull(),
+  description: text("description").default("").notNull(),
+  visual: text("visual").default("").notNull(),
+  voice: text("voice").default("ara").notNull(),
+  tts_model: text("tts_model").default("tts-xai-v1").notNull(),
+  /** numeric(3,2): string. */
+  speed: numeric("speed", { precision: 3, scale: 2 }).default("0.90").notNull(),
+  avatar_path: text("avatar_path"),
+  avatar_alt: text("avatar_alt"),
+  published: boolean("published").default(false).notNull(),
+  is_default: boolean("is_default").default(false).notNull(),
+  sort_order: integer("sort_order").default(0).notNull(),
+  created_at: tstz("created_at").default(now).notNull(),
+  updated_at: tstz("updated_at").default(now).notNull(),
+});
+
+/** Passos de aquecimento e atos (catálogo, ilustração em guided-media/atos/). */
+export const guided_acts = pgTable("guided_acts", {
+  id: uuid("id").defaultRandom().primaryKey().notNull(),
+  slug: text("slug").notNull().unique(),
+  name: text("name").notNull(),
+  /** 'aquecimento' | 'ato'. */
+  phase: text("phase").$type<"aquecimento" | "ato">().notNull(),
+  /** 'aquecimento' | 'oral' | 'posicao' | 'anal'. */
+  category: text("category").$type<"aquecimento" | "oral" | "posicao" | "anal">().default("posicao").notNull(),
+  description: text("description").default("").notNull(),
+  furniture: text("furniture").array().default(sql`'{}'::text[]`).notNull(),
+  tags: text("tags").array().default(sql`'{}'::text[]`).notNull(),
+  toys: text("toys").array().default(sql`'{}'::text[]`).notNull(),
+  required_toy: text("required_toy"),
+  min_seconds: integer("min_seconds").default(180).notNull(),
+  max_seconds: integer("max_seconds").default(300).notNull(),
+  image_path: text("image_path"),
+  image_prompt: text("image_prompt").default("").notNull(),
+  story_act_id: text("story_act_id"),
+  published: boolean("published").default(false).notNull(),
+  position: integer("position").default(0).notNull(),
+  created_at: tstz("created_at").default(now).notNull(),
+  updated_at: tstz("updated_at").default(now).notNull(),
+});
+
+/** Falas da narradora (act_id null = banco geral). Texto novo sem áudio novo: o banco limpa o áudio antigo. */
+export const guided_lines = pgTable("guided_lines", {
+  id: uuid("id").defaultRandom().primaryKey().notNull(),
+  act_id: uuid("act_id"),
+  /** 'intro' | 'instrucao' | 'incentivo' | 'brinquedo' | 'transicao' | 'final'. */
+  kind: text("kind").$type<"intro" | "instrucao" | "incentivo" | "brinquedo" | "transicao" | "final">().notNull(),
+  level: smallint("level").$type<1 | 2>().notNull(),
+  toy: text("toy"),
+  text: text("text").notNull(),
+  audio_path: text("audio_path"),
+  /** numeric(6,2): string. */
+  audio_seconds: numeric("audio_seconds", { precision: 6, scale: 2 }),
+  voice: text("voice"),
+  published: boolean("published").default(false).notNull(),
+  position: integer("position").default(0).notNull(),
+  created_at: tstz("created_at").default(now).notNull(),
+  updated_at: tstz("updated_at").default(now).notNull(),
+});
+
+/** Músicas de fundo (prompt = estilo; o prefixo é montado ao gerar). */
+export const guided_music = pgTable("guided_music", {
+  id: uuid("id").defaultRandom().primaryKey().notNull(),
+  title: text("title").notNull(),
+  prompt: text("prompt").notNull(),
+  model: text("model").default("sonilo-v1-1-music").notNull(),
+  seconds: integer("seconds").default(90).notNull(),
+  queue_id: text("queue_id"),
+  audio_path: text("audio_path"),
+  published: boolean("published").default(false).notNull(),
+  position: integer("position").default(0).notNull(),
+  created_at: tstz("created_at").default(now).notNull(),
+  updated_at: tstz("updated_at").default(now).notNull(),
+});
+
+/** Sessões iniciadas (métrica; a dona lê as suas, admin lê todas). */
+export const guided_sessions = pgTable("guided_sessions", {
+  id: uuid("id").defaultRandom().primaryKey().notNull(),
+  user_id: uuid("user_id").notNull(),
+  options: jsonb("options").default({}).notNull(),
+  planned_seconds: integer("planned_seconds").default(0).notNull(),
+  locked: boolean("locked").default(false).notNull(),
+  created_at: tstz("created_at").default(now).notNull(),
 });
 
 /** Traduções de taxonomia (sem tradução, cai no original). */

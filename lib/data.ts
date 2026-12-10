@@ -38,6 +38,10 @@ import {
   characters,
   generation_jobs,
   generation_steps,
+  guided_acts,
+  guided_lines,
+  guided_music,
+  guided_narrators,
   languages,
   library_entries,
   monthly_free_stories,
@@ -68,6 +72,19 @@ import { layoutListenImages, type AdminListenImage } from "@/lib/ai/edit-image";
 export type { ReaderIntimateImage };
 import { couplesOfMembers, storyIdsByCharacter } from "@/lib/character-stories";
 import { locateInSeries, numberVisibleParts } from "@/lib/series";
+import { signGuidedMediaFor } from "@/lib/guided-media";
+import { loadDefaultNarrator, loadGuidedNarrators, toCatalogAct, toCatalogLine } from "@/lib/guided/catalog";
+import { actFits, actReadiness } from "@/lib/guided/session";
+import {
+  DEFAULT_GUIDED_OPTIONS,
+  GUIDED_COUPLES,
+  GUIDED_DURATIONS,
+  GUIDED_FURNITURE,
+  GUIDED_LEVELS,
+  GUIDED_RESTRICTIONS,
+  GUIDED_TOYS,
+  type GuidedLevel,
+} from "@/lib/guided/options";
 
 export type StoryRow = InferSelectViewModel<typeof story_catalog>;
 export type StoryAssetRow = InferSelectModel<typeof story_assets>;
@@ -2040,4 +2057,186 @@ export async function getActReferencesForAdmin(): Promise<ActWithReferences[]> {
       return r.act_id === act.id && url ? [{ id: r.id, url, createdAt: r.created_at }] : [];
     }),
   }));
+}
+
+// --- Prazer Guiado ---------------------------------------------------------------------------
+//
+// Leitura com o papel da pessoa (RLS): a adulta sem Premium vê a narradora, os atos publicados (nome, móveis) e os títulos
+// das músicas; Premium vê também as falas. Os arquivos (imagens, áudios, músicas) só saem por URL assinada
+// (lib/guided-media.ts) e quem monta a sessão é startGuidedSession (lib/actions/guided.ts).
+
+export type GuidedNarratorView = { id: string; name: string; description: string; avatarUrl: string | null; avatarAlt: string | null; isDefault: boolean };
+
+/**
+ * Dados da tela de escolha do Prazer Guiado (/prazer-guiado). `locked` = conta sem o recurso completo (sem Premium):
+ * mostra o selo Premium e, ao iniciar, toca só a introdução. `available.furniture[id]` = quantos atos publicados com
+ * ilustração cabem naquele móvel (0 = pode esconder/desabilitar). `music.ready` = tem áudio. `isAdult` false: a tela
+ * deve pedir a confirmação de idade (startGuidedSession recusa). `narrators` traz SÓ a narradora padrão publicada (as falas
+ * são gravadas na voz dela; escolher outra narradora não existe ainda).
+ */
+export async function getGuidedSetup() {
+  const viewer = await requireViewer();
+  const data = await withViewer(viewer.id, async (tx) => {
+    const { rows } = await tx.execute<{ ok: boolean }>(sql`select public.can_use_guided() as ok`);
+    const narrators = await loadGuidedNarrators(tx);
+    const acts = await tx.select().from(guided_acts).where(eq(guided_acts.published, true));
+    const music = await tx
+      .select({ id: guided_music.id, title: guided_music.title, audio: guided_music.audio_path })
+      .from(guided_music)
+      .where(eq(guided_music.published, true))
+      .orderBy(asc(guided_music.position));
+    return { canUse: Boolean(rows[0]?.ok), narrators, acts, music };
+  });
+  const ready = data.acts.filter((a) => a.phase === "ato" && a.image_path).map(toCatalogAct);
+  const countFor = (furniture: string) => ready.filter((a) => actFits(a, { furniture: [furniture] as never, exclude: [], toys: [] })).length;
+  return {
+    locked: !data.canUse,
+    isAdult: viewer.isAdult,
+    isPremium: viewer.hasPremium,
+    // Só uma voz narra as falas (a da narradora padrão): até haver falas por narradora, a tela recebe só ela.
+    narrators: (data.narrators.filter((n) => n.is_default).length ? data.narrators.filter((n) => n.is_default) : data.narrators.slice(0, 1)).map(
+      (n): GuidedNarratorView => ({ id: n.id, name: n.name, description: n.description, avatarUrl: characterAvatarUrl(n.avatar_path), avatarAlt: n.avatar_alt, isDefault: n.is_default }),
+    ),
+    /** Sempre false por ora (uma só voz de narração); `narrators` tem no máximo 1. */
+    canChooseNarrator: false as boolean,
+    couples: GUIDED_COUPLES,
+    furniture: GUIDED_FURNITURE.map((f) => ({ ...f, acts: countFor(f.id) })),
+    restrictions: GUIDED_RESTRICTIONS,
+    toys: GUIDED_TOYS,
+    levels: GUIDED_LEVELS,
+    durations: GUIDED_DURATIONS,
+    music: data.music.map((m) => ({ id: m.id, title: m.title, ready: Boolean(m.audio) })),
+    actsReady: ready.length,
+    defaults: DEFAULT_GUIDED_OPTIONS,
+  };
+}
+
+export type GuidedAdminLine = {
+  id: string;
+  actId: string | null;
+  kind: InferSelectModel<typeof guided_lines>["kind"];
+  level: GuidedLevel;
+  toy: string | null;
+  text: string;
+  published: boolean;
+  position: number;
+  audioUrl: string | null;
+  audioSeconds: number | null;
+  voice: string | null;
+  /** Áudio gravado com outra voz que não a da narradora padrão atual. */
+  staleVoice: boolean;
+};
+
+async function adminLines(adminId: string, rows: InferSelectModel<typeof guided_lines>[], narratorVoice: string | null): Promise<GuidedAdminLine[]> {
+  const urls = await signGuidedMediaFor(adminId, rows.flatMap((r) => (r.audio_path ? [r.audio_path] : [])));
+  return rows.map((r) => ({
+    id: r.id,
+    actId: r.act_id,
+    kind: r.kind,
+    level: r.level,
+    toy: r.toy,
+    text: r.text,
+    published: r.published,
+    position: r.position,
+    audioUrl: r.audio_path ? (urls.get(r.audio_path) ?? null) : null,
+    audioSeconds: r.audio_seconds === null ? null : Number(r.audio_seconds),
+    voice: r.voice,
+    staleVoice: Boolean(r.audio_path && narratorVoice && r.voice !== narratorVoice),
+  }));
+}
+
+/**
+ * /admin/prazer-guiado: passos de aquecimento e atos (em ordem, com status por nível), resumo do banco geral, músicas e
+ * narradoras. `levels[n]`: `total` falas, `withAudio`, `published`, `ready` (entra na sessão: imagem + instrução e, nos
+ * atos, incentivo com áudio; ainda depende de publicar ato e falas).
+ */
+export async function getGuidedAdminOverview() {
+  const admin = await requireAdmin();
+  const data = await withViewer(admin.id, async (tx) => ({
+    acts: await tx.select().from(guided_acts).orderBy(asc(guided_acts.position), asc(guided_acts.name)),
+    lines: await tx.select().from(guided_lines),
+    music: await tx.select().from(guided_music).orderBy(asc(guided_music.position)),
+    narrators: await tx.select().from(guided_narrators).orderBy(asc(guided_narrators.sort_order), asc(guided_narrators.name)),
+    narrator: await loadDefaultNarrator(tx),
+  }));
+  const lines = data.lines.map(toCatalogLine);
+  const urls = await signGuidedMediaFor(admin.id, [
+    ...data.acts.flatMap((a) => (a.image_path ? [a.image_path] : [])),
+    ...data.music.flatMap((m) => (m.audio_path ? [m.audio_path] : [])),
+  ]);
+  const levelStatus = (act: InferSelectModel<typeof guided_acts>, level: GuidedLevel) => {
+    const r = actReadiness(toCatalogAct(act), lines, level);
+    const published = data.lines.filter((l) => l.act_id === act.id && l.level === level && l.published).length;
+    return { ...r, published };
+  };
+  const poolStatus = (level: GuidedLevel) =>
+    Object.fromEntries(
+      (["intro", "transicao", "final", "brinquedo"] as const).map((kind) => {
+        const mine = data.lines.filter((l) => !l.act_id && l.level === level && l.kind === kind);
+        return [kind, { total: mine.length, withAudio: mine.filter((l) => l.audio_path).length, published: mine.filter((l) => l.published).length }];
+      }),
+    ) as Record<"intro" | "transicao" | "final" | "brinquedo", { total: number; withAudio: number; published: number }>;
+  const voice = data.narrator?.voice ?? null;
+  return {
+    acts: data.acts.map((a) => ({
+      id: a.id,
+      slug: a.slug,
+      name: a.name,
+      phase: a.phase,
+      category: a.category,
+      published: a.published,
+      position: a.position,
+      furniture: a.furniture,
+      tags: a.tags,
+      toys: a.toys,
+      imageUrl: a.image_path ? (urls.get(a.image_path) ?? null) : null,
+      levels: { 1: levelStatus(a, 1), 2: levelStatus(a, 2) },
+    })),
+    pool: { 1: poolStatus(1), 2: poolStatus(2) },
+    music: data.music.map((m) => ({
+      id: m.id,
+      title: m.title,
+      prompt: m.prompt,
+      model: m.model,
+      seconds: m.seconds,
+      published: m.published,
+      position: m.position,
+      /** Pedido na fila da Venice (a tela retoma o polling com checkGuidedMusic). */
+      generating: Boolean(m.queue_id),
+      audioUrl: m.audio_path ? (urls.get(m.audio_path) ?? null) : null,
+    })),
+    narrators: data.narrators.map((n) => ({ ...n, speed: Number(n.speed), avatarUrl: characterAvatarUrl(n.avatar_path) })),
+    linesWithoutAudio: data.lines.filter((l) => !l.audio_path).length,
+    linesWithStaleVoice: data.lines.filter((l) => l.audio_path && voice && l.voice !== voice).length,
+  };
+}
+
+/** /admin/prazer-guiado/[id]: o ato completo, as falas dos dois níveis (com áudio assinado) e a ilustração. null se não existir. */
+export async function getGuidedAdminAct(id: string) {
+  const admin = await requireAdmin();
+  if (!UUID_RE.test(id)) return null;
+  const data = await withViewer(admin.id, async (tx) => {
+    const [act] = await tx.select().from(guided_acts).where(eq(guided_acts.id, id)).limit(1);
+    if (!act) return null;
+    const lines = await tx.select().from(guided_lines).where(eq(guided_lines.act_id, id)).orderBy(asc(guided_lines.level), asc(guided_lines.kind), asc(guided_lines.position));
+    return { act, lines, narrator: await loadDefaultNarrator(tx) };
+  });
+  if (!data) return null;
+  const urls = await signGuidedMediaFor(admin.id, data.act.image_path ? [data.act.image_path] : []);
+  const lines = await adminLines(admin.id, data.lines, data.narrator?.voice ?? null);
+  return {
+    act: { ...data.act, imageUrl: data.act.image_path ? (urls.get(data.act.image_path) ?? null) : null },
+    lines: { 1: lines.filter((l) => l.level === 1), 2: lines.filter((l) => l.level === 2) },
+  };
+}
+
+/** Aba "Falas gerais": introduções, transições, finais e falas de brinquedo, por nível. */
+export async function getGuidedAdminPool() {
+  const admin = await requireAdmin();
+  const data = await withViewer(admin.id, async (tx) => ({
+    lines: await tx.select().from(guided_lines).where(sql`${guided_lines.act_id} is null`).orderBy(asc(guided_lines.kind), asc(guided_lines.position)),
+    narrator: await loadDefaultNarrator(tx),
+  }));
+  const lines = await adminLines(admin.id, data.lines, data.narrator?.voice ?? null);
+  return { 1: lines.filter((l) => l.level === 1), 2: lines.filter((l) => l.level === 2) };
 }

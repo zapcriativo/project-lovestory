@@ -1,7 +1,9 @@
 // Smoke test do acesso a mídia (story-media) por perfil de conta, contra o Postgres e o S3 LOCAIS, com as contas de
 // `pnpm seed:users`. Cria histórias próprias (slug "check-storage-*") e apaga tudo no fim:
 //  - visitante e conta grátis: NENHUMA URL assinada de história comum; recebem só da "sempre grátis" (e da grátis do mês);
-//  - a URL assinada baixa o arquivo (com Range).
+//  - a URL assinada baixa o arquivo (com Range);
+//  - guided-media/ (Prazer Guiado): visitante nada; conta grátis adulta só a introdução publicada (nunca incentivo do ato);
+//    admin tudo. Cria falas próprias (texto "check-storage-*") e apaga no fim.
 // Uso: node --env-file=.env.local scripts/check-storage.mjs   (precisa de `pnpm db:pg:up` e `pnpm seed:users`)
 import { DeleteObjectsCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
@@ -33,7 +35,7 @@ const client = await pool.connect();
 const q = (text, params) => client.query(text, params);
 await q("set role service_role"); // login app_service: vira service_role (fixtures) e volta a ele depois de cada checagem
 // Mesma regra do app: pergunta ao banco sob o papel da pessoa (null = visitante).
-async function canRead(userId, path) {
+async function canRead(userId, path, sqlCheck = "select public.can_read_story_media($1) as ok") {
   const c = await appPool.connect();
   try {
     await c.query("begin");
@@ -44,7 +46,7 @@ async function canRead(userId, path) {
       await c.query("set local role anon");
     }
     try {
-      return (await c.query("select public.can_read_story_media($1) as ok", [path])).rows[0].ok === true;
+      return (await c.query(sqlCheck, [path])).rows[0].ok === true;
     } catch {
       return false; // anon nem tem permissão de executar a função
     }
@@ -53,12 +55,15 @@ async function canRead(userId, path) {
     c.release();
   }
 }
+// Prazer Guiado: a mesma pergunta que lib/guided-media.ts faz antes de assinar.
+const canReadGuided = (userId, path) => canRead(userId, path, "select exists (select 1 from public.readable_guided_media(array[$1]::text[])) as ok");
 const signIfAllowed = async (userId, path) => ((await canRead(userId, path)) ? getSignedUrl(s3, new GetObjectCommand({ Bucket: bucket, Key: `story-media/${path}` }), { expiresIn: 60 }) : null);
 
 async function cleanup() {
   if (keys.length) await s3.send(new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: keys.map((Key) => ({ Key })) } })).catch(() => {});
   await q("delete from public.monthly_free_stories where story_id in (select id from public.stories where slug like $1)", [`${PREFIX}%`]);
   await q("delete from public.stories where slug like $1", [`${PREFIX}%`]);
+  await q("delete from public.guided_lines where text like $1", [`${PREFIX}%`]);
 }
 
 try {
@@ -87,6 +92,31 @@ try {
     const res = await fetch(url, { headers: { Range: "bytes=0-99" } });
     check("URL assinada responde 206 com Range", res.status === 206 && (await res.arrayBuffer()).byteLength === 100);
     check("sem assinatura o S3 nega", (await fetch(url.split("?")[0])).status >= 400);
+  }
+
+  // Prazer Guiado (guided-media/): introdução publicada x incentivo de ato publicado.
+  const admin = (await q("select id from public.profiles where role = 'admin' limit 1")).rows[0]?.id;
+  const act = (await q("select id from public.guided_acts where phase = 'ato' order by position limit 1")).rows[0]?.id;
+  if (!act) throw new Error("Seed do Prazer Guiado ausente (rode `pnpm db:reset`).");
+  const wasPublished = (await q("select published from public.guided_acts where id = $1", [act])).rows[0].published;
+  await q("update public.guided_acts set published = true where id = $1", [act]);
+  try {
+    const introPath = `linhas/${PREFIX}intro.mp3`;
+    const actPath = `linhas/${PREFIX}incentivo.mp3`;
+    await q("insert into public.guided_lines (kind, level, text, audio_path, audio_seconds, published) values ('intro', 1, $1, $2, 3, true)", [`${PREFIX}intro`, introPath]);
+    await q("insert into public.guided_lines (act_id, kind, level, text, audio_path, audio_seconds, published) values ($1, 'incentivo', 1, $2, $3, 3, true)", [act, `${PREFIX}incentivo`, actPath]);
+    for (const path of [introPath, actPath]) {
+      keys.push(`guided-media/${path}`);
+      await s3.send(new PutObjectCommand({ Bucket: bucket, Key: `guided-media/${path}`, Body: bytes, ContentType: "audio/mpeg" }));
+    }
+    check("guiado: visitante sem introdução", !(await canReadGuided(null, introPath)));
+    check("guiado: visitante sem incentivo", !(await canReadGuided(null, actPath)));
+    check("guiado: grátis (adulta) lê a introdução", await canReadGuided(reader, introPath));
+    check("guiado: grátis NÃO lê incentivo do ato", !(await canReadGuided(reader, actPath)));
+    check("guiado: caminho fora do catálogo nunca", !(await canReadGuided(reader, `linhas/${PREFIX}inexistente.mp3`)));
+    if (admin) check("guiado: admin lê o incentivo", await canReadGuided(admin, actPath));
+  } finally {
+    await q("update public.guided_acts set published = $2 where id = $1", [act, wasPublished]);
   }
 } finally {
   await cleanup().catch((e) => console.error("limpeza falhou:", e.message));

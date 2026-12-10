@@ -1,7 +1,7 @@
 // Escopo do conteúdo copiado para produção (compartilhado por copy-content.mjs e copy-files.mjs).
 // Regra: histórias PUBLICADAS (ou todas, com --include-drafts), as personagens ligadas a elas (mais as já publicadas e os
 // vínculos de casal), tags, categorias e séries (só as publicadas, ou todas com --include-drafts; o dono de uma série entra
-// no escopo de personagens) e o "grátis do mês". Nunca usuárias, perfis, sessões, assinaturas, biblioteca, progresso, jobs de geração.
+// no escopo de personagens), o "grátis do mês" e o catálogo inteiro do Prazer Guiado (narradoras, atos, falas, músicas). Nunca usuárias, perfis, sessões, assinaturas, biblioteca, progresso, jobs de geração.
 import { isLocalHost, die } from "./_lib.mjs";
 
 export const DEV_SERVICE_URL = "postgres://app_service:dev-service-local@127.0.0.1:56432/entrelinhas";
@@ -81,6 +81,19 @@ export async function readFileRefs(client, scope) {
   }
   for (const r of (await client.query("select id, cover_path from public.series where id = any($1::uuid[])", [scope.series])).rows) {
     add("covers", r.cover_path, `series.cover_path ${r.id}`);
+  }
+  // Prazer Guiado: o catálogo vai inteiro (as linhas não publicadas ficam invisíveis em produção pelo RLS).
+  for (const r of (await client.query("select id, avatar_path from public.guided_narrators")).rows) {
+    add("character-avatars", r.avatar_path, `guided_narrators.avatar_path ${r.id}`);
+  }
+  for (const r of (await client.query("select id, image_path from public.guided_acts")).rows) {
+    add("guided-media", r.image_path, `guided_acts.image_path ${r.id}`);
+  }
+  for (const r of (await client.query("select id, audio_path from public.guided_lines")).rows) {
+    add("guided-media", r.audio_path, `guided_lines.audio_path ${r.id}`);
+  }
+  for (const r of (await client.query("select id, audio_path from public.guided_music")).rows) {
+    add("guided-media", r.audio_path, `guided_music.audio_path ${r.id}`);
   }
   return refs;
 }

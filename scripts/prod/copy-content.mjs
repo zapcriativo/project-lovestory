@@ -9,7 +9,8 @@
 // Copia: languages, tags, characters, character_members, stories, categories, series, story_contents, story_assets, story_tags,
 // story_characters, story_categories, series_stories e monthly_free_stories (created_by vira NULL: não copiamos perfis), mais as
 // traduções: story_translations, story_translation_contents, category_translations, series_translations, character_translations
-// e tag_translations (só das histórias/categorias/séries/personagens/tags do escopo). `languages` é copiada inteira: a origem
+// e tag_translations (só das histórias/categorias/séries/personagens/tags do escopo), e o catálogo do Prazer Guiado
+// (guided_narrators, guided_acts, guided_lines, guided_music; nunca guided_sessions). `languages` é copiada inteira: a origem
 // manda (um idioma ativado/desativado ou com outro código de TTS lá também muda no destino).
 // Categorias e séries: só as publicadas (todas com --include-drafts); os vínculos só entram quando os dois lados estão no escopo. Mantém UUIDs, status, publish_at e always_free.
 // NÃO copia: usuárias, perfis, sessões, assinaturas, biblioteca, progresso, generation_jobs/steps/custos.
@@ -50,6 +51,12 @@ const TABLES = [
   { t: "story_categories", pk: ["story_id", "category_id"], scope: "story_id = any($1::uuid[]) and category_id = any($1::uuid[])", ids: ["stories", "categories"], prune: true },
   { t: "series_stories", pk: ["story_id"], scope: "story_id = any($1::uuid[]) and series_id = any($1::uuid[])", ids: ["stories", "series"], prune: true },
   { t: "monthly_free_stories", pk: ["id"], scope: "story_id = any($1::uuid[])", ids: "stories", prune: true, nullify: ["created_by"] },
+  // Prazer Guiado: catálogo inteiro, espelhado (UUIDs fixos no seed da migration; rascunhos ficam invisíveis pelo RLS).
+  // O escopo cita $1 (lista vazia) só porque o prune usa $1/$2. guided_sessions (métrica de usuárias) NUNCA é copiada.
+  { t: "guided_narrators", pk: ["id"], scope: "$1::uuid[] is not null", ids: [], prune: true },
+  { t: "guided_acts", pk: ["id"], scope: "$1::uuid[] is not null", ids: [], prune: true },
+  { t: "guided_lines", pk: ["id"], scope: "$1::uuid[] is not null", ids: [], prune: true },
+  { t: "guided_music", pk: ["id"], scope: "$1::uuid[] is not null", ids: [], prune: true, nullify: ["queue_id"] },
 ];
 const IGNORED_IN_HASH = ["updated_at"]; // gatilhos *_updated_at renovam a data ao gravar
 const BATCH = 100;

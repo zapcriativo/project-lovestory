@@ -77,6 +77,13 @@ const fr: Messages = {
     readingsShort: "Lectures",
     library: "Bibliothèque",
     search: "Rechercher",
+    guided: "Plaisir guidé",
+    guidedShort: "Guidé",
+  },
+
+  guided: {
+    title: "Plaisir guidé",
+    onlyPortuguese: "Disponible uniquement en portugais pour le moment. Vous pouvez quand même l'utiliser.",
   },
 
   accountMenu: {

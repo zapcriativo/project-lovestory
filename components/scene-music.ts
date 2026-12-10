@@ -32,7 +32,18 @@ export class SceneMusic {
   private el: HTMLAudioElement | null = null;
   private rampTimer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(private readonly url: string) {}
+  /**
+   * `ctx`: AudioContext já criado (e destravado) dentro do gesto da pessoa por quem chama, para quando a faixa só é
+   * conhecida depois de uma resposta do servidor (Prazer Guiado). Quem passa o contexto também o fecha.
+   */
+  constructor(
+    private readonly url: string,
+    ctx: AudioContext | null = null,
+  ) {
+    this.ctx = ctx;
+    this.ownsCtx = !ctx;
+  }
+  private readonly ownsCtx: boolean;
 
   /** Chame dentro de um gesto da pessoa: cria/retoma o AudioContext e começa a baixar a faixa. */
   unlock() {
@@ -44,8 +55,8 @@ export class SceneMusic {
         return;
       }
       this.ctx = ctx;
-      this.track = new LoopTrack(ctx, ctx.destination, this.url);
     }
+    if (!this.track) this.track = new LoopTrack(this.ctx, this.ctx.destination, this.url);
     if (this.ctx.state !== "running") this.ctx.resume().catch(() => {});
     this.load();
   }
@@ -82,7 +93,7 @@ export class SceneMusic {
     }
     this.track?.dispose();
     this.track = null;
-    this.ctx?.close().catch(() => {});
+    if (this.ownsCtx) this.ctx?.close().catch(() => {});
     this.ctx = null;
   }
 

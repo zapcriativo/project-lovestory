@@ -216,8 +216,11 @@ describe("(d) rota /media", () => {
       expect((await get(b, [`itest-${run}`, name], { headers: { "if-none-match": etag! } })).status).toBe(304);
     }
   });
-  it("rejeita story-media, bucket desconhecido, .. e %2F", async () => {
+  it("rejeita story-media, guided-media, act-references, bucket desconhecido, .. e %2F", async () => {
     expect((await get("story-media", [S.always, "cena.webp"])).status).toBe(404);
+    // Prazer Guiado e referências de pose: só por URL assinada, nunca pela rota pública.
+    expect((await get("guided-media", ["linhas", "x.mp3"])).status).toBe(404);
+    expect((await get("act-references", ["x.webp"])).status).toBe(404);
     expect((await get("outro", ["a", "b.webp"])).status).toBe(404);
     expect((await get("covers", ["..", "story-media", S.always, "cena.webp"])).status).toBe(404);
     expect((await get("covers", [`itest-${run}`, ".."])).status).toBe(404);

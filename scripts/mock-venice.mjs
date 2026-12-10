@@ -202,6 +202,22 @@ createServer(async (req, res) => {
   if (path === "/chat/completions") {
     const prompt = body.messages.map((m) => m.content).join("\n");
     const isBible = prompt.includes("Crie a bíblia");
+    if (prompt.includes("narradora do Prazer Guiado")) {
+      // Falas do Prazer Guiado: as quantidades pedidas ("EXATAMENTE N"), com as marcas de voz do xAI.
+      const counts = [...prompt.matchAll(/EXATAMENTE (\d+)/g)].map((m) => Number(m[1]));
+      const level = prompt.includes("Nível 2 (explícito)") ? 2 : 1;
+      const make = (n, label) => Array.from({ length: n }, (_, i) => `${label} ${i + 1}, nível ${level}. [breath] Devagar… [pause] assim mesmo.`);
+      const content = prompt.includes("falas GERAIS")
+        ? {
+            intros: make(counts[0] ?? 8, "Introdução"),
+            transitions: make(counts[1] ?? 3, "Transição"),
+            finals: make(counts[2] ?? 3, "Final"),
+            toys: Object.fromEntries(["vibrador", "sugador", "vibrador_casal", "anel_peniano"].map((t) => [t, make(counts[3] ?? 2, `Brinquedo ${t}`)])),
+          }
+        : { instructions: make(counts[0] ?? 3, "Instrução"), encouragements: make(counts[1] ?? 6, "Incentivo") };
+      console.log(`  prazer guiado: falas ${prompt.includes("falas GERAIS") ? "gerais" : "do ato"} (nível ${level})`);
+      return json(res, { choices: [{ message: { content: JSON.stringify(content) }, finish_reason: "stop" }], cost: { usd: 0.003 } });
+    }
     if (prompt.includes("Traduza os parágrafos numerados abaixo")) {
       // Tradução do texto: devolve cada parágrafo prefixado pelo idioma de destino (mesma contagem). Com
       // MOCK_VENICE_TRANSLATE_MISMATCH=1, a 1ª tentativa de cada trecho vem com um parágrafo a menos (prova o "tenta de novo");
@@ -417,7 +433,7 @@ createServer(async (req, res) => {
     }
     const tags = input.match(/\[(breath|inhale|exhale|sigh|moan)\]/g) ?? [];
     const soft = input.includes("<soft>") ? " <soft>" : "";
-    console.log(`  speech voice=${body.voice} language=${body.language ?? "-"} format=${body.response_format} chars=${input.length} pausas=${pauses}${soft}${tags.length ? ` efeitos=${tags.join("")} «${input.slice(0, 60)}»` : ""}`);
+    console.log(`  speech voice=${body.voice} speed=${body.speed ?? "-"} language=${body.language ?? "-"} format=${body.response_format} chars=${input.length} pausas=${pauses}${soft}${tags.length ? ` efeitos=${tags.join("")} «${input.slice(0, 60)}»` : ""}`);
     if (body.response_format === "wav") {
       res.writeHead(200, { "content-type": "audio/wav", ...rate.headers });
       return res.end(fakeSpeechWav(input));
