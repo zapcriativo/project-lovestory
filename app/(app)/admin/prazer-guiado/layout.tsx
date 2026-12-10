@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { GuidedTabs } from "./tabs";
+import { TagsIndex } from "./tags-index";
 
 export default function GuidedAdminLayout({ children }: { children: ReactNode }) {
   return (
@@ -11,6 +12,7 @@ export default function GuidedAdminLayout({ children }: { children: ReactNode })
           de publicado.
         </p>
       </div>
+      <TagsIndex />
       <GuidedTabs />
       {children}
     </div>

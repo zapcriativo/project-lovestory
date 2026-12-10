@@ -7,13 +7,19 @@ import type { GuidedSession, GuidedSessionCue } from "@/lib/actions/guided";
 import { SceneMusic } from "@/components/scene-music";
 import { Layer } from "@/components/image-layer";
 import { buttonStyles, cx, Icon } from "@/components/ui";
+import { cleanCaption, GuidedTimeline, pickSkipLine, shortSessionNotice, type MusicAction, type PlayRequest } from "@/components/guided-timeline";
 import { formatDuration } from "@/lib/format";
+
+export { cleanCaption };
 
 /** Volume da música (0–1): normal e abaixada enquanto a narradora fala. */
 const MUSIC_VOLUME = 0.4;
 const MUSIC_DUCKED = 0.12;
-/** Fala que já passou há mais que isso (ex.: depois de pular) não é tocada. */
-const LATE_CUE_SECONDS = 4;
+/** Fade da música ao ligar/pausar por marca do roteiro (s). */
+const MUSIC_FADE_IN = 3;
+const MUSIC_FADE_OUT = 2.5;
+/** Fade curto da fala interrompida ao pular (ms). */
+const SKIP_FADE_MS = 180;
 /** Aviso de URL expirando: quando faltar menos que isso, paramos e pedimos para reiniciar. */
 const EXPIRY_MARGIN_MS = 30_000;
 
@@ -50,37 +56,21 @@ export function disposeGuidedAudioKit(kit: GuidedAudioKit) {
   kit.ctx?.close().catch(() => {});
 }
 
-/** Tira as marcas de narração ([breath], [pause]…) e etiquetas da fala para mostrar como legenda. */
-export function cleanCaption(text: string): string {
-  return text
-    .replace(/\[[^\]]*\]/g, " ")
-    .replace(/<[^>]*>/g, " ")
-    .replace(/\s+/g, " ")
-    .replace(/\s+([.,!?…])/g, "$1")
-    .trim();
-}
-
 type WakeLockLike = { release: () => Promise<void> };
 
 /**
- * Sessão do Prazer Guiado em tela cheia. Relógio próprio: pausar congela tudo (relógio, fala e música). Cada segmento
- * tem uma ilustração e falas disparadas em `cue.at`; entre elas só toca a música. Quem decide o que a conta pode ouvir é
- * o servidor (conta grátis chega só com a introdução): aqui só se mostra o convite ao fim.
+ * Sessão do Prazer Guiado em tela cheia. Relógio próprio (`GuidedTimeline`, em guided-timeline.ts): pausar congela tudo
+ * (relógio, fala e música). Cada segmento tem uma ilustração e falas disparadas em `cue.at`, uma por vez (a seguinte
+ * espera na fila); entre elas só toca a música, que liga e desliga pelas marcas `music` dos cues. Quem decide o que a
+ * conta pode ouvir é o servidor (conta grátis chega só com a introdução): aqui só se mostra o convite ao fim.
  */
 export function GuidedPlayer({ session, kit, onExit }: { session: GuidedSession; kit: GuidedAudioKit; onExit: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const { segments, locked } = session;
+  const skipLines = session.skipLines;
 
-  const starts = useMemo(() => {
-    const out: number[] = [];
-    let acc = 0;
-    for (const s of segments) {
-      out.push(acc);
-      acc += s.seconds;
-    }
-    return out;
-  }, [segments]);
-  const total = useMemo(() => segments.reduce((sum, s) => sum + s.seconds, 0), [segments]);
+  const timeline = useMemo(() => new GuidedTimeline(segments), [segments]);
+  const { total } = timeline;
 
   const [elapsed, setElapsed] = useState(0);
   const [playing, setPlaying] = useState(total > 0);
@@ -88,26 +78,25 @@ export function GuidedPlayer({ session, kit, onExit }: { session: GuidedSession;
   const [expired, setExpired] = useState(false);
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [musicOn, setMusicOn] = useState(true);
+  /** Último comando de música do roteiro. null = ainda não mandaram tocar (música parada). */
+  const [musicCmd, setMusicCmd] = useState<MusicAction | null>(() => timeline.initialMusic());
   const [voiceActive, setVoiceActive] = useState(false);
+  const [skipping, setSkipping] = useState(false);
   const [caption, setCaption] = useState<{ key: string; text: string } | null>(null);
 
-  const elapsedRef = useRef(0);
   const playingRef = useRef(total > 0);
-  const firedRef = useRef(new Set<string>());
   const voiceRef = useRef(kit.voice);
+  /** A voz está (ou vai estar, já pedimos o play) falando: o relógio não corta nem atropela. */
+  const voiceBusyRef = useRef(false);
   const exitedRef = useRef(false);
   const playBtnRef = useRef<HTMLButtonElement>(null);
   const musicRef = useRef<SceneMusic | null>(null);
   const captionUntilRef = useRef(0);
-
-  const segIndexAt = useCallback(
-    (t: number) => {
-      let idx = 0;
-      for (let i = 0; i < starts.length; i++) if (starts[i] <= t) idx = i;
-      return idx;
-    },
-    [starts],
-  );
+  const lastSkipLineRef = useRef<string | null>(null);
+  /** "Vamos para o próximo": fading = a fala corrente sai; line = a fala de pular toca (ao acabar, avança). */
+  const skipPhaseRef = useRef<"idle" | "fading" | "line">("idle");
+  const fadeTimerRef = useRef<number | null>(null);
+  const advanceRef = useRef<() => void>(() => {});
 
   const setPlay = useCallback((v: boolean) => {
     playingRef.current = v;
@@ -120,15 +109,24 @@ export function GuidedPlayer({ session, kit, onExit }: { session: GuidedSession;
     setFinished(true);
   }, []);
 
+  const startVoice = useCallback((url: string, key: string, text: string, seconds: number) => {
+    const el = voiceRef.current;
+    voiceBusyRef.current = true;
+    el.src = url;
+    el.play().catch(() => {
+      voiceBusyRef.current = false;
+      if (skipPhaseRef.current === "line") advanceRef.current();
+    });
+    setCaption({ key, text: cleanCaption(text) });
+    captionUntilRef.current = timeline.elapsed + seconds + 1.2;
+  }, [timeline]);
+
   const playCue = useCallback(
-    (cue: GuidedSessionCue, key: string) => {
-      const el = voiceRef.current;
-      el.src = cue.audioUrl;
-      el.play().catch(() => {});
-      setCaption({ key, text: cleanCaption(cue.text) });
-      captionUntilRef.current = elapsedRef.current + cue.seconds + 1.2;
+    (req: PlayRequest<GuidedSessionCue>) => {
+      if (!req.cue.audioUrl) return;
+      startVoice(req.cue.audioUrl, req.key, req.cue.text, req.cue.seconds);
     },
-    [],
+    [startVoice],
   );
 
   // Diálogo nativo: showModal na entrada (trava de foco, fundo inerte). Esc pede confirmação em vez de fechar.
@@ -143,20 +141,26 @@ export function GuidedPlayer({ session, kit, onExit }: { session: GuidedSession;
     };
   }, []);
 
-  // Estado da voz (para abaixar a música).
+  // Estado da voz (para abaixar a música) e fim da fala (libera o relógio e, no "próximo", avança).
   useEffect(() => {
     const el = voiceRef.current;
     const on = () => setVoiceActive(true);
     const off = () => setVoiceActive(false);
+    const done = () => {
+      voiceBusyRef.current = false;
+      setVoiceActive(false);
+      if (skipPhaseRef.current === "line") advanceRef.current();
+    };
     el.addEventListener("playing", on);
     el.addEventListener("pause", off);
-    el.addEventListener("ended", off);
-    el.addEventListener("error", off);
+    el.addEventListener("ended", done);
+    el.addEventListener("error", done);
     return () => {
       el.removeEventListener("playing", on);
       el.removeEventListener("pause", off);
-      el.removeEventListener("ended", off);
-      el.removeEventListener("error", off);
+      el.removeEventListener("ended", done);
+      el.removeEventListener("error", done);
+      if (fadeTimerRef.current) window.clearInterval(fadeTimerRef.current);
       el.pause();
     };
   }, []);
@@ -173,22 +177,33 @@ export function GuidedPlayer({ session, kit, onExit }: { session: GuidedSession;
     };
   }, [session.music, kit.ctx]);
 
-  // Volume da música: ligada, tocando e (abaixada se houver fala).
+  const ducked = voiceActive || skipping;
+  // Volume da música: só depois de um `play` do roteiro, ligada, com a sessão tocando e abaixada durante a fala.
+  // `pause` do roteiro = fade-out e pausa guardando a posição (SceneMusic retoma de onde parou).
   useEffect(() => {
     const m = musicRef.current;
     if (!m) return;
-    if (!musicOn || !playing || finished) m.set(0, finished ? 4 : 0.6);
-    else m.set(voiceActive ? MUSIC_DUCKED : MUSIC_VOLUME, voiceActive ? 0.4 : 1.5);
-  }, [musicOn, playing, finished, voiceActive]);
+    if (finished) m.set(0, 4);
+    else if (!musicOn || !playing) m.set(0, 0.6);
+    else if (musicCmd !== "play") m.set(0, MUSIC_FADE_OUT);
+    else m.set(ducked ? MUSIC_DUCKED : MUSIC_VOLUME, ducked ? 0.4 : MUSIC_FADE_IN);
+  }, [musicOn, playing, finished, ducked, musicCmd]);
 
-  // Pausa/retomada da voz junto com o relógio.
+  // Pausa/retomada da voz junto com o relógio. Pausar no meio do fade do "próximo" cancela o pulo.
   useEffect(() => {
     const el = voiceRef.current;
+    if (!playing && skipPhaseRef.current === "fading") {
+      if (fadeTimerRef.current) window.clearInterval(fadeTimerRef.current);
+      fadeTimerRef.current = null;
+      el.volume = 1;
+      skipPhaseRef.current = "idle";
+      setSkipping(false);
+    }
     if (!playing) el.pause();
     else if (el.currentTime > 0 && !el.ended && el.src && !el.src.startsWith("data:")) el.play().catch(() => {});
   }, [playing]);
 
-  // Relógio da sessão e disparo das falas.
+  // Relógio da sessão e disparo das falas (lógica em GuidedTimeline).
   useEffect(() => {
     if (total === 0) return;
     let last = performance.now();
@@ -196,32 +211,25 @@ export function GuidedPlayer({ session, kit, onExit }: { session: GuidedSession;
       const now = performance.now();
       const dt = (now - last) / 1000;
       last = now;
-      if (!playingRef.current) return;
+      if (!playingRef.current || skipPhaseRef.current !== "idle") return;
       if (Date.parse(session.expiresAt) - Date.now() < EXPIRY_MARGIN_MS) {
         setExpired(true);
         playingRef.current = false;
         setPlaying(false);
         return;
       }
-      const t = Math.min(total, elapsedRef.current + Math.min(dt, 1));
-      elapsedRef.current = t;
-      setElapsed(t);
-      const si = segIndexAt(t);
-      const local = t - starts[si];
-      segments[si].cues.forEach((cue, ci) => {
-        const key = `${si}:${ci}`;
-        if (firedRef.current.has(key) || cue.at > local) return;
-        firedRef.current.add(key);
-        if (local - cue.at <= LATE_CUE_SECONDS) playCue(cue, key);
-      });
-      if (captionUntilRef.current && t > captionUntilRef.current) {
+      const r = timeline.tick(dt, voiceBusyRef.current);
+      setElapsed(r.elapsed);
+      if (r.music) setMusicCmd(r.music);
+      if (r.play) playCue(r.play);
+      if (captionUntilRef.current && r.elapsed > captionUntilRef.current) {
         captionUntilRef.current = 0;
         setCaption(null);
       }
-      if (t >= total) finish();
+      if (r.finished) finish();
     }, 200);
     return () => window.clearInterval(id);
-  }, [total, segments, starts, segIndexAt, playCue, finish, session.expiresAt]);
+  }, [total, timeline, playCue, finish, session.expiresAt]);
 
   // Tela acesa enquanto toca (reobtém ao voltar para a aba).
   useEffect(() => {
@@ -251,26 +259,80 @@ export function GuidedPlayer({ session, kit, onExit }: { session: GuidedSession;
     };
   }, [playing]);
 
-  const segIdx = segments.length ? segIndexAt(elapsed) : 0;
+  const segIdx = segments.length ? timeline.segmentIndexAt(elapsed) : 0;
   const seg = segments[segIdx];
   const hasNext = segIdx < segments.length - 1;
 
-  const skip = useCallback(() => {
+  /** Vai já para o segmento seguinte (ou para o encerramento), sem fala de pular. */
+  const advance = useCallback(() => {
+    skipPhaseRef.current = "idle";
+    setSkipping(false);
     if (!segments.length) return;
-    const next = segIndexAt(elapsedRef.current) + 1;
-    voiceRef.current.pause();
-    voiceRef.current.currentTime = 0;
+    const next = timeline.segmentIndexAt(timeline.elapsed) + 1;
+    const el = voiceRef.current;
+    el.pause();
+    el.currentTime = 0;
+    voiceBusyRef.current = false;
     setCaption(null);
     captionUntilRef.current = 0;
-    if (next >= segments.length) {
-      elapsedRef.current = total;
-      setElapsed(total);
-      finish();
+    const music = timeline.skipTo(next);
+    if (music) setMusicCmd(music);
+    setElapsed(timeline.elapsed);
+    if (next >= segments.length) finish();
+  }, [segments.length, timeline, finish]);
+  useEffect(() => {
+    advanceRef.current = advance;
+  }, [advance]);
+
+  /**
+   * "Vamos para o próximo": a fala corrente sai com um fade curto, a narradora diz uma fala de pular (a música segue,
+   * abaixada como nas outras falas) e SÓ QUANDO ela acaba o segmento seguinte começa (o relógio fica parado), para a
+   * instrução do próximo ato não atropelar. Sem falas de pular (conta grátis ou nenhuma pronta), avança direto.
+   */
+  const skip = useCallback(() => {
+    if (!segments.length || skipPhaseRef.current !== "idle" || finished) return;
+    // No último segmento não há "próximo": vai direto para o encerramento, sem fala de pular (só o fade da fala corrente).
+    const isLast = timeline.segmentIndexAt(timeline.elapsed) >= segments.length - 1;
+    const line = playingRef.current && !isLast ? pickSkipLine(skipLines, lastSkipLineRef.current) : null;
+    const el = voiceRef.current;
+    const talking = voiceBusyRef.current && !el.paused;
+    if (!line && !talking) {
+      advance();
       return;
     }
-    elapsedRef.current = starts[next];
-    setElapsed(starts[next]);
-  }, [segments.length, segIndexAt, total, starts, finish]);
+    if (line) lastSkipLineRef.current = line.lineId;
+    skipPhaseRef.current = "fading";
+    setSkipping(true);
+    const afterFade = () => {
+      if (exitedRef.current) return;
+      if (!line) {
+        advance();
+        return;
+      }
+      skipPhaseRef.current = "line";
+      el.volume = 1;
+      startVoice(line.audioUrl, `skip:${line.lineId}`, line.text, line.seconds);
+    };
+    if (!talking) {
+      el.pause();
+      afterFade();
+      return;
+    }
+    const from = el.volume;
+    const started = performance.now();
+    if (fadeTimerRef.current) window.clearInterval(fadeTimerRef.current);
+    fadeTimerRef.current = window.setInterval(() => {
+      const k = Math.min(1, (performance.now() - started) / SKIP_FADE_MS);
+      el.volume = Math.max(0, from * (1 - k));
+      if (k < 1) return;
+      if (fadeTimerRef.current) window.clearInterval(fadeTimerRef.current);
+      fadeTimerRef.current = null;
+      el.pause();
+      el.volume = from;
+      voiceBusyRef.current = false;
+      afterFade();
+    }, 30);
+  }, [segments.length, finished, skipLines, advance, startVoice, timeline]);
 
   // Tela de bloqueio / fones: Media Session.
   useEffect(() => {
@@ -325,6 +387,7 @@ export function GuidedPlayer({ session, kit, onExit }: { session: GuidedSession;
     "inline-flex size-12 items-center justify-center rounded-full bg-night/60 text-cream ring-1 ring-line transition hover:bg-wine focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose disabled:opacity-40";
   const pct = total ? Math.min(100, Math.round((elapsed / total) * 100)) : 100;
   const narratorName = session.narrator?.name ?? "A narradora";
+  const shortNotice = shortSessionNotice({ locked, totalSeconds: total, targetSeconds: session.targetSeconds, skipped: session.skipped });
 
   return (
     <dialog
@@ -449,6 +512,7 @@ export function GuidedPlayer({ session, kit, onExit }: { session: GuidedSession;
               <span>{formatDuration(elapsed)}</span>
               <span>{formatDuration(total)}</span>
             </div>
+            {shortNotice && !finished && <p className="text-center text-xs text-amber">{shortNotice}</p>}
           </div>
 
           {!finished && !expired && (
@@ -473,7 +537,20 @@ export function GuidedPlayer({ session, kit, onExit }: { session: GuidedSession;
               >
                 <Icon name={playing ? "pause" : "play"} className="size-9" />
               </button>
-              <button type="button" onClick={skip} disabled={!hasNext && segments.length <= 1} aria-label={hasNext ? "Pular para o próximo passo" : "Ir para o fim"} className={ctrl}>
+              {/* Espaço do tamanho do botão de música: mantém o play no centro. */}
+              <span aria-hidden className="size-12" />
+            </div>
+          )}
+          {!finished && !expired && (
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={skip}
+                disabled={skipping || (!hasNext && segments.length <= 1)}
+                aria-busy={skipping}
+                className="inline-flex h-12 items-center gap-2 rounded-full bg-night/60 px-5 text-sm font-medium text-cream ring-1 ring-line transition hover:bg-wine focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose disabled:opacity-40"
+              >
+                {hasNext ? "Vamos para o próximo" : "Ir para o encerramento"}
                 <Icon name="arrow-right" className="size-5" />
               </button>
             </div>

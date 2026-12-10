@@ -49,6 +49,7 @@ export default async function GuidedAdminPage() {
 
       <p className="text-xs text-muted">
         {o.linesWithoutAudio > 0 ? `${o.linesWithoutAudio} fala(s) ainda sem áudio. ` : ""}
+        {o.linesOldStyle > 0 ? `${o.linesOldStyle} fala(s) no estilo antigo — gere de novo para deixar mais natural (em cada ato ou em Falas gerais, com “Substituir as falas”). ` : ""}
         {o.linesWithStaleVoice > 0 ? `${o.linesWithStaleVoice} fala(s) com a voz antiga da narradora (renarre na aba da narradora ou na edição de cada ato). ` : ""}
       </p>
     </div>

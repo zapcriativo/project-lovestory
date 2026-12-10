@@ -89,8 +89,14 @@ export async function readFileRefs(client, scope) {
   for (const r of (await client.query("select id, image_path from public.guided_acts")).rows) {
     add("guided-media", r.image_path, `guided_acts.image_path ${r.id}`);
   }
-  for (const r of (await client.query("select id, audio_path from public.guided_lines")).rows) {
+  for (const r of (await client.query("select id, audio_path, audio_parts from public.guided_lines")).rows) {
     add("guided-media", r.audio_path, `guided_lines.audio_path ${r.id}`);
+    // Fala dividida por [playmusic]/[pausemusic]: um arquivo por parte (path nulo = parte só com a ação de música).
+    if (Array.isArray(r.audio_parts)) {
+      r.audio_parts.forEach((p, i) => {
+        if (p && typeof p.path === "string" && p.path) add("guided-media", p.path, `guided_lines.audio_parts[${i}] ${r.id}`);
+      });
+    }
   }
   for (const r of (await client.query("select id, audio_path from public.guided_music")).rows) {
     add("guided-media", r.audio_path, `guided_music.audio_path ${r.id}`);

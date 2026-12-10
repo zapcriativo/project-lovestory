@@ -23,7 +23,8 @@ let authPool: PgPool;
 
 const run = Date.now();
 const email = (n: string) => `itest-stor-${n}-${run}@entrelinhas.test`;
-const U = { free: randomUUID(), premium: randomUUID(), expired: randomUUID() };
+const U = { free: randomUUID(), premium: randomUUID(), expired: randomUUID(), admin: randomUUID() };
+const GA = { act: randomUUID() }; // ato publicado do Prazer Guiado criado só por este arquivo
 const S = { paid: randomUUID(), always: randomUUID(), monthly: randomUUID(), other: randomUUID() };
 const KINDS = ["narracao.mp3", "cena.webp", "intima.webp", "ouvir.webp", "musica.mp3"];
 const MIME: Record<string, string> = { mp3: "audio/mpeg", webp: "image/webp" };
@@ -50,6 +51,7 @@ beforeAll(async () => {
       (${S.other}, ${`itest-stor-${run}-o`}, 'o', 'published', now() - interval '3 days', false)`);
     await tx.execute(sql`insert into public.monthly_free_stories (story_id, starts_at, ends_at) values (${S.monthly}, now() - interval '1 day', now() + interval '20 days')`);
   });
+  await db.withServiceDb((tx) => tx.execute(sql`update public.profiles set role = 'admin' where id = ${U.admin}`));
   const { applyBillingEvent } = await import("@/lib/billing");
   const inDays = (d: number) => new Date(Date.now() + d * 86400_000);
   await applyBillingEvent({ userId: U.premium, provider: "fake", providerRef: "s1", status: "active", currentPeriodEnd: inDays(30), cancelAtPeriodEnd: false });
@@ -67,9 +69,12 @@ afterAll(async () => {
   await rawDeletePrefix(`covers/itest-${run}/`);
   await rawDeletePrefix(`character-avatars/itest-${run}/`);
   await rawDeletePrefix(`story-media/itest-${run}/`);
+  await rawDeletePrefix(`guided-media/linhas/itest-stor-${run}-`);
   await db.withServiceDb(async (tx) => {
     await tx.execute(sql`delete from public.monthly_free_stories`);
     await tx.execute(sql`delete from public.stories where slug like ${`itest-stor-${run}-%`}`);
+    await tx.execute(sql`delete from public.guided_lines where text like ${`itest-stor-${run}-%`}`);
+    await tx.execute(sql`delete from public.guided_acts where id = ${GA.act}`);
     for (const w of savedWindows) {
       await tx.execute(sql`insert into public.monthly_free_stories (id, story_id, starts_at, ends_at, created_by, created_at)
         values (${w.id}, ${w.story_id}, ${new Date(w.starts_at as string).toISOString()}, ${new Date(w.ends_at as string).toISOString()}, ${w.created_by ?? null}, ${new Date(w.created_at as string).toISOString()})`);
@@ -149,6 +154,7 @@ describe("(b) URLs assinadas só com acesso", () => {
     });
     const signed = await sign(U.free, S.other);
     expect([...signed.keys()].sort()).toEqual([`${S.other}/cena.webp`, `${S.other}/ouvir.webp`]);
+    // visitante = conta grátis: as mesmas imagens comuns da amostra, nada além
     // a URL assinada abre de verdade
     expect((await fetch(signed.get(`${S.other}/cena.webp`)!)).status).toBe(200);
     // o que o leitor recebe (lib/data.ts): só a amostra, com o arquivo das comuns
@@ -175,6 +181,55 @@ describe("(b) URLs assinadas só com acesso", () => {
   it("grátis do mês fora da janela volta a negar", async () => {
     await db.withServiceDb((tx) => tx.execute(sql`update public.monthly_free_stories set ends_at = now() - interval '1 second', starts_at = now() - interval '2 days' where story_id = ${S.monthly}`));
     expect((await sign(U.free, S.monthly)).size).toBe(0);
+  });
+});
+
+describe("(b2) Prazer Guiado: continuar, pular e partes (audio_parts) só para Premium/admin", () => {
+  const P = {
+    intro: `linhas/itest-stor-${run}-intro.mp3`,
+    cont: `linhas/itest-stor-${run}-continuar.mp3`,
+    skip: `linhas/itest-stor-${run}-pular.mp3`,
+    main: `linhas/itest-stor-${run}-parte-1.mp3`,
+    two: `linhas/itest-stor-${run}-parte-2.mp3`,
+    off: `linhas/itest-stor-${run}-fora-do-catalogo.mp3`,
+  };
+  const gated = [P.cont, P.skip, P.main, P.two];
+  const signG = (who: string | null, paths: string[]) => import("@/lib/guided-media").then((m) => m.signGuidedMediaFor(who, paths));
+  beforeAll(async () => {
+    for (const p of [P.intro, P.cont, P.skip, P.main, P.two, P.off]) {
+      const r = await storageMod.storage("guided-media").upload(p, Buffer.from("0123456789".repeat(30)), { contentType: "audio/mpeg", upsert: true });
+      if (r.error) throw r.error;
+    }
+    await db.withServiceDb(async (tx) => {
+      await tx.execute(sql`insert into public.guided_acts (id, slug, name, phase, category, published) values (${GA.act}, ${`itest-stor-${run}-ato`}, 'ato', 'ato', 'posicao', true)`);
+      await tx.execute(sql`insert into public.guided_lines (kind, level, text, audio_path, audio_seconds, published) values
+        ('intro', 1, ${`itest-stor-${run}-intro`}, ${P.intro}, 3, true),
+        ('continuar', 1, ${`itest-stor-${run}-continuar`}, ${P.cont}, 2, true),
+        ('pular', 1, ${`itest-stor-${run}-pular`}, ${P.skip}, 2, true)`);
+      await tx.execute(sql`insert into public.guided_lines (act_id, kind, level, text, audio_path, audio_seconds, audio_parts, published) values
+        (${GA.act}, 'incentivo', 1, ${`itest-stor-${run}-partes`}, ${P.main}, 4,
+         ${JSON.stringify([{ path: P.main, seconds: 2, music: "play", text: "Vai" }, { path: P.two, seconds: 2, music: null, text: "assim" }, { path: null, seconds: 0, music: "pause", text: "" }])}::jsonb, true)`);
+    });
+  }, 30_000);
+
+  it("visitante e conta grátis: nenhum arquivo de continuar, pular ou das partes", async () => {
+    expect((await signG(null, gated)).size).toBe(0);
+    expect((await signG(U.free, gated)).size).toBe(0);
+    expect((await signG(U.expired, gated)).size).toBe(0);
+  });
+  it("conta grátis lê só a introdução", async () => {
+    expect([...(await signG(U.free, [P.intro, ...gated])).keys()]).toEqual([P.intro]);
+  });
+  it("Premium e admin recebem continuar, pular e os arquivos de TODAS as partes", async () => {
+    expect([...(await signG(U.premium, gated)).keys()].sort()).toEqual([...gated].sort());
+    expect([...(await signG(U.admin, gated)).keys()].sort()).toEqual([...gated].sort());
+  });
+  it("caminho fora do catálogo: ninguém recebe (nem admin)", async () => {
+    for (const who of [U.free, U.premium, U.admin]) expect((await signG(who, [P.off, `linhas/itest-stor-${run}-parte-3.mp3`])).size).toBe(0);
+  });
+  it("a URL assinada de uma parte abre de verdade", async () => {
+    const url = (await signG(U.premium, [P.two])).get(P.two)!;
+    expect((await fetch(url)).status).toBe(200);
   });
 });
 

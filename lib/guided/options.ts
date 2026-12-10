@@ -56,10 +56,14 @@ export const GUIDED_PHASES = ["aquecimento", "ato"] as const;
 export type GuidedPhase = (typeof GUIDED_PHASES)[number];
 export const GUIDED_CATEGORIES = ["aquecimento", "oral", "posicao", "anal"] as const;
 export type GuidedCategory = (typeof GUIDED_CATEGORIES)[number];
-export const GUIDED_LINE_KINDS = ["intro", "instrucao", "incentivo", "brinquedo", "transicao", "final"] as const;
+export const GUIDED_LINE_KINDS = ["intro", "instrucao", "incentivo", "brinquedo", "transicao", "final", "continuar", "pular"] as const;
 export type GuidedLineKind = (typeof GUIDED_LINE_KINDS)[number];
-/** Falas do banco geral (sem ato). */
-export const GUIDED_POOL_KINDS = ["intro", "brinquedo", "transicao", "final"] as const satisfies readonly GuidedLineKind[];
+/**
+ * Falas do banco geral (sem ato). `continuar` = preenchimento curto e genérico que a narradora solta entre as falas do
+ * ato ("Continuem…", "Não parem [breath]"); `pular` = o que ela diz quando a pessoa aperta "Vamos para o próximo".
+ */
+export const GUIDED_POOL_KINDS = ["intro", "brinquedo", "transicao", "final", "continuar", "pular"] as const satisfies readonly GuidedLineKind[];
+export type GuidedPoolKind = (typeof GUIDED_POOL_KINDS)[number];
 /** Falas de cada ato. */
 export const GUIDED_ACT_KINDS = ["instrucao", "incentivo"] as const satisfies readonly GuidedLineKind[];
 
@@ -70,15 +74,41 @@ export const GUIDED_LINE_KIND_LABELS: Record<GuidedLineKind, string> = {
   brinquedo: "Brinquedo",
   transicao: "Transição",
   final: "Final",
+  continuar: "Continuar (preenchimento)",
+  pular: "Pular para o próximo",
 };
+
+/** Como a fala é entregue no TTS xAI: `auto` decide pelo tipo (ver lib/guided/speech-text.ts), `soft` embrulha em <soft>, `plain` não embrulha. */
+export const GUIDED_DELIVERIES = ["auto", "soft", "plain"] as const;
+export type GuidedDelivery = (typeof GUIDED_DELIVERIES)[number];
+
+/** Versão do estilo de texto das falas geradas: 1 = antes de dez/2026 (robótico), 2 = conversa natural, narradora presente. */
+export const GUIDED_STYLE_VERSION = 2;
+
+export type GuidedTag = { tag: string; label: string; hint: string; group: "som" | "pausa" | "musica" };
+
+/**
+ * Marcas aceitas no texto de uma fala (a legenda do editor do admin). Sons e pausas vão para o TTS xAI; as de música NÃO
+ * vão para a voz: dividem a fala em partes, e o player liga/pausa a faixa no ponto da marca.
+ */
+export const GUIDED_TAGS = [
+  { tag: "[breath]", label: "Respiração", hint: "Respiro audível, como quem se emociona vendo.", group: "som" },
+  { tag: "[sigh]", label: "Suspiro", hint: "Suspiro de prazer ou de alívio.", group: "som" },
+  { tag: "[moan]", label: "Gemido", hint: "Gemido baixinho e curto.", group: "som" },
+  { tag: "[moan_loud]", label: "Gemido alto", hint: "Gemido de prazer forte, em voz alta. Só no nível 2 e com parcimônia.", group: "som" },
+  { tag: "[moan_whisper]", label: "Gemido sussurrado", hint: "Gemido de prazer sussurrado, bem íntimo.", group: "som" },
+  { tag: "[pause]", label: "Pausa", hint: "Pausa curta (cerca de 1 s) antes de seguir.", group: "pausa" },
+  { tag: "[playmusic]", label: "Ligar a música", hint: "A fala é cortada aqui e a música começa (ou retoma de onde parou).", group: "musica" },
+  { tag: "[pausemusic]", label: "Pausar a música", hint: "A fala é cortada aqui e a música pausa com fade.", group: "musica" },
+] as const satisfies readonly GuidedTag[];
 
 /**
  * Quantas falas a IA gera por vez (decisão do plano): por ato e nível, 3 instruções + 6 incentivos; no banco geral, por
- * nível, 8 introduções, 3 transições, 3 finais e 2 falas por brinquedo.
+ * nível, 8 introduções, 3 transições, 3 finais, 2 falas por brinquedo, 12 de preenchimento (`continuar`) e 6 de pular (`pular`).
  */
 export const GUIDED_LINE_COUNTS = {
   act: { instrucao: 3, incentivo: 6 },
-  pool: { intro: 8, transicao: 3, final: 3, brinquedo: 2 },
+  pool: { intro: 8, transicao: 3, final: 3, brinquedo: 2, continuar: 12, pular: 6 },
 } as const;
 
 /** Música da sessão: aleatória entre as publicadas, nenhuma, ou uma escolhida (uuid). */

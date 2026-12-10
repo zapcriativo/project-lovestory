@@ -24,6 +24,16 @@ export function usd(value: number) {
   return `US$ ${value.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: value < 0.1 ? 3 : 2 })}`;
 }
 
+/** Complemento da mensagem de "Gerar falas": quantas a IA devolveu mas foram descartadas pelos filtros (variedade e nível). */
+export function rejectedNote(r: { rejected?: number; rejectedVariety?: number }): string {
+  const parts: string[] = [];
+  const variety = r.rejectedVariety ?? 0;
+  const level = r.rejected ?? 0;
+  if (variety) parts.push(`${variety} ${variety === 1 ? "fala descartada" : "falas descartadas"} pelo filtro de variedade (repetiam outra do lote)`);
+  if (level) parts.push(`${level} ${level === 1 ? "fala descartada" : "falas descartadas"} pelo filtro de nível (baixo calão ou termo cru no nível 1)`);
+  return parts.length ? ` ${parts.join("; ")}. Gere de novo se faltar.` : "";
+}
+
 export type Estimate = { ok: true; costUsd: number; detail?: ReactNode } | { ok: false; error: string };
 export type RunResult = { ok: true; message?: string } | { ok: false; error: string };
 

@@ -30,16 +30,25 @@ const optionsSchema = z.object({
 export type GuidedSessionInput = z.input<typeof optionsSchema>;
 
 export type GuidedSessionCue = {
-  /** Segundo dentro do segmento em que a fala começa. */
+  /** Segundo dentro do segmento em que a fala (ou a parte dela) começa. */
   at: number;
   lineId: string;
   kind: GuidedLineKind;
-  audioUrl: string;
+  /** null = parte só com a ação de música (marca no fim da fala): `seconds` é 0 e `text` vazio. */
+  audioUrl: string | null;
   /** Duração do áudio (s). */
   seconds: number;
-  /** Texto da fala (legenda), com as marcas [breath]/[sigh]/[moan]/[pause]. */
+  /** Texto da parte (legenda), SEM as marcas de música mas ainda com [breath]/[sigh]/[moan*]/[pause] (a tela limpa). */
   text: string;
+  /**
+   * Ação de música no começo deste cue: "play" liga a faixa (ou retoma de onde parou), "pause" pausa com fade. Uma fala com
+   * [playmusic]/[pausemusic] no texto vira um cue por parte, em sequência; o cue depois da marca carrega a ação.
+   */
+  music: "play" | "pause" | null;
 };
+
+/** Fala do botão "Vamos para o próximo": a tela sorteia uma e toca antes de avançar. */
+export type GuidedSkipLineOut = { lineId: string; audioUrl: string; seconds: number; text: string };
 
 export type GuidedSessionSegment = {
   kind: GuidedSegmentKind;
@@ -61,6 +70,13 @@ export type GuidedSession = {
   targetSeconds: number;
   segments: GuidedSessionSegment[];
   music: { id: string; title: string; url: string } | null;
+  /** Falas `pular` do nível, assinadas. Conta grátis: []. */
+  skipLines: GuidedSkipLineOut[];
+  /**
+   * O que ficou de fora por não estar pronto (sem imagem, instrução ou incentivo com áudio), só para aviso do admin/QA:
+   * `warmups`/`acts` = quantos passos/atos que caberiam nas escolhas; `short` = a sessão ficou bem menor que o pedido.
+   */
+  skipped: { warmups: number; acts: number; short: boolean };
   narrator: { id: string; name: string; avatarUrl: string | null; avatarAlt: string | null } | null;
   /** Quando as URLs assinadas expiram (ISO). */
   expiresAt: string;
@@ -115,11 +131,23 @@ export async function startGuidedSession(input: GuidedSessionInput): Promise<Gui
     name: s.name,
     imageUrl: s.imagePath ? (urls.get(s.imagePath) ?? null) : null,
     seconds: s.seconds,
-    cues: s.cues.flatMap((c) => {
-      const audioUrl = urls.get(c.audioPath);
-      return audioUrl ? [{ at: c.at, lineId: c.lineId, kind: c.kind, audioUrl, seconds: c.seconds, text: c.text }] : [];
+    cues: s.cues.flatMap((c): GuidedSessionCue[] => {
+      // Parte só com a ação de música (sem arquivo) segue; parte com arquivo sem URL assinada é descartada.
+      const audioUrl = c.audioPath ? (urls.get(c.audioPath) ?? null) : null;
+      if (c.audioPath && !audioUrl) return [];
+      return [{ at: c.at, lineId: c.lineId, kind: c.kind, audioUrl, seconds: c.seconds, text: c.text, music: c.music }];
     }),
   }));
+  const skipLines: GuidedSkipLineOut[] = locked
+    ? []
+    : plan.skipLines.flatMap((l) => {
+        const audioUrl = urls.get(l.audioPath);
+        return audioUrl ? [{ lineId: l.lineId, audioUrl, seconds: l.seconds, text: l.text }] : [];
+      });
+  const skipped = { warmups: plan.skipped.warmups.length, acts: plan.skipped.acts.length, short: !locked && plan.totalSeconds < plan.targetSeconds * 0.7 };
+  if (!locked && (skipped.warmups || skipped.acts || skipped.short)) {
+    console.warn(`[guided] sessão com conteúdo faltando: ${skipped.warmups} passos e ${skipped.acts} atos fora (${plan.skipped.warmups.concat(plan.skipped.acts).map((x) => `${x.name}:${x.reason}`).join(", ")}); ${plan.totalSeconds}s de ${plan.targetSeconds}s`);
+  }
   const musicUrl = plan.music?.audioPath ? urls.get(plan.music.audioPath) : undefined;
   const narratorRow = loaded.narrators.find((n) => n.id === options.narratorId) ?? loaded.narrators[0] ?? null;
 
@@ -146,6 +174,8 @@ export async function startGuidedSession(input: GuidedSessionInput): Promise<Gui
     targetSeconds: plan.targetSeconds,
     segments,
     music: plan.music && musicUrl ? { id: plan.music.id, title: plan.music.title, url: musicUrl } : null,
+    skipLines,
+    skipped,
     narrator: narratorRow
       ? { id: narratorRow.id, name: narratorRow.name, avatarUrl: characterAvatarUrl(narratorRow.avatar_path), avatarAlt: narratorRow.avatar_alt }
       : null,

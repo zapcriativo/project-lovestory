@@ -2,13 +2,22 @@
 //
 // Ordem: 1 introdução (do nível; sem ela, nenhuma) → todos os passos de aquecimento elegíveis, em ordem → atos sorteados (oral → posições → anal),
 // sem repetir, até a duração → final. Antes de cada ato vai uma fala de transição (se houver). Dentro de cada segmento:
-// a instrução no começo (0 s, ou logo depois da transição), incentivos a cada 35–60 s sem repetir o anterior, e uma
-// fala de brinquedo quando o casal tem um brinquedo que combina com o ato. O resto do tempo é só música.
+// a instrução no começo (0 s, ou logo depois da transição) e, até o fim, falas de preenchimento: com falas `continuar`
+// prontas, uma a cada 10–22 s (incentivo do ato quando há, senão `continuar`; nunca a mesma duas vezes seguidas nem as
+// últimas usadas); sem elas, só os incentivos do ato a cada 35–60 s (comportamento antigo). Uma fala de brinquedo quando o
+// casal tem um brinquedo que combina com o ato. O segmento nunca acaba antes da última fala + folga.
+//
+// Falas com marca de música ([playmusic]/[pausemusic]) vêm narradas em PARTES (um arquivo por parte): o plano emite um cue
+// por parte, em sequência, e a parte depois da marca carrega `music`. A faixa só começa quando há um `play` tocado; se
+// nenhuma fala até o primeiro cue do primeiro segmento de aquecimento (ou do primeiro ato, sem aquecimento) o traz, o plano
+// o insere nesse cue.
 //
 // O catálogo que chega aqui já passou pelo RLS (lib/actions/guided.ts lê com o papel da pessoa): sem Premium, só vêm as
-// introduções. Quem decide o acesso é o banco; esta função só monta o roteiro.
+// introduções. Quem decide o acesso é o banco; esta função só monta o roteiro. O que não está pronto (sem imagem, sem
+// instrução ou sem incentivo com áudio) fica de fora SEM derrubar a sessão e é contado em `plan.skipped`.
 
 import type { GuidedLevel, GuidedLineKind, GuidedOptions, GuidedPhase } from "@/lib/guided/options";
+import { stripMusicTags, type GuidedMusicAction } from "@/lib/guided/tags";
 
 export type CatalogAct = {
   id: string;
@@ -26,6 +35,9 @@ export type CatalogAct = {
   position: number;
 };
 
+/** Parte narrada de uma fala dividida por marca de música. `path` null = só a ação de música (marca no fim da fala). */
+export type CatalogLinePart = { path: string | null; seconds: number; music: GuidedMusicAction | null; text: string };
+
 export type CatalogLine = {
   id: string;
   actId: string | null;
@@ -35,7 +47,10 @@ export type CatalogLine = {
   text: string;
   /** Só falas COM áudio entram no plano. */
   audioPath: string | null;
+  /** Com partes, é a soma das partes faladas. */
   audioSeconds: number | null;
+  /** Fala dividida em partes por marca de música; null/ausente = um arquivo só (`audioPath`). */
+  audioParts?: readonly CatalogLinePart[] | null;
   position: number;
 };
 
@@ -44,15 +59,23 @@ export type CatalogMusic = { id: string; title: string; audioPath: string | null
 export type GuidedCatalog = { acts: readonly CatalogAct[]; lines: readonly CatalogLine[]; music: readonly CatalogMusic[] };
 
 export type GuidedCue = {
-  /** Segundo, desde o início do segmento, em que a fala começa. */
+  /** Segundo, desde o início do segmento, em que a fala (ou a parte dela) começa. */
   at: number;
   lineId: string;
   kind: GuidedLineKind;
-  /** Caminho em guided-media/ (a action troca por URL assinada). */
-  audioPath: string;
+  /** Caminho em guided-media/ (a action troca por URL assinada). null = parte só com a ação de música. */
+  audioPath: string | null;
   seconds: number;
+  /** Texto sem as marcas de música (ainda com [breath] etc.). */
   text: string;
+  /** Ação de música no começo desta parte. */
+  music: GuidedMusicAction | null;
 };
+
+/** Fala do botão "Vamos para o próximo" (a tela sorteia uma). */
+export type GuidedSkipLine = { lineId: string; audioPath: string; seconds: number; text: string };
+
+export type SkippedStep = { actId: string; name: string; reason: "no_image" | "no_instruction" | "no_incentive" };
 
 export type GuidedSegmentKind = "intro" | "aquecimento" | "ato" | "final";
 
@@ -74,13 +97,26 @@ export type GuidedPlan = {
   targetSeconds: number;
   segments: GuidedSegment[];
   music: CatalogMusic | null;
+  /** Falas `pular` prontas do nível (vazio na conta grátis). */
+  skipLines: GuidedSkipLine[];
+  /** Passos de aquecimento e atos que caberiam nas escolhas mas não estão prontos e ficaram de fora. */
+  skipped: { warmups: SkippedStep[]; acts: SkippedStep[] };
 };
 
 /** Ritmo das falas (s). */
 export const GUIDED_TIMING = {
-  /** Intervalo entre o começo de duas falas dentro do segmento. */
+  /** Intervalo entre o começo de duas falas dentro do segmento, SEM falas de preenchimento (só incentivos do ato). */
   cueGapMin: 35,
   cueGapMax: 60,
+  /** Idem, COM falas `continuar` prontas. */
+  fillGapMin: 10,
+  fillGapMax: 22,
+  /** Chance de preferir o incentivo do ato (quando há) ao `continuar` em cada vaga. */
+  incentiveShare: 0.6,
+  /** Quantas falas recentes não se repetem. */
+  recentWindow: 5,
+  /** Folga entre as partes de uma mesma fala (s). */
+  partGap: 0.3,
   /** Silêncio mínimo depois de uma fala antes da próxima. */
   afterLine: 4,
   /** Folga no fim do segmento sem fala nova. */
@@ -112,7 +148,20 @@ function shuffle<T>(list: readonly T[], rand: () => number): T[] {
 }
 
 const hasAudio = (l: CatalogLine) => Boolean(l.audioPath) && Number(l.audioSeconds) > 0;
-const lineSeconds = (l: CatalogLine) => Math.max(0.5, Number(l.audioSeconds) || 0);
+
+/** Partes da fala para o plano: as gravadas (fala dividida por música) ou uma só com o arquivo da fala. */
+function partsOf(l: CatalogLine): readonly CatalogLinePart[] {
+  if (l.audioParts?.some((p) => p.path)) return l.audioParts;
+  return [{ path: l.audioPath, seconds: Math.max(0.5, Number(l.audioSeconds) || 0), music: null, text: stripMusicTags(l.text) }];
+}
+
+/** Duração total da fala no plano: partes + folgas entre elas. */
+const lineSeconds = (l: CatalogLine) => {
+  const parts = partsOf(l);
+  return parts.reduce((s, p) => s + p.seconds, 0) + GUIDED_TIMING.partGap * (parts.length - 1);
+};
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /**
  * Sorteia falas de uma lista sem repetir a anterior: percorre uma ordem embaralhada e, quando acaba, embaralha de novo
@@ -132,8 +181,15 @@ export function linePicker(lines: readonly CatalogLine[], rand: () => number) {
   };
 }
 
-function cueOf(line: CatalogLine, at: number): GuidedCue {
-  return { at: Math.round(at * 10) / 10, lineId: line.id, kind: line.kind, audioPath: line.audioPath!, seconds: lineSeconds(line), text: line.text };
+/** Um cue por parte da fala, em sequência (`at` da parte seguinte = fim da anterior + folga). */
+function cuesOf(line: CatalogLine, at: number): GuidedCue[] {
+  const out: GuidedCue[] = [];
+  let t = at;
+  for (const part of partsOf(line)) {
+    out.push({ at: round2(t), lineId: line.id, kind: line.kind, audioPath: part.path, seconds: part.seconds, text: part.text, music: part.music });
+    t += part.seconds + GUIDED_TIMING.partGap;
+  }
+  return out;
 }
 
 /** O ato entra? Móvel compatível, nenhuma restrição excluída, brinquedo exigido escolhido. */
@@ -145,37 +201,73 @@ export function actFits(act: Pick<CatalogAct, "furniture" | "tags" | "requiredTo
 }
 
 /**
- * Preenche um segmento com falas: a primeira (instrução) em `start`, depois incentivos a cada 35–60 s e, se houver,
- * UMA fala de brinquedo no lugar do segundo incentivo. Nada começa depois de `seconds - tailQuiet`.
+ * Preenchimento `continuar`: sorteia entre as que não estão entre as últimas usadas (o histórico vale para a sessão
+ * inteira, atravessa os segmentos), então nunca repete a anterior nem as `recentWindow` últimas.
+ */
+function fillerPicker(lines: readonly CatalogLine[], rand: () => number) {
+  const used: string[] = [];
+  const pick = (): CatalogLine | null => {
+    if (!lines.length) return null;
+    const window = used.slice(-Math.min(GUIDED_TIMING.recentWindow, lines.length - 1));
+    const options = lines.filter((l) => !window.includes(l.id));
+    const pool = options.length ? options : lines;
+    return pool[Math.floor(rand() * pool.length)];
+  };
+  /** Só o que de fato entrou no plano conta como usado (uma fala sorteada que não coube não gasta a janela). */
+  const note = (line: CatalogLine) => void used.push(line.id);
+  return { pick, note };
+}
+
+/**
+ * Preenche um segmento com falas: a primeira (instrução) em `start`, depois, até o fim, uma fala a cada 10–22 s
+ * (`filler` pronto) ou a cada 35–60 s (só incentivos). Em cada vaga: o incentivo do ato (quando há, em ~60% das vezes)
+ * ou o `continuar`; UMA fala de brinquedo no lugar da segunda. Nada começa depois de `seconds - tailQuiet`, e o
+ * segmento cresce se a última fala (ou a instrução) passar disso.
  */
 function fillCues(o: {
   seconds: number;
   start: number;
   first: CatalogLine | null;
   nextIncentive: () => CatalogLine | null;
+  hasIncentives: boolean;
+  filler: ReturnType<typeof fillerPicker> | null;
   toyLine: CatalogLine | null;
   rand: () => number;
-}): GuidedCue[] {
+}): { cues: GuidedCue[]; seconds: number } {
   const cues: GuidedCue[] = [];
-  let at = o.start;
+  let lastStart = o.start;
   let prevEnd = o.start;
-  if (o.first) {
-    cues.push(cueOf(o.first, at));
-    prevEnd = at + lineSeconds(o.first);
-  }
+  const emit = (line: CatalogLine, at: number) => {
+    cues.push(...cuesOf(line, at));
+    lastStart = at;
+    prevEnd = at + lineSeconds(line);
+    if (line.kind === "continuar") o.filler?.note(line);
+  };
+  if (o.first) emit(o.first, o.start);
+
+  const gapMin = o.filler ? GUIDED_TIMING.fillGapMin : GUIDED_TIMING.cueGapMin;
+  const gapMax = o.filler ? GUIDED_TIMING.fillGapMax : GUIDED_TIMING.cueGapMax;
+  const pick = (): CatalogLine | null => {
+    if (!o.filler) return o.nextIncentive();
+    const preferAct = o.hasIncentives && o.rand() < GUIDED_TIMING.incentiveShare;
+    return (preferAct ? o.nextIncentive() : null) ?? o.filler.pick();
+  };
   let toyPending = o.toyLine;
   let slot = 0;
   for (;;) {
-    at = Math.max(at + randInt(o.rand, GUIDED_TIMING.cueGapMin, GUIDED_TIMING.cueGapMax), prevEnd + GUIDED_TIMING.afterLine);
-    const line = slot === 1 && toyPending ? toyPending : o.nextIncentive();
+    const at = Math.max(lastStart + randInt(o.rand, gapMin, gapMax), prevEnd + GUIDED_TIMING.afterLine);
+    let line = slot === 1 && toyPending ? toyPending : pick();
     if (!line) break;
-    if (at + lineSeconds(line) > o.seconds - GUIDED_TIMING.tailQuiet) break;
+    // Não coube: uma fala curta de preenchimento ainda pode caber.
+    if (at + lineSeconds(line) > o.seconds - GUIDED_TIMING.tailQuiet && o.filler) line = o.filler.pick();
+    if (!line || at + lineSeconds(line) > o.seconds - GUIDED_TIMING.tailQuiet) break;
     if (line === toyPending) toyPending = null;
-    cues.push(cueOf(line, at));
-    prevEnd = at + lineSeconds(line);
+    emit(line, at);
     slot++;
   }
-  return cues;
+  // A duração nunca é menor que o fim da última fala (da instrução, se for só ela) + folga.
+  const seconds = Math.max(o.seconds, Math.ceil(prevEnd + GUIDED_TIMING.tailQuiet));
+  return { cues, seconds };
 }
 
 /** Linhas com áudio do nível, agrupadas por ato/kind. */
@@ -188,6 +280,33 @@ function indexLines(lines: readonly CatalogLine[], level: GuidedLevel) {
 }
 
 /**
+ * Regra da música: a faixa só começa quando um cue com `music: "play"` toca. Se nenhum cue até o primeiro do primeiro
+ * segmento de aquecimento (ou do primeiro ato, se não houver aquecimento) o traz, ele recebe `play`. Um `pause` que vem
+ * ANTES de qualquer `play` não conta como início: a música não pode ficar muda a sessão inteira. Se esse primeiro cue já
+ * tinha `pause`, ele vira `play` e o `pause` segue num cue extra sem áudio logo depois (o pause continua valendo).
+ */
+function ensureMusicStart(segments: readonly GuidedSegment[]) {
+  const body = segments.find((s) => s.kind === "aquecimento") ?? segments.find((s) => s.kind === "ato");
+  if (!body) return;
+  for (const seg of segments) {
+    for (let i = 0; i < seg.cues.length; i++) {
+      const cue = seg.cues[i];
+      if (cue.music === "play") return;
+      if (seg === body) {
+        const wasPause = cue.music === "pause";
+        cue.music = "play";
+        if (wasPause) {
+          const at = round2(cue.at + cue.seconds + GUIDED_TIMING.partGap);
+          seg.cues.splice(i + 1, 0, { at, lineId: cue.lineId, kind: cue.kind, audioPath: null, seconds: 0, text: "", music: "pause" });
+        }
+        return;
+      }
+    }
+    if (seg === body) return;
+  }
+}
+
+/**
  * Monta o roteiro. `introOnly`: só a introdução (conta sem Premium). `rand` em [0, 1): passe um gerador com semente nos
  * testes. Sem nenhuma fala pronta, devolve `segments: []`.
  */
@@ -196,6 +315,7 @@ export function buildGuidedPlan(catalog: GuidedCatalog, options: GuidedOptions, 
   const target = options.minutes * 60;
   const { forAct, pool } = indexLines(catalog.lines, level);
   const segments: GuidedSegment[] = [];
+  const skipped: GuidedPlan["skipped"] = { warmups: [], acts: [] };
 
   // Música: a escolhida (se pronta), uma aleatória ou nenhuma.
   const readyMusic = catalog.music.filter((m) => m.audioPath);
@@ -216,15 +336,20 @@ export function buildGuidedPlan(catalog: GuidedCatalog, options: GuidedOptions, 
       name: "Introdução",
       imagePath: null,
       seconds: Math.ceil(lineSeconds(intro) + GUIDED_TIMING.introPad),
-      cues: [cueOf(intro, 0)],
+      cues: cuesOf(intro, 0),
     });
   }
-  if (introOnly) return finish(segments, level, target, null);
+  if (introOnly) return finish(segments, level, target, null, [], skipped);
+
+  // "Vamos para o próximo": as falas `pular` prontas (a tela sorteia uma).
+  const skipLines: GuidedSkipLine[] = pool("pular").map((l) => ({ lineId: l.id, audioPath: l.audioPath!, seconds: Math.max(0.5, Number(l.audioSeconds) || 0), text: stripMusicTags(l.text) }));
 
   const finals = pool("final");
   const finalLine = finals.length ? finals[Math.floor(rand() * finals.length)] : null;
   const finalSeconds = finalLine ? Math.ceil(lineSeconds(finalLine) + GUIDED_TIMING.finalPad) : 0;
   const nextTransition = linePicker(pool("transicao"), rand);
+  const fillers = pool("continuar");
+  const filler = fillers.length ? fillerPicker(fillers, rand) : null;
   const toyLinesByToy = new Map<string, ReturnType<typeof linePicker>>();
   const toyPicker = (toy: string) => {
     if (!toyLinesByToy.has(toy)) toyLinesByToy.set(toy, linePicker(pool("brinquedo").filter((l) => l.toy === toy), rand));
@@ -239,8 +364,22 @@ export function buildGuidedPlan(catalog: GuidedCatalog, options: GuidedOptions, 
     return null;
   };
 
-  const ready = (act: CatalogAct) => Boolean(act.imagePath) && forAct(act.id, "instrucao").length > 0;
+  // Pronto = imagem + instrução com áudio; ato também precisa de incentivo com áudio, a menos que haja `continuar` para preencher.
+  const notReady = (act: CatalogAct): SkippedStep["reason"] | null => {
+    if (!act.imagePath) return "no_image";
+    if (!forAct(act.id, "instrucao").length) return "no_instruction";
+    if (act.phase === "ato" && !filler && !forAct(act.id, "incentivo").length) return "no_incentive";
+    return null;
+  };
+  const ready = (act: CatalogAct) => notReady(act) === null;
   const fixed = segments.reduce((s, x) => s + x.seconds, 0) + finalSeconds;
+
+  // Passos e atos que caberiam nas escolhas, mas não estão prontos: ficam de fora e entram na contagem do relatório.
+  for (const act of catalog.acts) {
+    if (!actFits(act, options)) continue;
+    const reason = notReady(act);
+    if (reason) (act.phase === "aquecimento" ? skipped.warmups : skipped.acts).push({ actId: act.id, name: act.name, reason });
+  }
 
   // 2) Aquecimento: todos os passos prontos, em ordem; no máximo warmupShare do tempo.
   const warmups = catalog.acts
@@ -253,21 +392,16 @@ export function buildGuidedPlan(catalog: GuidedCatalog, options: GuidedOptions, 
   warmups.forEach((act, i) => {
     const instruction = forAct(act.id, "instrucao");
     const first = instruction[Math.floor(rand() * instruction.length)];
-    const seconds = Math.max(GUIDED_TIMING.warmupMinStep, Math.ceil(lineSeconds(first) + GUIDED_TIMING.afterLine), Math.round(warmupWanted[i] * scale));
-    segments.push({
-      kind: "aquecimento",
-      actId: act.id,
-      name: act.name,
-      imagePath: act.imagePath,
-      seconds,
-      cues: fillCues({ seconds, start: 0, first, nextIncentive: linePicker(forAct(act.id, "incentivo"), rand), toyLine: null, rand }),
-    });
+    const wanted = Math.max(GUIDED_TIMING.warmupMinStep, Math.ceil(lineSeconds(first) + GUIDED_TIMING.afterLine), Math.round(warmupWanted[i] * scale));
+    const incentives = forAct(act.id, "incentivo");
+    const filled = fillCues({ seconds: wanted, start: 0, first, nextIncentive: linePicker(incentives, rand), hasIncentives: incentives.length > 0, filler, toyLine: null, rand });
+    segments.push({ kind: "aquecimento", actId: act.id, name: act.name, imagePath: act.imagePath, seconds: filled.seconds, cues: filled.cues });
   });
 
   // 3) Atos. Primeiro ESCOLHE entre os grupos (pelo menos 1 oral e 1 posição quando há elegíveis e o tempo dá; anal,
   // se não excluído, logo depois; o resto embaralhado) e só depois ORDENA oral → posições → anal. Escolher já na ordem
   // dos grupos fazia sessões curtas terem só orais.
-  const eligible = catalog.acts.filter((a) => a.phase === "ato" && actFits(a, options) && ready(a) && forAct(a.id, "incentivo").length > 0);
+  const eligible = catalog.acts.filter((a) => a.phase === "ato" && actFits(a, options) && ready(a));
   const groupRank = (c: string) => {
     const i = CATEGORY_ORDER.indexOf(c);
     return i < 0 ? CATEGORY_ORDER.length : i;
@@ -292,7 +426,7 @@ export function buildGuidedPlan(catalog: GuidedCatalog, options: GuidedOptions, 
     picked.push({ act, body });
     remaining -= body + lead;
   }
-  // Poucos atos para a duração: estica cada um até o máximo dele (mais incentivos, mais música).
+  // Poucos atos para a duração: estica cada um até o máximo dele (mais falas, mais música).
   for (const c of picked) {
     if (remaining <= 0) break;
     const add = Math.min(Math.max(0, c.act.maxSeconds - c.body), remaining);
@@ -304,28 +438,29 @@ export function buildGuidedPlan(catalog: GuidedCatalog, options: GuidedOptions, 
   ordered.forEach(({ act, body }, idx) => {
     const transition = hasWarmup || idx > 0 ? nextTransition() : null;
     const lead = transition ? Math.ceil(lineSeconds(transition) + GUIDED_TIMING.afterTransition) : 0;
-    const seconds = body + lead;
     const instruction = forAct(act.id, "instrucao");
     const first = instruction[Math.floor(rand() * instruction.length)];
     const cues: GuidedCue[] = [];
     let start = 0;
     if (transition) {
-      cues.push(cueOf(transition, 0));
+      cues.push(...cuesOf(transition, 0));
       start = lineSeconds(transition) + GUIDED_TIMING.afterTransition;
     }
-    cues.push(...fillCues({ seconds, start, first, nextIncentive: linePicker(forAct(act.id, "incentivo"), rand), toyLine: toyLineFor(act), rand }));
-    segments.push({ kind: "ato", actId: act.id, name: act.name, imagePath: act.imagePath, seconds, cues });
+    const incentives = forAct(act.id, "incentivo");
+    const filled = fillCues({ seconds: body + lead, start, first, nextIncentive: linePicker(incentives, rand), hasIncentives: incentives.length > 0, filler, toyLine: toyLineFor(act), rand });
+    segments.push({ kind: "ato", actId: act.id, name: act.name, imagePath: act.imagePath, seconds: filled.seconds, cues: [...cues, ...filled.cues] });
   });
 
   // 4) Final.
   if (finalLine) {
-    segments.push({ kind: "final", actId: null, name: "Final", imagePath: null, seconds: finalSeconds, cues: [cueOf(finalLine, 0)] });
+    segments.push({ kind: "final", actId: null, name: "Final", imagePath: null, seconds: finalSeconds, cues: cuesOf(finalLine, 0) });
   }
-  return finish(segments, level, target, music);
+  if (music) ensureMusicStart(segments);
+  return finish(segments, level, target, music, skipLines, skipped);
 }
 
-function finish(segments: GuidedSegment[], level: GuidedLevel, target: number, music: CatalogMusic | null): GuidedPlan {
-  return { level, totalSeconds: segments.reduce((s, x) => s + x.seconds, 0), targetSeconds: target, segments, music };
+function finish(segments: GuidedSegment[], level: GuidedLevel, target: number, music: CatalogMusic | null, skipLines: GuidedSkipLine[], skipped: GuidedPlan["skipped"]): GuidedPlan {
+  return { level, totalSeconds: segments.reduce((s, x) => s + x.seconds, 0), targetSeconds: target, segments, music, skipLines, skipped };
 }
 
 /** Todos os caminhos de arquivo do plano (para assinar de uma vez). */
@@ -333,8 +468,9 @@ export function planMediaPaths(plan: GuidedPlan): string[] {
   const paths = new Set<string>();
   for (const s of plan.segments) {
     if (s.imagePath) paths.add(s.imagePath);
-    for (const c of s.cues) paths.add(c.audioPath);
+    for (const c of s.cues) if (c.audioPath) paths.add(c.audioPath);
   }
+  for (const l of plan.skipLines) paths.add(l.audioPath);
   if (plan.music?.audioPath) paths.add(plan.music.audioPath);
   return [...paths];
 }
@@ -356,12 +492,14 @@ export function actReadiness(act: Pick<CatalogAct, "id" | "imagePath" | "phase">
   const mine = lines.filter((l) => l.actId === act.id && l.level === level);
   const instructions = mine.filter((l) => l.kind === "instrucao");
   const incentives = mine.filter((l) => l.kind === "incentivo");
+  // Preenchimento do banco geral substitui os incentivos do ato.
+  const fillers = lines.some((l) => !l.actId && l.level === level && l.kind === "continuar" && hasAudio(l));
   return {
     instructions: instructions.length,
     incentives: incentives.length,
     withAudio: mine.filter(hasAudio).length,
     total: mine.length,
-    /** Entra na sessão (com imagem, instrução e, nos atos, incentivo com áudio). Publicação é à parte. */
-    ready: Boolean(act.imagePath) && instructions.some(hasAudio) && (act.phase === "aquecimento" || incentives.some(hasAudio)),
+    /** Entra na sessão (com imagem, instrução e, nos atos, incentivo com áudio ou preenchimento `continuar`). Publicação é à parte. */
+    ready: Boolean(act.imagePath) && instructions.some(hasAudio) && (act.phase === "aquecimento" || incentives.some(hasAudio) || fillers),
   };
 }

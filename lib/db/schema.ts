@@ -391,15 +391,27 @@ export const guided_acts = pgTable("guided_acts", {
 export const guided_lines = pgTable("guided_lines", {
   id: uuid("id").defaultRandom().primaryKey().notNull(),
   act_id: uuid("act_id"),
-  /** 'intro' | 'instrucao' | 'incentivo' | 'brinquedo' | 'transicao' | 'final'. */
-  kind: text("kind").$type<"intro" | "instrucao" | "incentivo" | "brinquedo" | "transicao" | "final">().notNull(),
+  /**
+   * 'intro' | 'instrucao' | 'incentivo' | 'brinquedo' | 'transicao' | 'final' | 'continuar' | 'pular' (as duas últimas, do
+   * banco geral, vêm da migration 20261229000000).
+   */
+  kind: text("kind").$type<"intro" | "instrucao" | "incentivo" | "brinquedo" | "transicao" | "final" | "continuar" | "pular">().notNull(),
   level: smallint("level").$type<1 | 2>().notNull(),
   toy: text("toy"),
   text: text("text").notNull(),
   audio_path: text("audio_path"),
   /** numeric(6,2): string. */
   audio_seconds: numeric("audio_seconds", { precision: 6, scale: 2 }),
+  /**
+   * Fala com marca de música ([playmusic]/[pausemusic]): uma entrada por parte, `{ path, seconds, music, text }` (`path` null =
+   * parte final só com a ação). `audio_path`/`audio_seconds` = primeira parte falada / soma. null = um arquivo só.
+   */
+  audio_parts: jsonb("audio_parts").$type<{ path: string | null; seconds: number; music: "play" | "pause" | null; text: string }[] | null>(),
   voice: text("voice"),
+  /** 'auto' | 'soft' | 'plain': como o TTS xAI entrega a fala (auto decide pelo tipo). */
+  delivery: text("delivery").$type<"auto" | "soft" | "plain">().default("auto").notNull(),
+  /** Versão do estilo do texto: 1 = antes de dez/2026 (robótico), 2 = conversa natural. */
+  style_version: smallint("style_version").default(1).notNull(),
   published: boolean("published").default(false).notNull(),
   position: integer("position").default(0).notNull(),
   created_at: tstz("created_at").default(now).notNull(),

@@ -130,6 +130,19 @@ describe("filtro do nível 1", () => {
       expect(violatesGuidedLevel(ok, 1)).toBe(false);
     }
   });
+  it("termos crus novos: boquete, mamar/mamada, bunda, goza*, xana, tesão, gostosa", () => {
+    for (const bad of ["Faz um boquete nele.", "Vai mamar devagar.", "Que mamada boa.", "Segure a bunda dela.", "Goza pra mim.", "Quando você gozar, avise.", "Ele está gozando.", "A xana dela.", "Que TESÃO ver vocês.", "Ela está gostosa assim.", "Que gostosinha."]) {
+      expect(violatesGuidedLevel(bad, 1), bad).toBe(true);
+    }
+  });
+  it("'rola' e 'mete' só barram no sentido cru; o resto do português passa", () => {
+    for (const bad of ["Pegue a rola dele.", "Sua rola está dura.", "Mete nela devagar.", "Mete fundo.", "Mete tudo.", "Mete com força.", "Ele meteu fundo.", "Está metendo nela."]) {
+      expect(violatesGuidedLevel(bad, 1), bad).toBe(true);
+    }
+    for (const ok of ["Agora rola por cima dele, bem devagar.", "Deixa rolar, sem pressa.", "Ela se mete com carinho no abraço.", "Metade do caminho.", "Gostoso de ver vocês juntinhos.", "A mama é delicada, toque com carinho.", "Respire, que o clima rola sozinho."]) {
+      expect(violatesGuidedLevel(ok, 1), ok).toBe(false);
+    }
+  });
   it("nível 2 nunca é filtrado; filterGuidedLevel separa as aceitas das descartadas", () => {
     expect(violatesGuidedLevel("Chupa ela devagar.", 2)).toBe(false);
     const lines = [{ text: "Encaixem devagar." }, { text: "Mete fundo." }, { text: "Isso, assim." }];

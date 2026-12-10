@@ -73,7 +73,7 @@ export type { ReaderIntimateImage };
 import { couplesOfMembers, storyIdsByCharacter } from "@/lib/character-stories";
 import { locateInSeries, numberVisibleParts } from "@/lib/series";
 import { signGuidedMediaFor } from "@/lib/guided-media";
-import { loadDefaultNarrator, loadGuidedNarrators, toCatalogAct, toCatalogLine } from "@/lib/guided/catalog";
+import { loadDefaultNarrator, loadGuidedNarrators, parseAudioParts, toCatalogAct, toCatalogLine } from "@/lib/guided/catalog";
 import { actFits, actReadiness } from "@/lib/guided/session";
 import {
   DEFAULT_GUIDED_OPTIONS,
@@ -81,9 +81,12 @@ import {
   GUIDED_DURATIONS,
   GUIDED_FURNITURE,
   GUIDED_LEVELS,
+  GUIDED_POOL_KINDS,
   GUIDED_RESTRICTIONS,
+  GUIDED_STYLE_VERSION,
   GUIDED_TOYS,
   type GuidedLevel,
+  type GuidedPoolKind,
 } from "@/lib/guided/options";
 
 export type StoryRow = InferSelectViewModel<typeof story_catalog>;
@@ -2120,15 +2123,27 @@ export type GuidedAdminLine = {
   text: string;
   published: boolean;
   position: number;
+  /** Áudio para o admin escutar: o da fala inteira ou, com marca de música, o da 1ª parte falada. */
   audioUrl: string | null;
+  /** Duração total (soma das partes faladas). */
   audioSeconds: number | null;
+  /** Fala dividida por [playmusic]/[pausemusic]: uma entrada por parte (URL assinada); null = um arquivo só. */
+  audioParts: { audioUrl: string | null; seconds: number; music: "play" | "pause" | null; text: string }[] | null;
   voice: string | null;
   /** Áudio gravado com outra voz que não a da narradora padrão atual. */
   staleVoice: boolean;
+  /** Como o TTS entrega a fala: "auto" (pelo tipo), "soft" ou "plain". */
+  delivery: "auto" | "soft" | "plain";
+  /** Versão do estilo do texto: 1 = antes do estilo de conversa natural (regerar), 2 = atual (GUIDED_STYLE_VERSION). */
+  styleVersion: number;
 };
 
 async function adminLines(adminId: string, rows: InferSelectModel<typeof guided_lines>[], narratorVoice: string | null): Promise<GuidedAdminLine[]> {
-  const urls = await signGuidedMediaFor(adminId, rows.flatMap((r) => (r.audio_path ? [r.audio_path] : [])));
+  const partsOf = (r: InferSelectModel<typeof guided_lines>) => parseAudioParts(r.audio_parts);
+  const urls = await signGuidedMediaFor(
+    adminId,
+    rows.flatMap((r) => [...(r.audio_path ? [r.audio_path] : []), ...(partsOf(r)?.flatMap((p) => (p.path ? [p.path] : [])) ?? [])]),
+  );
   return rows.map((r) => ({
     id: r.id,
     actId: r.act_id,
@@ -2140,8 +2155,11 @@ async function adminLines(adminId: string, rows: InferSelectModel<typeof guided_
     position: r.position,
     audioUrl: r.audio_path ? (urls.get(r.audio_path) ?? null) : null,
     audioSeconds: r.audio_seconds === null ? null : Number(r.audio_seconds),
+    audioParts: partsOf(r)?.map((p) => ({ audioUrl: p.path ? (urls.get(p.path) ?? null) : null, seconds: p.seconds, music: p.music, text: p.text })) ?? null,
     voice: r.voice,
     staleVoice: Boolean(r.audio_path && narratorVoice && r.voice !== narratorVoice),
+    delivery: r.delivery,
+    styleVersion: r.style_version,
   }));
 }
 
@@ -2167,15 +2185,25 @@ export async function getGuidedAdminOverview() {
   const levelStatus = (act: InferSelectModel<typeof guided_acts>, level: GuidedLevel) => {
     const r = actReadiness(toCatalogAct(act), lines, level);
     const published = data.lines.filter((l) => l.act_id === act.id && l.level === level && l.published).length;
-    return { ...r, published };
+    // Falas do ato geradas antes do estilo de conversa natural (o admin as regera com "Gerar falas", substituindo).
+    const oldStyle = data.lines.filter((l) => l.act_id === act.id && l.level === level && l.style_version < GUIDED_STYLE_VERSION).length;
+    return { ...r, published, oldStyle };
   };
   const poolStatus = (level: GuidedLevel) =>
     Object.fromEntries(
-      (["intro", "transicao", "final", "brinquedo"] as const).map((kind) => {
+      GUIDED_POOL_KINDS.map((kind) => {
         const mine = data.lines.filter((l) => !l.act_id && l.level === level && l.kind === kind);
-        return [kind, { total: mine.length, withAudio: mine.filter((l) => l.audio_path).length, published: mine.filter((l) => l.published).length }];
+        return [
+          kind,
+          {
+            total: mine.length,
+            withAudio: mine.filter((l) => l.audio_path).length,
+            published: mine.filter((l) => l.published).length,
+            oldStyle: mine.filter((l) => l.style_version < GUIDED_STYLE_VERSION).length,
+          },
+        ];
       }),
-    ) as Record<"intro" | "transicao" | "final" | "brinquedo", { total: number; withAudio: number; published: number }>;
+    ) as Record<GuidedPoolKind, { total: number; withAudio: number; published: number; oldStyle: number }>;
   const voice = data.narrator?.voice ?? null;
   return {
     acts: data.acts.map((a) => ({
@@ -2208,6 +2236,9 @@ export async function getGuidedAdminOverview() {
     narrators: data.narrators.map((n) => ({ ...n, speed: Number(n.speed), avatarUrl: characterAvatarUrl(n.avatar_path) })),
     linesWithoutAudio: data.lines.filter((l) => !l.audio_path).length,
     linesWithStaleVoice: data.lines.filter((l) => l.audio_path && voice && l.voice !== voice).length,
+    /** Falas geradas antes do estilo de conversa natural (style_version < GUIDED_STYLE_VERSION): vale regerar. */
+    linesOldStyle: data.lines.filter((l) => l.style_version < GUIDED_STYLE_VERSION).length,
+    styleVersion: GUIDED_STYLE_VERSION,
   };
 }
 

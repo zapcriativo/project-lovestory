@@ -2,7 +2,7 @@ import "server-only";
 import { asc, eq, isNotNull } from "drizzle-orm";
 import type { Tx } from "@/lib/db/client";
 import { guided_acts, guided_lines, guided_music, guided_narrators } from "@/lib/db/schema";
-import type { CatalogAct, CatalogLine, CatalogMusic, GuidedCatalog } from "@/lib/guided/session";
+import type { CatalogAct, CatalogLine, CatalogLinePart, CatalogMusic, GuidedCatalog } from "@/lib/guided/session";
 
 // Leitura do catálogo do Prazer Guiado DENTRO de uma transação com o papel da pessoa (withViewer): o RLS decide o que
 // volta (sem Premium, só as introduções entre as falas). Aqui só filtramos o que está publicado (o admin, que enxerga
@@ -29,6 +29,21 @@ export function toCatalogAct(a: ActRow): CatalogAct {
   };
 }
 
+/** `audio_parts` do banco (jsonb) com o formato conferido: partes inválidas viram "sem partes" (a fala usa o arquivo único). */
+export function parseAudioParts(raw: unknown): CatalogLinePart[] | null {
+  if (!Array.isArray(raw) || !raw.length) return null;
+  const parts: CatalogLinePart[] = [];
+  for (const p of raw as Record<string, unknown>[]) {
+    if (!p || typeof p !== "object") return null;
+    const path = typeof p.path === "string" && p.path ? p.path : null;
+    const seconds = Number(p.seconds);
+    const music = p.music === "play" || p.music === "pause" ? p.music : null;
+    if (!Number.isFinite(seconds) || seconds < 0 || (!path && !music)) return null;
+    parts.push({ path, seconds, music, text: typeof p.text === "string" ? p.text : "" });
+  }
+  return parts;
+}
+
 export function toCatalogLine(l: LineRow): CatalogLine {
   return {
     id: l.id,
@@ -39,6 +54,7 @@ export function toCatalogLine(l: LineRow): CatalogLine {
     text: l.text,
     audioPath: l.audio_path,
     audioSeconds: l.audio_seconds === null ? null : Number(l.audio_seconds),
+    audioParts: parseAudioParts(l.audio_parts),
     position: l.position,
   };
 }

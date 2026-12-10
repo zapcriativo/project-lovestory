@@ -19,22 +19,31 @@ import { buildGuidedMusicPrompt } from "@/lib/guided/music";
 import {
   FURNITURE_IDS,
   GUIDED_CATEGORIES,
+  GUIDED_DELIVERIES,
   GUIDED_LINE_KINDS,
   GUIDED_PHASES,
+  GUIDED_POOL_KINDS,
+  GUIDED_STYLE_VERSION,
   RESTRICTION_IDS,
   TOY_IDS,
+  type GuidedDelivery,
   type GuidedLevel,
   type GuidedLineKind,
+  type GuidedPoolKind,
 } from "@/lib/guided/options";
-import { buildGuidedActLinesPrompt, buildGuidedPoolLinesPrompt, filterGuidedLevel, normalizeGuidedLine, parseGuidedActLines, parseGuidedPoolLines } from "@/lib/guided/prompts";
-import { GUIDED_MEDIA_BUCKET, narrateGuidedLineAudio } from "@/lib/guided/speech";
+import { buildGuidedActLinesPrompt, buildGuidedPoolLinesPrompt, filterGuidedLevel, normalizeGuidedLine, parseGuidedActLines, parseGuidedPoolLines, resolveGuidedLineEdit } from "@/lib/guided/prompts";
+import { GUIDED_MEDIA_BUCKET, narrateGuidedLineAudio, spentCostOf, withSpentCost } from "@/lib/guided/speech";
 import { guidedTtsText } from "@/lib/guided/speech-text";
+import { parseAudioParts } from "@/lib/guided/catalog";
+import { filterGuidedVariety } from "@/lib/guided/variety";
 import {
   guidedActImageCostUsd,
   guidedAvatarCostUsd,
   guidedLinesCostUsd,
   guidedLinesPerCall,
+  guidedNarrationRequests,
   guidedMusicTrackCostUsd,
+  GUIDED_AVG_SHORT_LINE_CHARS,
   guidedNarrationCostUsd,
   guidedNarrationGuessUsd,
 } from "@/lib/guided/estimate";
@@ -57,7 +66,8 @@ import {
 // admin escrever). Conteúdo gerado nasce RASCUNHO (published = false): o admin revisa e publica.
 // Nenhuma transação fica aberta durante chamadas à Venice ou ao S3.
 
-export type GuidedAdminResult<T = object> = ({ ok: true } & T) | { ok: false; error: string };
+/** `costUsd` na falha: o que a Venice já cobrou antes do erro (narração que falhou no meio), para o admin ver o gasto. */
+export type GuidedAdminResult<T = object> = ({ ok: true } & T) | { ok: false; error: string; costUsd?: number };
 
 const PATHS = ["/admin/prazer-guiado", "/prazer-guiado"];
 const revalidate = () => PATHS.forEach((p) => revalidatePath(p, "layout"));
@@ -66,6 +76,14 @@ const bucket = () => storage(GUIDED_MEDIA_BUCKET);
 const removeFiles = async (paths: (string | null | undefined)[]) => {
   const list = paths.filter((p): p is string => Boolean(p));
   if (list.length) await bucket().remove(list);
+};
+
+/** Todos os arquivos de áudio de uma fala: o principal e os das partes (fala dividida por marca de música). */
+const lineFiles = (l: { audio: string | null; parts?: unknown }): string[] => {
+  const files = new Set<string>();
+  if (l.audio) files.add(l.audio);
+  for (const p of parseAudioParts(l.parts) ?? []) if (p.path) files.add(p.path);
+  return [...files];
 };
 
 const level = z.union([z.literal(1), z.literal(2)]);
@@ -178,9 +196,9 @@ export async function deleteGuidedAct(actId: string): Promise<GuidedAdminResult>
   const files = await withViewer(admin.id, async (tx) => {
     const [act] = await tx.select({ image: guided_acts.image_path }).from(guided_acts).where(eq(guided_acts.id, id.data)).limit(1);
     if (!act) return null;
-    const audios = await tx.select({ path: guided_lines.audio_path }).from(guided_lines).where(eq(guided_lines.act_id, id.data));
+    const audios = await tx.select({ path: guided_lines.audio_path, parts: guided_lines.audio_parts }).from(guided_lines).where(eq(guided_lines.act_id, id.data));
     await tx.delete(guided_acts).where(eq(guided_acts.id, id.data));
-    return [act.image, ...audios.map((a) => a.path)];
+    return [act.image, ...audios.flatMap((a) => lineFiles({ audio: a.path, parts: a.parts }))];
   });
   if (!files) return { ok: false, error: "Ato não encontrado." };
   await removeFiles(files);
@@ -202,7 +220,7 @@ export async function reorderGuidedActs(actIds: string[]): Promise<GuidedAdminRe
 
 // --- Falas -----------------------------------------------------------------------------------
 
-const POOL_KINDS = new Set<GuidedLineKind>(["intro", "brinquedo", "transicao", "final"]);
+const POOL_KINDS = new Set<GuidedLineKind>(GUIDED_POOL_KINDS);
 
 const lineSchema = z
   .object({
@@ -212,17 +230,21 @@ const lineSchema = z
     level,
     toy: enumOf(TOY_IDS).nullish(),
     text: z.string().max(2000),
+    /** Como o TTS xAI entrega a fala: auto (pelo tipo), soft (<soft>) ou plain (sem embrulho). Só vale na próxima narração. */
+    delivery: enumOf(GUIDED_DELIVERIES).optional(),
     published: z.boolean().optional(),
     position: z.number().int().min(-100000).max(100000).optional(),
   })
-  .refine((v) => POOL_KINDS.has(v.kind as GuidedLineKind) === !v.actId, { message: "Instrução e incentivo são de um ato; introdução, transição, final e brinquedo são gerais." })
+  .refine((v) => POOL_KINDS.has(v.kind as GuidedLineKind) === !v.actId, { message: "Instrução e incentivo são de um ato; introdução, transição, final, brinquedo, continuar e pular são gerais." })
   .refine((v) => (v.kind === "brinquedo") === Boolean(v.toy), { message: "Fala de brinquedo precisa do brinquedo (e só ela)." });
 
 export type GuidedLineInput = z.input<typeof lineSchema>;
 
 /**
- * Cria/edita uma fala. O texto é limpo (marcas aceitas: [breath] [sigh] [moan] [pause]). Mudou o texto: o áudio antigo é
- * descartado (o banco limpa o caminho e o arquivo é apagado) e a fala precisa ser narrada de novo.
+ * Cria/edita uma fala. O texto é limpo (marcas aceitas: GUIDED_TAGS em lib/guided/options.ts: [breath] [sigh] [moan]
+ * [moan_loud] [moan_whisper] [pause] [playmusic] [pausemusic]). Mudou o texto: o áudio antigo (e as partes) é descartado (o
+ * banco limpa os caminhos e os arquivos são apagados) e a fala precisa ser narrada de novo. `delivery` não apaga o áudio:
+ * vale na próxima narração.
  */
 export async function saveGuidedLine(input: GuidedLineInput): Promise<GuidedAdminResult<{ id: string; text: string; audioCleared: boolean }>> {
   const admin = await requireAdmin();
@@ -230,13 +252,16 @@ export async function saveGuidedLine(input: GuidedLineInput): Promise<GuidedAdmi
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Confira a fala." };
   const v = parsed.data;
   const kind = v.kind as GuidedLineKind;
-  const text = normalizeGuidedLine(v.text, kind);
-  if (!text) return { ok: false, error: "A fala ficou vazia." };
+  const newText = v.id ? null : normalizeGuidedLine(v.text, kind);
+  if (!v.id && !newText) return { ok: false, error: "A fala ficou vazia." };
   try {
     const out = await withViewer(admin.id, async (tx) => {
       if (v.id) {
-        const [old] = await tx.select({ text: guided_lines.text, audio: guided_lines.audio_path }).from(guided_lines).where(eq(guided_lines.id, v.id)).limit(1);
+        const [old] = await tx.select({ text: guided_lines.text, audio: guided_lines.audio_path, parts: guided_lines.audio_parts }).from(guided_lines).where(eq(guided_lines.id, v.id)).limit(1);
         if (!old) throw new Error("not_found");
+        // Texto igual ao gravado (bruto): não renormaliza nem mexe no áudio (só publicar/despublicar, mudar posição...).
+        const edit = resolveGuidedLineEdit(v.text, old.text, kind);
+        if (!edit) throw new Error("empty");
         await tx
           .update(guided_lines)
           .set({
@@ -244,13 +269,14 @@ export async function saveGuidedLine(input: GuidedLineInput): Promise<GuidedAdmi
             kind,
             level: v.level,
             toy: v.toy ?? null,
-            text,
+            ...(edit.changed ? { text: edit.text } : {}),
+            ...(v.delivery !== undefined ? { delivery: v.delivery as GuidedDelivery } : {}),
             ...(v.published !== undefined ? { published: v.published } : {}),
             ...(v.position !== undefined ? { position: v.position } : {}),
           })
           .where(eq(guided_lines.id, v.id));
-        const cleared = old.text !== text && Boolean(old.audio);
-        return { id: v.id, stale: cleared ? old.audio : null };
+        const cleared = edit.changed && Boolean(old.audio);
+        return { id: v.id, text: edit.text, stale: cleared ? lineFiles({ audio: old.audio, parts: old.parts }) : [] };
       }
       const [{ max }] = await tx
         .select({ max: sql<number>`coalesce(max(${guided_lines.position}), 0)::int` })
@@ -258,15 +284,26 @@ export async function saveGuidedLine(input: GuidedLineInput): Promise<GuidedAdmi
         .where(v.actId ? eq(guided_lines.act_id, v.actId) : isNull(guided_lines.act_id));
       const [row] = await tx
         .insert(guided_lines)
-        .values({ act_id: v.actId ?? null, kind, level: v.level, toy: v.toy ?? null, text, published: v.published ?? false, position: v.position ?? Number(max) + 10 })
+        .values({
+          act_id: v.actId ?? null,
+          kind,
+          level: v.level,
+          toy: v.toy ?? null,
+          text: newText!,
+          delivery: (v.delivery ?? "auto") as GuidedDelivery,
+          style_version: GUIDED_STYLE_VERSION,
+          published: v.published ?? false,
+          position: v.position ?? Number(max) + 10,
+        })
         .returning({ id: guided_lines.id });
-      return { id: row.id, stale: null as string | null };
+      return { id: row.id, text: newText!, stale: [] as string[] };
     });
-    await removeFiles([out.stale]);
+    await removeFiles(out.stale);
     revalidate();
-    return { ok: true, id: out.id, text, audioCleared: Boolean(out.stale) };
+    return { ok: true, id: out.id, text: out.text, audioCleared: out.stale.length > 0 };
   } catch (e) {
     if (e instanceof Error && e.message === "not_found") return { ok: false, error: "Fala não encontrada." };
+    if (e instanceof Error && e.message === "empty") return { ok: false, error: "A fala ficou vazia." };
     if (pgErrorCode(e) === "23503") return { ok: false, error: "Ato não encontrado." };
     return { ok: false, error: "Não foi possível salvar a fala." };
   }
@@ -276,9 +313,9 @@ export async function deleteGuidedLine(lineId: string): Promise<GuidedAdminResul
   const admin = await requireAdmin();
   const id = z.uuid().safeParse(lineId);
   if (!id.success) return { ok: false, error: "Fala inválida." };
-  const deleted = await withViewer(admin.id, (tx) => tx.delete(guided_lines).where(eq(guided_lines.id, id.data)).returning({ audio: guided_lines.audio_path }));
+  const deleted = await withViewer(admin.id, (tx) => tx.delete(guided_lines).where(eq(guided_lines.id, id.data)).returning({ audio: guided_lines.audio_path, parts: guided_lines.audio_parts }));
   if (!deleted.length) return { ok: false, error: "Fala não encontrada." };
-  await removeFiles([deleted[0].audio]);
+  await removeFiles(lineFiles({ audio: deleted[0].audio, parts: deleted[0].parts }));
   revalidate();
   return { ok: true };
 }
@@ -294,49 +331,68 @@ export async function reorderGuidedLines(lineIds: string[]): Promise<GuidedAdmin
   return { ok: true };
 }
 
-const scopeWhere = (s: string, lvl?: GuidedLevel): SQL | undefined =>
-  and(s === "pool" ? isNull(guided_lines.act_id) : eq(guided_lines.act_id, s), lvl ? eq(guided_lines.level, lvl) : undefined);
+const scopeWhere = (s: string, lvl?: GuidedLevel, kind?: GuidedPoolKind): SQL | undefined =>
+  and(
+    s === "pool" ? isNull(guided_lines.act_id) : eq(guided_lines.act_id, s),
+    lvl ? eq(guided_lines.level, lvl) : undefined,
+    kind && s === "pool" ? eq(guided_lines.kind, kind) : undefined,
+  );
 
-/** Publica/despublica todas as falas de um escopo (`"pool"` = banco geral, ou o id do ato), opcionalmente de um nível. */
-export async function setGuidedLinesPublished(input: { scope: string; level?: 1 | 2; published: boolean }): Promise<GuidedAdminResult<{ count: number }>> {
+/** `kind` só vale no banco geral (`scope: "pool"`): restringe a um tipo de fala (ex.: só `continuar`). */
+const poolKind = z.enum(GUIDED_POOL_KINDS);
+
+/**
+ * Publica/despublica todas as falas de um escopo (`"pool"` = banco geral, ou o id do ato), opcionalmente de um nível e,
+ * no banco geral, de um tipo (`kind`, ex.: `"continuar"` ou `"pular"`).
+ */
+export async function setGuidedLinesPublished(input: { scope: string; level?: 1 | 2; kind?: GuidedPoolKind; published: boolean }): Promise<GuidedAdminResult<{ count: number }>> {
   const admin = await requireAdmin();
-  const parsed = z.object({ scope, level: level.optional(), published: z.boolean() }).safeParse(input);
+  const parsed = z.object({ scope, level: level.optional(), kind: poolKind.optional(), published: z.boolean() }).safeParse(input);
   if (!parsed.success) return { ok: false, error: "Escopo inválido." };
   const rows = await withViewer(admin.id, (tx) =>
-    tx.update(guided_lines).set({ published: parsed.data.published }).where(scopeWhere(parsed.data.scope, parsed.data.level)).returning({ id: guided_lines.id }),
+    tx
+      .update(guided_lines)
+      .set({ published: parsed.data.published })
+      .where(scopeWhere(parsed.data.scope, parsed.data.level, parsed.data.kind))
+      .returning({ id: guided_lines.id }),
   );
   revalidate();
   return { ok: true, count: rows.length };
 }
 
 /** Custo de referência de "Gerar falas" (uma chamada de texto) e de narrar o que ela cria. Não chama a Venice. */
-export async function estimateGuidedLines(input: { scope: string }): Promise<GuidedAdminResult<{ textUsd: number; lines: number; narrationUsd: number; totalUsd: number }>> {
+export async function estimateGuidedLines(input: { scope: string; kind?: GuidedPoolKind }): Promise<GuidedAdminResult<{ textUsd: number; lines: number; narrationUsd: number; totalUsd: number }>> {
   const admin = await requireAdmin();
   const parsed = scope.safeParse(input?.scope);
-  if (!parsed.success) return { ok: false, error: "Escopo inválido." };
-  const kind = parsed.data === "pool" ? "pool" : "act";
+  const kindParsed = poolKind.optional().safeParse(input?.kind);
+  if (!parsed.success || !kindParsed.success) return { ok: false, error: "Escopo inválido." };
+  const target = parsed.data === "pool" ? "pool" : "act";
+  const only = target === "pool" ? kindParsed.data : undefined;
   const model = (await withViewer(admin.id, loadDefaultNarrator))?.tts_model ?? "tts-xai-v1";
-  const lines = guidedLinesPerCall(kind);
-  const textUsd = guidedLinesCostUsd(kind);
-  const narrationUsd = guidedNarrationGuessUsd(lines, model);
+  const lines = guidedLinesPerCall(target, only);
+  const textUsd = guidedLinesCostUsd(target, only);
+  const narrationUsd = guidedNarrationGuessUsd(lines, model, only === "continuar" || only === "pular" ? GUIDED_AVG_SHORT_LINE_CHARS : undefined);
   return { ok: true, textUsd, lines, narrationUsd, totalUsd: textUsd + narrationUsd };
 }
 
 /**
- * Gera com IA as falas de um escopo num nível: ato (3 instruções + 6 incentivos) ou `"pool"` (8 introduções, 3
- * transições, 3 finais e 2 por brinquedo). Nascem RASCUNHO e sem áudio. `replace: true` apaga antes as falas daquele
- * escopo e nível (e os áudios). Devolve quantas criou, o custo e `rejected` (no nível 1, falas descartadas por baixo calão ou
- * termo anatômico cru; sempre 0 no nível 2).
+ * Gera com IA as falas de um escopo num nível: ato (3 instruções + 6 incentivos) ou `"pool"` (por padrão todos os tipos do
+ * banco geral: 8 introduções, 3 transições, 3 finais, 2 por brinquedo, 12 de preenchimento `continuar` e 6 `pular`; `kind`
+ * gera só um tipo). Nascem RASCUNHO, sem áudio e com `style_version` 2 (estilo de conversa natural). `replace: true` apaga
+ * antes as falas daquele escopo, nível (e tipo, se `kind`) e os áudios. Devolve quantas criou, o custo, `rejected` (no
+ * nível 1, falas descartadas por baixo calão ou termo anatômico cru; sempre 0 no nível 2) e `rejectedVariety` (descartadas
+ * por repetirem outra do lote: duplicata, mesmo começo ou molde "ele faça… ela faça…").
  */
-export async function generateGuidedLines(input: { scope: string; level: 1 | 2; replace?: boolean }): Promise<GuidedAdminResult<{ created: number; costUsd: number; rejected: number }>> {
+export async function generateGuidedLines(input: { scope: string; level: 1 | 2; replace?: boolean; kind?: GuidedPoolKind }): Promise<GuidedAdminResult<{ created: number; costUsd: number; rejected: number; rejectedVariety: number }>> {
   const admin = await requireAdmin();
   if (!veniceEnabled()) return NO_VENICE;
-  const parsed = z.object({ scope, level, replace: z.boolean().default(false) }).safeParse(input);
+  const parsed = z.object({ scope, level, replace: z.boolean().default(false), kind: poolKind.optional() }).safeParse(input);
   if (!parsed.success) return { ok: false, error: "Escopo ou nível inválido." };
   const { scope: target, level: lvl, replace } = parsed.data;
+  const onlyKind = target === "pool" ? parsed.data.kind : undefined;
 
   let prompt;
-  if (target === "pool") prompt = buildGuidedPoolLinesPrompt({ level: lvl });
+  if (target === "pool") prompt = buildGuidedPoolLinesPrompt({ level: lvl, kinds: onlyKind ? [onlyKind] : undefined });
   else {
     const [act] = await withViewer(admin.id, (tx) => tx.select().from(guided_acts).where(eq(guided_acts.id, target)).limit(1));
     if (!act) return { ok: false, error: "Ato não encontrado." };
@@ -346,32 +402,50 @@ export async function generateGuidedLines(input: { scope: string; level: 1 | 2; 
   let costUsd = 0;
   let lines;
   try {
-    const out = await chat(prompt.messages, { jsonSchema: prompt.jsonSchema, maxTokens: 6000, temperature: 0.95 });
+    const out = await chat(prompt.messages, { jsonSchema: prompt.jsonSchema, maxTokens: target === "pool" && !onlyKind ? 9000 : 6000, temperature: 0.95 });
     costUsd = out.costUsd;
     const raw = parseJsonLoose<unknown>(out.content);
-    lines = target === "pool" ? parseGuidedPoolLines(raw) : parseGuidedActLines(raw);
+    lines = target === "pool" ? parseGuidedPoolLines(raw, lvl) : parseGuidedActLines(raw, lvl);
   } catch (e) {
     return { ok: false, error: publicErrorMessage(e, "Não foi possível gerar as falas.") };
   }
   // Nível 1: descarta falas com baixo calão/termo anatômico cru (lista barata; a revisão humana continua valendo).
   const { kept, rejected } = filterGuidedLevel(lines, lvl);
-  lines = kept;
+  // Variedade: descarta duplicata, mesmo começo repetido e o molde "ele faça… ela faça…" dentro do lote.
+  const varied = filterGuidedVariety(kept);
+  lines = varied.kept;
   if (!lines.length) {
-    return { ok: false, error: rejected.length ? `As ${rejected.length} falas geradas fugiram do tom do nível 1 e foram descartadas. Tente de novo.` : "A IA não devolveu falas aproveitáveis. Tente de novo." };
+    return {
+      ok: false,
+      error: rejected.length
+        ? `As ${rejected.length} falas geradas fugiram do tom do nível 1 e foram descartadas. Tente de novo.`
+        : varied.rejected.length
+          ? "As falas geradas ficaram repetidas ou mecânicas e foram descartadas. Tente de novo."
+          : "A IA não devolveu falas aproveitáveis. Tente de novo.",
+    };
   }
 
   const removed = await withViewer(admin.id, async (tx) => {
-    let old: { audio: string | null }[] = [];
-    if (replace) old = await tx.delete(guided_lines).where(scopeWhere(target, lvl)).returning({ audio: guided_lines.audio_path });
+    let old: { audio: string | null; parts: unknown }[] = [];
+    if (replace) old = await tx.delete(guided_lines).where(scopeWhere(target, lvl, onlyKind)).returning({ audio: guided_lines.audio_path, parts: guided_lines.audio_parts });
     const [{ max }] = await tx.select({ max: sql<number>`coalesce(max(${guided_lines.position}), 0)::int` }).from(guided_lines).where(scopeWhere(target));
     await tx.insert(guided_lines).values(
-      lines.map((l, i) => ({ act_id: target === "pool" ? null : target, kind: l.kind, level: lvl, toy: l.toy, text: l.text, published: false, position: Number(max) + (i + 1) * 10 })),
+      lines.map((l, i) => ({
+        act_id: target === "pool" ? null : target,
+        kind: l.kind,
+        level: lvl,
+        toy: l.toy,
+        text: l.text,
+        style_version: GUIDED_STYLE_VERSION,
+        published: false,
+        position: Number(max) + (i + 1) * 10,
+      })),
     );
-    return old.map((o) => o.audio);
+    return old.flatMap((o) => lineFiles({ audio: o.audio, parts: o.parts }));
   });
   await removeFiles(removed);
   revalidate();
-  return { ok: true, created: lines.length, costUsd, rejected: rejected.length };
+  return { ok: true, created: lines.length, costUsd, rejected: rejected.length, rejectedVariety: varied.rejected.length };
 }
 
 // --- Narração --------------------------------------------------------------------------------
@@ -379,6 +453,8 @@ export async function generateGuidedLines(input: { scope: string; level: 1 | 2; 
 const narrateSchema = z.object({
   scope: z.union([z.literal("all"), scope]).default("all"),
   level: level.optional(),
+  /** Só um tipo de fala do banco geral (ex.: `continuar`). */
+  kind: poolKind.optional(),
   limit: z.number().int().min(1).max(12).default(6),
   /** Também renarra as falas com áudio de outra voz (a narradora mudou de voz). */
   includeStale: z.boolean().default(false),
@@ -391,10 +467,18 @@ async function narrationQueue(adminId: string, input: z.output<typeof narrateSch
     const where = and(
       input.scope === "all" ? undefined : scopeWhere(input.scope),
       input.level ? eq(guided_lines.level, input.level) : undefined,
+      input.kind ? eq(guided_lines.kind, input.kind) : undefined,
       input.includeStale ? or(isNull(guided_lines.audio_path), ne(guided_lines.voice, narrator.voice), isNull(guided_lines.voice)) : isNull(guided_lines.audio_path),
     );
     const pending = await tx
-      .select({ id: guided_lines.id, text: guided_lines.text, audio: guided_lines.audio_path })
+      .select({
+        id: guided_lines.id,
+        text: guided_lines.text,
+        audio: guided_lines.audio_path,
+        parts: guided_lines.audio_parts,
+        kind: guided_lines.kind,
+        delivery: guided_lines.delivery,
+      })
       .from(guided_lines)
       .where(where)
       .orderBy(asc(guided_lines.act_id), asc(guided_lines.level), asc(guided_lines.position));
@@ -402,14 +486,18 @@ async function narrationQueue(adminId: string, input: z.output<typeof narrateSch
   });
 }
 
-/** Quantas falas faltam narrar no escopo e o custo (TTS pelo tamanho do texto). Não chama a Venice. */
-export async function estimateGuidedNarration(input: z.input<typeof narrateSchema>): Promise<GuidedAdminResult<{ lines: number; costUsd: number }>> {
+/**
+ * Quantas falas faltam narrar no escopo, quantos pedidos de TTS isso faz (uma fala com [playmusic]/[pausemusic] vira um
+ * pedido por parte) e o custo (TTS pelos caracteres que vão para a voz, sem as marcas de música). Não chama a Venice.
+ */
+export async function estimateGuidedNarration(input: z.input<typeof narrateSchema>): Promise<GuidedAdminResult<{ lines: number; requests: number; costUsd: number }>> {
   const admin = await requireAdmin();
   const parsed = narrateSchema.safeParse(input ?? {});
   if (!parsed.success) return { ok: false, error: "Escopo inválido." };
   const q = await narrationQueue(admin.id, parsed.data);
   if (!q) return { ok: false, error: "Cadastre a narradora antes." };
-  return { ok: true, lines: q.pending.length, costUsd: guidedNarrationCostUsd(q.pending.map((p) => p.text), q.narrator.tts_model) };
+  const items = q.pending.map((p) => ({ text: p.text, kind: p.kind, delivery: p.delivery }));
+  return { ok: true, lines: q.pending.length, requests: guidedNarrationRequests(items, q.narrator.tts_model), costUsd: guidedNarrationCostUsd(items, q.narrator.tts_model) };
 }
 
 /** Outra aba/pedido já narrou a fala enquanto esta narrava: o arquivo novo é descartado (o custo já foi pago). */
@@ -419,24 +507,28 @@ class AlreadyNarratedError extends Error {
   }
 }
 
-async function narrateOne(adminId: string, line: { id: string; text: string; audio: string | null }, voice: { voice: string; model: string; speed: number }) {
+type NarrateLine = { id: string; text: string; audio: string | null; parts: unknown; kind: GuidedLineKind; delivery: "auto" | "soft" | "plain" };
+
+async function narrateOne(adminId: string, line: NarrateLine, voice: { voice: string; model: string; speed: number }) {
   const out = await narrateGuidedLineAudio(line, voice);
   // Compare-and-swap: grava só se o texto E o áudio ainda são os que foram lidos. Se outra aba gravou antes, descarta
-  // o arquivo novo (nunca sobrescreve nem apaga o áudio dela).
+  // os arquivos novos (nunca sobrescreve nem apaga o áudio dela).
   const saved = await withViewer(adminId, (tx) =>
     tx
       .update(guided_lines)
-      .set({ audio_path: out.path, audio_seconds: out.seconds.toFixed(2), voice: voice.voice })
+      .set({ audio_path: out.path, audio_seconds: out.seconds.toFixed(2), audio_parts: out.parts, voice: voice.voice })
       .where(and(eq(guided_lines.id, line.id), eq(guided_lines.text, line.text), line.audio ? eq(guided_lines.audio_path, line.audio) : isNull(guided_lines.audio_path)))
       .returning({ id: guided_lines.id }),
   );
+  const newFiles = lineFiles({ audio: out.path, parts: out.parts });
   if (!saved.length) {
-    await removeFiles([out.path]);
+    await removeFiles(newFiles);
     const [cur] = await withViewer(adminId, (tx) => tx.select({ text: guided_lines.text, audio: guided_lines.audio_path }).from(guided_lines).where(eq(guided_lines.id, line.id)).limit(1));
     if (cur && cur.text === line.text && cur.audio && cur.audio !== line.audio) throw new AlreadyNarratedError(out.costUsd);
-    throw new Error("A fala mudou durante a narração.");
+    throw withSpentCost(new Error("A fala mudou durante a narração."), out.costUsd);
   }
-  await removeFiles([line.audio]);
+  // Apaga o áudio anterior (principal e partes), menos o que a narração nova reaproveitou (nenhum, na prática).
+  await removeFiles(lineFiles({ audio: line.audio, parts: line.parts }).filter((f) => !newFiles.includes(f)));
   return out;
 }
 
@@ -452,7 +544,7 @@ async function stillPending(adminId: string, line: { id: string; text: string; a
  */
 export async function narrateGuidedLines(
   input: z.input<typeof narrateSchema>,
-): Promise<GuidedAdminResult<{ done: number; remaining: number; costUsd: number; failed: { lineId: string; error: string }[] }>> {
+): Promise<GuidedAdminResult<{ done: number; remaining: number; costUsd: number; failed: { lineId: string; error: string; costUsd?: number }[] }>> {
   const admin = await requireAdmin();
   if (!veniceEnabled()) return NO_VENICE;
   const parsed = narrateSchema.safeParse(input ?? {});
@@ -464,7 +556,7 @@ export async function narrateGuidedLines(
   let done = 0;
   let skipped = 0;
   let costUsd = 0;
-  const failed: { lineId: string; error: string }[] = [];
+  const failed: { lineId: string; error: string; costUsd?: number }[] = [];
   const queue = [...batch];
   await Promise.all(
     Array.from({ length: Math.min(3, queue.length) }, async () => {
@@ -484,24 +576,36 @@ export async function narrateGuidedLines(
             costUsd += e.costUsd;
             continue;
           }
-          failed.push({ lineId: line.id, error: publicErrorMessage(e, "Falha ao narrar a fala.") });
+          // Partes já cobradas antes da falha entram no custo do lote (e na própria falha, para a tela mostrar).
+          const spent = spentCostOf(e);
+          costUsd += spent;
+          failed.push({ lineId: line.id, error: publicErrorMessage(e, "Falha ao narrar a fala."), ...(spent > 0 ? { costUsd: spent } : {}) });
         }
       }
     }),
   );
   if (done) revalidate();
-  if (!done && !skipped && failed.length) return { ok: false, error: failed[0].error };
+  if (!done && !skipped && failed.length) return { ok: false, error: failed[0].error, ...(costUsd > 0 ? { costUsd } : {}) };
   return { ok: true, done, remaining: Math.max(0, q.pending.length - done - skipped), costUsd, failed };
 }
 
-/** Narra (ou renarra) UMA fala na voz atual da narradora padrão. Devolve a URL assinada do novo áudio. */
-export async function narrateGuidedLine(lineId: string): Promise<GuidedAdminResult<{ audioUrl: string | null; seconds: number; costUsd: number }>> {
+/**
+ * Narra (ou renarra) UMA fala na voz atual da narradora padrão. Devolve a URL assinada do novo áudio (a 1ª parte falada,
+ * se a fala tem marca de música) e, nesse caso, `parts` com todas as partes (URL assinada, segundos, ação de música e texto).
+ */
+export async function narrateGuidedLine(
+  lineId: string,
+): Promise<GuidedAdminResult<{ audioUrl: string | null; seconds: number; costUsd: number; parts: { audioUrl: string | null; seconds: number; music: "play" | "pause" | null; text: string }[] | null }>> {
   const admin = await requireAdmin();
   if (!veniceEnabled()) return NO_VENICE;
   const id = z.uuid().safeParse(lineId);
   if (!id.success) return { ok: false, error: "Fala inválida." };
   const loaded = await withViewer(admin.id, async (tx) => {
-    const [line] = await tx.select({ id: guided_lines.id, text: guided_lines.text, audio: guided_lines.audio_path }).from(guided_lines).where(eq(guided_lines.id, id.data)).limit(1);
+    const [line] = await tx
+      .select({ id: guided_lines.id, text: guided_lines.text, audio: guided_lines.audio_path, parts: guided_lines.audio_parts, kind: guided_lines.kind, delivery: guided_lines.delivery })
+      .from(guided_lines)
+      .where(eq(guided_lines.id, id.data))
+      .limit(1);
     return { line, narrator: await loadDefaultNarrator(tx) };
   });
   if (!loaded.line) return { ok: false, error: "Fala não encontrada." };
@@ -509,10 +613,17 @@ export async function narrateGuidedLine(lineId: string): Promise<GuidedAdminResu
   try {
     const out = await narrateOne(admin.id, loaded.line, { voice: loaded.narrator.voice, model: loaded.narrator.tts_model, speed: Number(loaded.narrator.speed) });
     revalidate();
-    const urls = await signGuidedMediaFor(admin.id, [out.path]);
-    return { ok: true, audioUrl: urls.get(out.path) ?? null, seconds: out.seconds, costUsd: out.costUsd };
+    const urls = await signGuidedMediaFor(admin.id, lineFiles({ audio: out.path, parts: out.parts }));
+    return {
+      ok: true,
+      audioUrl: urls.get(out.path) ?? null,
+      seconds: out.seconds,
+      costUsd: out.costUsd,
+      parts: out.parts?.map((p) => ({ audioUrl: p.path ? (urls.get(p.path) ?? null) : null, seconds: p.seconds, music: p.music, text: p.text })) ?? null,
+    };
   } catch (e) {
-    return { ok: false, error: publicErrorMessage(e, "Falha ao narrar a fala.") };
+    const spent = spentCostOf(e);
+    return { ok: false, error: publicErrorMessage(e, "Falha ao narrar a fala."), ...(spent > 0 ? { costUsd: spent } : {}) };
   }
 }
 
@@ -879,6 +990,8 @@ export async function uploadGuidedNarratorAvatar(formData: FormData): Promise<Gu
 export async function estimateGuidedMissing(): Promise<
   GuidedAdminResult<{
     linesToGenerate: { scope: string; level: 1 | 2 }[];
+    /** Tipos do banco geral que faltam num nível que JÁ tem outras falas gerais (ex.: `continuar`, `pular` em bancos antigos): gere com `generateGuidedLines({ scope: "pool", level, kind })`. */
+    poolKindsToGenerate: { level: 1 | 2; kind: GuidedPoolKind }[];
     linesToNarrate: number;
     imagesMissing: string[];
     musicMissing: string[];
@@ -893,10 +1006,10 @@ export async function estimateGuidedMissing(): Promise<
   const data = await withViewer(admin.id, async (tx) => {
     const acts = await tx.select({ id: guided_acts.id, image: guided_acts.image_path }).from(guided_acts);
     const counts = await tx
-      .select({ act: guided_lines.act_id, level: guided_lines.level, n: sql<number>`count(*)::int` })
+      .select({ act: guided_lines.act_id, level: guided_lines.level, kind: guided_lines.kind, n: sql<number>`count(*)::int` })
       .from(guided_lines)
-      .groupBy(guided_lines.act_id, guided_lines.level);
-    const noAudio = await tx.select({ text: guided_lines.text }).from(guided_lines).where(isNull(guided_lines.audio_path));
+      .groupBy(guided_lines.act_id, guided_lines.level, guided_lines.kind);
+    const noAudio = await tx.select({ text: guided_lines.text, kind: guided_lines.kind, delivery: guided_lines.delivery }).from(guided_lines).where(isNull(guided_lines.audio_path));
     const music = await tx.select({ id: guided_music.id, seconds: guided_music.seconds, model: guided_music.model, audio: guided_music.audio_path }).from(guided_music);
     const narrator = await loadDefaultNarrator(tx);
     return { acts, counts, noAudio, music, model: narrator?.tts_model ?? "tts-xai-v1" };
@@ -904,9 +1017,24 @@ export async function estimateGuidedMissing(): Promise<
   const has = new Set(data.counts.map((c) => `${c.act ?? "pool"}|${c.level}`));
   const linesToGenerate: { scope: string; level: 1 | 2 }[] = [];
   for (const s of ["pool", ...data.acts.map((a) => a.id)]) for (const l of [1, 2] as const) if (!has.has(`${s}|${l}`)) linesToGenerate.push({ scope: s, level: l });
-  const textUsd = linesToGenerate.reduce((sum, x) => sum + guidedLinesCostUsd(x.scope === "pool" ? "pool" : "act"), 0);
-  const futureLines = linesToGenerate.reduce((sum, x) => sum + guidedLinesPerCall(x.scope === "pool" ? "pool" : "act"), 0);
-  const narrationUsd = guidedNarrationCostUsd(data.noAudio.map((n) => n.text), data.model) + guidedNarrationGuessUsd(futureLines, data.model);
+  // Nível com falas gerais mas sem algum tipo (bancos criados antes de `continuar`/`pular`).
+  const poolHas = new Set(data.counts.filter((c) => !c.act).map((c) => `${c.level}|${c.kind}`));
+  const poolLevelHasAny = (l: 1 | 2) => data.counts.some((c) => !c.act && c.level === l);
+  const poolKindsToGenerate: { level: 1 | 2; kind: GuidedPoolKind }[] = [];
+  for (const l of [1, 2] as const) {
+    if (!poolLevelHasAny(l)) continue;
+    for (const kind of ["continuar", "pular"] as const) if (!poolHas.has(`${l}|${kind}`)) poolKindsToGenerate.push({ level: l, kind });
+  }
+  const textUsd =
+    linesToGenerate.reduce((sum, x) => sum + guidedLinesCostUsd(x.scope === "pool" ? "pool" : "act"), 0) +
+    poolKindsToGenerate.reduce((sum, x) => sum + guidedLinesCostUsd("pool", x.kind), 0);
+  const futureLines =
+    linesToGenerate.reduce((sum, x) => sum + guidedLinesPerCall(x.scope === "pool" ? "pool" : "act"), 0) +
+    poolKindsToGenerate.reduce((sum, x) => sum + guidedLinesPerCall("pool", x.kind), 0);
+  const narrationUsd =
+    guidedNarrationCostUsd(data.noAudio, data.model) +
+    guidedNarrationGuessUsd(futureLines - poolKindsToGenerate.reduce((n, x) => n + guidedLinesPerCall("pool", x.kind), 0), data.model) +
+    poolKindsToGenerate.reduce((sum, x) => sum + guidedNarrationGuessUsd(guidedLinesPerCall("pool", x.kind), data.model, GUIDED_AVG_SHORT_LINE_CHARS), 0);
   const imagesMissing = data.acts.filter((a) => !a.image).map((a) => a.id);
   const imagesUsd = imagesMissing.length * guidedActImageCostUsd();
   const missingMusic = data.music.filter((m) => !m.audio);
@@ -914,6 +1042,7 @@ export async function estimateGuidedMissing(): Promise<
   return {
     ok: true,
     linesToGenerate,
+    poolKindsToGenerate,
     linesToNarrate: data.noAudio.length + futureLines,
     imagesMissing,
     musicMissing: missingMusic.map((m) => m.id),

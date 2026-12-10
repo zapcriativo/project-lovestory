@@ -15,11 +15,11 @@ import {
   saveGuidedActImage,
   setGuidedActPublished,
 } from "@/lib/actions/admin-guided";
-import { GUIDED_LINE_KIND_LABELS } from "@/lib/guided/options";
+import { GUIDED_LINE_KIND_LABELS, GUIDED_POOL_KINDS, type GuidedLineKind, type GuidedPoolKind } from "@/lib/guided/options";
 import { Badge, buttonStyles, cx, FormMessage, Icon } from "@/components/ui";
-import { CostAction, usd, type Estimate, type RunResult } from "./admin-parts";
+import { CostAction, rejectedNote, usd, type Estimate, type RunResult } from "./admin-parts";
 
-type LevelStatus = { instructions: number; incentives: number; withAudio: number; total: number; ready: boolean; published: number };
+type LevelStatus = { instructions: number; incentives: number; withAudio: number; total: number; ready: boolean; published: number; oldStyle?: number };
 type Item = { id: string; name: string; category: string; published: boolean; hasImage: boolean; imageUrl: string | null; levels: Record<1 | 2, LevelStatus> };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -94,6 +94,7 @@ export function ActList({ items: initial, others, phase }: { items: Item[]; othe
                   <span key={lvl} className={cx(a.levels[lvl].ready ? "text-cream" : "")}>
                     Nível {lvl}: {a.levels[lvl].total} falas · áudio {a.levels[lvl].withAudio}/{a.levels[lvl].total} · publicadas {a.levels[lvl].published}
                     {a.levels[lvl].ready ? " ✓" : ""}
+                    {(a.levels[lvl].oldStyle ?? 0) > 0 && <span className="text-amber"> · {a.levels[lvl].oldStyle} no estilo antigo</span>}
                   </span>
                 ))}
                 <span>{a.hasImage ? "imagem ✓" : "sem imagem"}</span>
@@ -112,8 +113,11 @@ export function ActList({ items: initial, others, phase }: { items: Item[]; othe
   );
 }
 
-export function PoolSummary({ pool }: { pool: Record<1 | 2, Record<"intro" | "transicao" | "final" | "brinquedo", { total: number; withAudio: number; published: number }>> }) {
-  const kinds = ["intro", "transicao", "final", "brinquedo"] as const;
+type PoolStat = { total: number; withAudio: number; published: number; oldStyle?: number };
+
+/** Resumo do banco geral. Tipo ausente no resumo (o servidor ainda não conta) aparece como zero. */
+export function PoolSummary({ pool }: { pool: Record<1 | 2, Partial<Record<GuidedLineKind, PoolStat>>> }) {
+  const kinds = GUIDED_POOL_KINDS;
   return (
     <section aria-labelledby="pool-title" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -139,7 +143,8 @@ export function PoolSummary({ pool }: { pool: Record<1 | 2, Record<"intro" | "tr
                 <td className="px-4 py-2 text-cream">{GUIDED_LINE_KIND_LABELS[k]}</td>
                 {([1, 2] as const).map((l) => (
                   <td key={l} className="px-4 py-2 tabular-nums text-muted">
-                    {pool[l][k].total} · {pool[l][k].withAudio} · {pool[l][k].published}
+                    {pool[l][k]?.total ?? 0} · {pool[l][k]?.withAudio ?? 0} · {pool[l][k]?.published ?? 0}
+                    {(pool[l][k]?.oldStyle ?? 0) > 0 && <span className="text-amber"> · {pool[l][k]?.oldStyle} no estilo antigo</span>}
                   </td>
                 ))}
               </tr>
@@ -154,13 +159,13 @@ export function PoolSummary({ pool }: { pool: Record<1 | 2, Record<"intro" | "tr
 /** "Gerar tudo que falta": mostra o custo total por categoria e, ao confirmar, executa em sequência pelas actions. */
 export function MissingPanel() {
   const router = useRouter();
-  const [plan, setPlan] = useState<{ linesToGenerate: { scope: string; level: 1 | 2 }[]; imagesMissing: string[]; musicMissing: string[] } | null>(null);
+  const [plan, setPlan] = useState<{ linesToGenerate: { scope: string; level: 1 | 2 }[]; poolKindsToGenerate: { level: 1 | 2; kind: GuidedPoolKind }[]; imagesMissing: string[]; musicMissing: string[] } | null>(null);
 
   const estimate = async (): Promise<Estimate> => {
     const r = await estimateGuidedMissing();
     if (!r.ok) return r;
-    setPlan({ linesToGenerate: r.linesToGenerate, imagesMissing: r.imagesMissing, musicMissing: r.musicMissing });
-    if (r.totalUsd === 0 && r.linesToNarrate === 0 && !r.imagesMissing.length && !r.musicMissing.length) return { ok: false, error: "Não falta nada para gerar." };
+    setPlan({ linesToGenerate: r.linesToGenerate, poolKindsToGenerate: r.poolKindsToGenerate, imagesMissing: r.imagesMissing, musicMissing: r.musicMissing });
+    if (r.totalUsd === 0 && r.linesToNarrate === 0 && !r.poolKindsToGenerate.length && !r.imagesMissing.length && !r.musicMissing.length) return { ok: false, error: "Não falta nada para gerar." };
     return {
       ok: true,
       costUsd: r.totalUsd,
@@ -169,6 +174,12 @@ export function MissingPanel() {
           <li>
             Falas: {r.linesToGenerate.length} lote(s) para gerar, {usd(r.textUsd)}
           </li>
+          {r.poolKindsToGenerate.length > 0 && (
+            <li>
+              Falas gerais que faltam em bancos já existentes:{" "}
+              {r.poolKindsToGenerate.map((x) => `${GUIDED_LINE_KIND_LABELS[x.kind]} (nível ${x.level})`).join(", ")} (incluído no valor das falas)
+            </li>
+          )}
           <li>
             Narração: ~{r.linesToNarrate} fala(s), {usd(r.narrationUsd)}
           </li>
@@ -206,6 +217,16 @@ export function MissingPanel() {
       const r = await generateGuidedLines({ scope: l.scope, level: l.level });
       if (!r.ok) return { ok: false, error: `Parou nas falas: ${r.error} (já gasto: ${usd(cost)})` };
       cost += r.costUsd;
+      const note = rejectedNote(r).trim();
+      if (note) warnings.push(`Falas (${l.scope === "pool" ? "gerais" : "ato"}, nível ${l.level}): ${note}`);
+    }
+    for (const [i, x] of plan.poolKindsToGenerate.entries()) {
+      progress(`Gerando falas gerais ${i + 1}/${plan.poolKindsToGenerate.length} (${GUIDED_LINE_KIND_LABELS[x.kind]}, nível ${x.level})…`);
+      const r = await generateGuidedLines({ scope: "pool", level: x.level, kind: x.kind });
+      if (!r.ok) return { ok: false, error: `Parou nas falas gerais: ${r.error} (já gasto: ${usd(cost)})` };
+      cost += r.costUsd;
+      const note = rejectedNote(r).trim();
+      if (note) warnings.push(`${GUIDED_LINE_KIND_LABELS[x.kind]} (nível ${x.level}): ${note}`);
     }
 
     // 3) Narração em lotes.

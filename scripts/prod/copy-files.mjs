@@ -13,7 +13,7 @@
 //
 // Só copia o que as tabelas copiadas referenciam: stories.cover_path (covers/), stories.narration_path e story_assets.path
 // (story-media/), characters.avatar_path e guided_narrators.avatar_path (character-avatars/), e do Prazer Guiado
-// guided_acts.image_path, guided_lines.audio_path e guided_music.audio_path (guided-media/). Chave no bucket = <prefixo>/<caminho>, igual ao lib/storage.ts.
+// guided_acts.image_path, guided_lines.audio_path (e os `path` de guided_lines.audio_parts) e guided_music.audio_path (guided-media/). Chave no bucket = <prefixo>/<caminho>, igual ao lib/storage.ts.
 // Confere tamanho e MD5 (ETag) de cada arquivo e imprime contagem/bytes por prefixo; lista os arquivos que a origem não tem.
 import crypto from "node:crypto";
 import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";

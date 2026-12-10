@@ -3,7 +3,7 @@
 //  - visitante e conta grátis: NENHUMA URL assinada de história comum; recebem só da "sempre grátis" (e da grátis do mês);
 //  - a URL assinada baixa o arquivo (com Range);
 //  - guided-media/ (Prazer Guiado): visitante nada; conta grátis adulta só a introdução publicada (nunca incentivo do ato);
-//    admin tudo. Cria falas próprias (texto "check-storage-*") e apaga no fim.
+//    admin tudo; continuar/pular e as partes (audio_parts) só Premium/admin. Cria falas próprias (texto "check-storage-*") e apaga no fim.
 // Uso: node --env-file=.env.local scripts/check-storage.mjs   (precisa de `pnpm db:pg:up` e `pnpm seed:users`)
 import { DeleteObjectsCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
@@ -115,6 +115,50 @@ try {
     check("guiado: grátis NÃO lê incentivo do ato", !(await canReadGuided(reader, actPath)));
     check("guiado: caminho fora do catálogo nunca", !(await canReadGuided(reader, `linhas/${PREFIX}inexistente.mp3`)));
     if (admin) check("guiado: admin lê o incentivo", await canReadGuided(admin, actPath));
+
+    // Falas de reserva (continuar/pular, sem ato) e arquivos das PARTES (audio_parts, fala com [playmusic]/[pausemusic]):
+    // só Premium (aqui: concessão temporária à conta grátis) e admin; conta grátis nunca; caminho fora do catálogo nunca.
+    const contPath = `linhas/${PREFIX}continuar.mp3`;
+    const skipPath = `linhas/${PREFIX}pular.mp3`;
+    const partMain = `linhas/${PREFIX}parte-1.mp3`;
+    const partTwo = `linhas/${PREFIX}parte-2.mp3`;
+    await q("insert into public.guided_lines (kind, level, text, audio_path, audio_seconds, published) values ('continuar', 1, $1, $2, 2, true)", [`${PREFIX}continuar`, contPath]);
+    await q("insert into public.guided_lines (kind, level, text, audio_path, audio_seconds, published) values ('pular', 1, $1, $2, 2, true)", [`${PREFIX}pular`, skipPath]);
+    await q(
+      "insert into public.guided_lines (act_id, kind, level, text, audio_path, audio_seconds, audio_parts, published) values ($1, 'incentivo', 1, $2, $3, 4, $4::jsonb, true)",
+      [
+        act,
+        `${PREFIX}partes`,
+        partMain,
+        JSON.stringify([
+          { path: partMain, seconds: 2, music: "play", text: "Vai" },
+          { path: partTwo, seconds: 2, music: null, text: "assim" },
+          { path: null, seconds: 0, music: "pause", text: "" },
+        ]),
+      ],
+    );
+    for (const path of [contPath, skipPath, partMain, partTwo]) {
+      keys.push(`guided-media/${path}`);
+      await s3.send(new PutObjectCommand({ Bucket: bucket, Key: `guided-media/${path}`, Body: bytes, ContentType: "audio/mpeg" }));
+    }
+    const poolFiles = [contPath, skipPath, partMain, partTwo];
+    for (const [label, path] of [["continuar", contPath], ["pular", skipPath], ["parte 1 (audio_parts)", partMain], ["parte 2 (audio_parts)", partTwo]]) {
+      check(`guiado: visitante sem ${label}`, !(await canReadGuided(null, path)));
+      check(`guiado: grátis NÃO lê ${label}`, !(await canReadGuided(reader, path)));
+      if (admin) check(`guiado: admin lê ${label}`, await canReadGuided(admin, path));
+    }
+    check("guiado: caminho fora do catálogo nunca (nem com partes no banco)", !(await canReadGuided(reader, `linhas/${PREFIX}parte-3.mp3`)));
+    if (admin) check("guiado: admin também não lê caminho fora do catálogo", !(await canReadGuided(admin, `linhas/${PREFIX}parte-3.mp3`)));
+    if (admin) {
+      const hadGrant = (await q("select 1 from public.premium_grants where user_id = $1", [reader])).rowCount > 0;
+      if (!hadGrant) await q("insert into public.premium_grants (user_id, granted_by) values ($1, $2)", [reader, admin]);
+      try {
+        for (const path of poolFiles) check(`guiado: Premium lê ${path.replace(`linhas/${PREFIX}`, "")}`, await canReadGuided(reader, path));
+        check("guiado: Premium: caminho fora do catálogo nunca", !(await canReadGuided(reader, `linhas/${PREFIX}parte-3.mp3`)));
+      } finally {
+        if (!hadGrant) await q("delete from public.premium_grants where user_id = $1", [reader]);
+      }
+    }
   } finally {
     await q("update public.guided_acts set published = $2 where id = $1", [act, wasPublished]);
   }

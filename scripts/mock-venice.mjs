@@ -432,7 +432,11 @@ createServer(async (req, res) => {
       return res.end(JSON.stringify({ error: "Rate limit exceeded" }));
     }
     const tags = input.match(/\[(breath|inhale|exhale|sigh|moan)\]/g) ?? [];
-    const soft = input.includes("<soft>") ? " <soft>" : "";
+    // Embrulhos do xAI que chegaram (<soft>, <whisper>, <loud>...): o Prazer Guiado mapeia [moan_loud]/[moan_whisper] neles.
+    const wraps = [...new Set([...input.matchAll(/<(soft|whisper|loud|slow|fast|emphasis)>/g)].map((m) => m[1]))];
+    const soft = wraps.length ? ` <${wraps.join(",")}>` : "";
+    // Marcas que NÃO podem chegar ao TTS (viram texto lido em voz alta): música e as de gemido do app.
+    if (/\[(playmusic|pausemusic|moan_loud|moan_whisper)\]/.test(input)) console.log(`  speech ATENÇÃO: marca interna chegou ao TTS «${input.slice(0, 80)}»`);
     console.log(`  speech voice=${body.voice} speed=${body.speed ?? "-"} language=${body.language ?? "-"} format=${body.response_format} chars=${input.length} pausas=${pauses}${soft}${tags.length ? ` efeitos=${tags.join("")} «${input.slice(0, 60)}»` : ""}`);
     if (body.response_format === "wav") {
       res.writeHead(200, { "content-type": "audio/wav", ...rate.headers });
