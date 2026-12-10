@@ -1,6 +1,6 @@
 // Prazer Guiado: montagem da sessão (pura e determinística dado `rand`; testada em tests/guided-session.test.ts).
 //
-// Ordem: 1 introdução (do nível; sem ela, nenhuma) → todos os passos de aquecimento elegíveis, em ordem → atos sorteados (oral → posições → anal),
+// Ordem: 1 introdução (do nível; sem ela, nenhuma) → todos os passos de aquecimento elegíveis, em ordem → atos sorteados (exibição → masturbação mútua → oral → posições → anal),
 // sem repetir, até a duração → ATO FINAL. O final é SEMPRE o último segmento: 1 ato de fase `final` sorteado entre os
 // publicados e prontos que as restrições da pessoa não excluem (sem nenhum apto, a sessão termina sem final, sem erro,
 // e os que não estavam prontos ficam em `skipped.acts`). Tem imagem e falas por nível como um ato (instrução + incentivos),
@@ -106,7 +106,10 @@ export type GuidedPlan = {
   totalSeconds: number;
   targetSeconds: number;
   segments: GuidedSegment[];
+  /** Primeira faixa (compatibilidade). */
   music: CatalogMusic | null;
+  /** Lista na ordem de reprodução (inclui a primeira); vazia sem música. */
+  musicTracks: CatalogMusic[];
   /** Falas `pular` prontas do nível (vazio na conta grátis). */
   skipLines: GuidedSkipLine[];
   /** Passos de aquecimento e atos que caberiam nas escolhas mas não estão prontos e ficaram de fora. */
@@ -144,8 +147,33 @@ export const GUIDED_TIMING = {
   minActSeconds: 60,
 } as const;
 
-/** Ordem dos grupos de atos. */
-const CATEGORY_ORDER = ["oral", "posicao", "anal"];
+/**
+ * Escala do tempo de cada ato pela duração pedida. O min/max do ato (padrão 180-300 s) vale para 45 min; sessões
+ * curtas multiplicam os dois por este fator, para caberem mais atos em vez de 1 ou 2 atos longos. Entre as durações
+ * da tabela interpola; fora dela vale a ponta. O fator também é o TETO do passo de "esticar" (ver buildGuidedPlan).
+ * Com o catálogo do seed: 15 min -> 72-120 s por ato (4 a 5 atos), 30 min -> 135-225 s (6 a 7), 45 min -> 180-300 s.
+ */
+export const ACT_TIME_SCALE: readonly { minutes: number; scale: number }[] = [
+  { minutes: 15, scale: 0.4 },
+  { minutes: 30, scale: 0.75 },
+  { minutes: 45, scale: 1 },
+];
+
+export function actTimeScale(minutes: number): number {
+  const t = ACT_TIME_SCALE;
+  if (minutes <= t[0].minutes) return t[0].scale;
+  for (let i = 1; i < t.length; i++) {
+    if (minutes <= t[i].minutes) {
+      const a = t[i - 1];
+      const b = t[i];
+      return a.scale + ((b.scale - a.scale) * (minutes - a.minutes)) / (b.minutes - a.minutes);
+    }
+  }
+  return t[t.length - 1].scale;
+}
+
+/** Ordem dos grupos de atos: exibição -> masturbação mútua -> oral -> posições -> anal. */
+export const CATEGORY_ORDER = ["exibicao", "masturbacao", "oral", "posicao", "anal"];
 
 const randInt = (rand: () => number, min: number, max: number) => min + Math.floor(rand() * (max - min + 1));
 
@@ -386,14 +414,9 @@ export function buildGuidedPlan(catalog: GuidedCatalog, options: GuidedOptions, 
   const segments: GuidedSegment[] = [];
   const skipped: GuidedPlan["skipped"] = { warmups: [], acts: [] };
 
-  // Música: a escolhida (se pronta), uma aleatória ou nenhuma.
-  const readyMusic = catalog.music.filter((m) => m.audioPath);
-  const music =
-    options.music === "none" || introOnly
-      ? null
-      : options.music === "random"
-        ? (readyMusic.length ? readyMusic[Math.floor(rand() * readyMusic.length)] : null)
-        : (readyMusic.find((m) => m.id === options.music) ?? (readyMusic.length ? readyMusic[Math.floor(rand() * readyMusic.length)] : null));
+  // Música: a escolhida (se pronta) toca só ela; "aleatória" (ou escolhida sem áudio) = todas as prontas embaralhadas.
+  const musicTracks = introOnly || options.music === "none" ? [] : pickMusicTracks(catalog.music, options.music, rand);
+  const music = musicTracks[0] ?? null;
 
   // 1) Introdução, só do nível escolhido: sem nenhuma, a sessão segue sem introdução (o nível 1 nunca ouve a do 2).
   const intros = pool("intro");
@@ -408,7 +431,7 @@ export function buildGuidedPlan(catalog: GuidedCatalog, options: GuidedOptions, 
       cues: cuesOf(intro, 0),
     });
   }
-  if (introOnly) return finish(segments, level, target, null, [], skipped);
+  if (introOnly) return finish(segments, level, target, [], [], skipped);
 
   // "Vamos para o próximo": as falas `pular` prontas (a tela sorteia uma).
   const skipLines: GuidedSkipLine[] = pool("pular").map((l) => ({ lineId: l.id, audioPath: l.audioPath!, seconds: Math.max(0.5, Number(l.audioSeconds) || 0), text: stripMusicTags(l.text) }));
@@ -464,18 +487,18 @@ export function buildGuidedPlan(catalog: GuidedCatalog, options: GuidedOptions, 
   const warmupWanted = warmups.map((a) => randInt(rand, a.minSeconds, Math.max(a.minSeconds, a.maxSeconds)));
   const warmupTotal = warmupWanted.reduce((s, x) => s + x, 0);
   const warmupCap = Math.max(0, Math.round(target * GUIDED_TIMING.warmupShare));
-  const scale = warmupTotal > warmupCap && warmupTotal > 0 ? warmupCap / warmupTotal : 1;
+  const warmupScale = warmupTotal > warmupCap && warmupTotal > 0 ? warmupCap / warmupTotal : 1;
   warmups.forEach((act, i) => {
     const instruction = forAct(act.id, "instrucao");
     const first = instruction[Math.floor(rand() * instruction.length)];
-    const wanted = Math.max(GUIDED_TIMING.warmupMinStep, Math.ceil(lineSeconds(first) + GUIDED_TIMING.afterLine), Math.round(warmupWanted[i] * scale));
+    const wanted = Math.max(GUIDED_TIMING.warmupMinStep, Math.ceil(lineSeconds(first) + GUIDED_TIMING.afterLine), Math.round(warmupWanted[i] * warmupScale));
     const incentives = forAct(act.id, "incentivo");
     const filled = fillCues({ seconds: wanted, start: 0, first, nextIncentive: linePicker(incentives, rand), hasIncentives: incentives.length > 0, filler, toyLine: null, rand });
     segments.push({ kind: "aquecimento", actId: act.id, name: act.name, imagePath: act.imagePath, seconds: filled.seconds, cues: filled.cues });
   });
 
-  // 3) Atos. Primeiro ESCOLHE entre os grupos (pelo menos 1 oral e 1 posição quando há elegíveis e o tempo dá; anal,
-  // se não excluído, logo depois; o resto embaralhado) e só depois ORDENA oral → posições → anal. Escolher já na ordem
+  // 3) Atos. Primeiro ESCOLHE entre os grupos (1 de cada grupo elegível, na ordem de CATEGORY_ORDER, enquanto o tempo dá; anal,
+  // se não excluído, logo depois; o resto embaralhado) e só depois ORDENA exibição → masturbação → oral → posições → anal. Escolher já na ordem
   // dos grupos fazia sessões curtas terem só orais.
   const eligible = catalog.acts.filter((a) => a.phase === "ato" && actFits(a, options) && ready(a));
   const groupRank = (c: string) => {
@@ -492,18 +515,24 @@ export function buildGuidedPlan(catalog: GuidedCatalog, options: GuidedOptions, 
   const hasWarmup = segments.some((s) => s.kind === "aquecimento");
   // Reserva para a transição de cada ato (a mais longa), para o total nunca passar do pedido.
   let remaining = target - fixed - segments.filter((s) => s.kind === "aquecimento").reduce((s, x) => s + x.seconds, 0);
-  const picked: { act: CatalogAct; body: number }[] = [];
+  const picked: { act: CatalogAct; body: number; cap: number }[] = [];
+  const scale = actTimeScale(options.minutes);
   for (const act of pickOrder) {
     const lead = hasWarmup || picked.length > 0 ? leadReserve : 0;
-    if (remaining - lead < GUIDED_TIMING.minActSeconds) break;
-    const body = Math.min(randInt(rand, act.minSeconds, Math.max(act.minSeconds, act.maxSeconds)), remaining - lead);
-    picked.push({ act, body });
+    // Faixa do ato nesta duração: min/max escalados, nunca abaixo do piso nem de (maior instrução + respiro).
+    const longest = Math.max(0, ...forAct(act.id, "instrucao").map(lineSeconds));
+    const instructionFloor = Math.ceil(longest) + GUIDED_TIMING.afterLine + GUIDED_TIMING.tailQuiet;
+    const lo = Math.max(GUIDED_TIMING.minActSeconds, instructionFloor, Math.round(act.minSeconds * scale));
+    const hi = Math.max(lo, Math.round(act.maxSeconds * scale));
+    if (remaining - lead < lo) break;
+    const body = Math.min(randInt(rand, lo, hi), remaining - lead);
+    picked.push({ act, body, cap: hi });
     remaining -= body + lead;
   }
-  // Poucos atos para a duração: estica cada um até o máximo dele (mais falas, mais música).
+  // Poucos atos para a duração: estica cada um até o teto escalado dele (mais falas, mais música), nunca além.
   for (const c of picked) {
     if (remaining <= 0) break;
-    const add = Math.min(Math.max(0, c.act.maxSeconds - c.body), remaining);
+    const add = Math.min(Math.max(0, c.cap - c.body), remaining);
     c.body += add;
     remaining -= add;
   }
@@ -545,11 +574,37 @@ export function buildGuidedPlan(catalog: GuidedCatalog, options: GuidedOptions, 
     segments.push({ kind: "final", actId: finalAct.id, name: finalAct.name, imagePath: finalAct.imagePath, seconds, cues: [...cues, ...filled.cues] });
   }
   if (music) ensureMusicStart(segments);
-  return finish(segments, level, target, music, skipLines, skipped);
+  return finish(segments, level, target, musicTracks, skipLines, skipped);
 }
 
-function finish(segments: GuidedSegment[], level: GuidedLevel, target: number, music: CatalogMusic | null, skipLines: GuidedSkipLine[], skipped: GuidedPlan["skipped"]): GuidedPlan {
-  return { level, totalSeconds: segments.reduce((s, x) => s + x.seconds, 0), targetSeconds: target, segments, music, skipLines, skipped };
+function finish(segments: GuidedSegment[], level: GuidedLevel, target: number, musicTracks: CatalogMusic[], skipLines: GuidedSkipLine[], skipped: GuidedPlan["skipped"]): GuidedPlan {
+  return { level, totalSeconds: segments.reduce((s, x) => s + x.seconds, 0), targetSeconds: target, segments, music: musicTracks[0] ?? null, musicTracks, skipLines, skipped };
+}
+
+/** Máximo de faixas na lista da sessão (cada uma vira uma URL assinada). */
+export const MAX_MUSIC_TRACKS = 8;
+
+/**
+ * Lista de músicas da sessão, na ordem de reprodução. Específica pronta: só ela (loop no player). "random" ou específica
+ * indisponível: todas as prontas embaralhadas (até `MAX_MUSIC_TRACKS`). Consome UM `rand()` (como antes, quando só
+ * sorteava uma) e embaralha o resto com uma semente derivada dele, para não deslocar os sorteios seguintes do plano.
+ */
+export function pickMusicTracks(all: readonly CatalogMusic[], choice: GuidedOptions["music"], rand: () => number): CatalogMusic[] {
+  const ready = all.filter((m) => m.audioPath);
+  if (choice === "none" || !ready.length) return [];
+  if (choice !== "random" && choice !== "none") {
+    const chosen = ready.find((m) => m.id === choice);
+    if (chosen) return [chosen];
+  }
+  const r = rand();
+  const first = Math.floor(r * ready.length);
+  const rest = ready.filter((_, i) => i !== first);
+  const shuffle = seededRandom(Math.floor(r * 4294967296));
+  for (let i = rest.length - 1; i > 0; i--) {
+    const j = Math.floor(shuffle() * (i + 1));
+    [rest[i], rest[j]] = [rest[j], rest[i]];
+  }
+  return [ready[first], ...rest].slice(0, MAX_MUSIC_TRACKS);
 }
 
 /** Todos os caminhos de arquivo do plano (para assinar de uma vez). */
@@ -560,7 +615,7 @@ export function planMediaPaths(plan: GuidedPlan): string[] {
     for (const c of s.cues) if (c.audioPath) paths.add(c.audioPath);
   }
   for (const l of plan.skipLines) paths.add(l.audioPath);
-  if (plan.music?.audioPath) paths.add(plan.music.audioPath);
+  for (const m of plan.musicTracks) if (m.audioPath) paths.add(m.audioPath);
   return [...paths];
 }
 

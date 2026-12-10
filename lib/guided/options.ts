@@ -21,10 +21,15 @@ export type GuidedFurniture = (typeof GUIDED_FURNITURE)[number]["id"];
 
 /** O que o casal NÃO quer: atos com essas marcas ficam de fora. */
 export const GUIDED_RESTRICTIONS = [
+  { id: "exibicao", label: "Exibição (um se mostra, o outro olha)" },
+  { id: "masturbacao_mutua", label: "Masturbação mútua" },
   { id: "oral_nela", label: "Oral nela" },
   { id: "oral_nele", label: "Oral nele" },
   { id: "69", label: "69" },
+  // "Anal" exclui TODO ato anal (nela e nele); "Anal nele" exclui só os atos em que ela estimula o ânus dele (esses atos
+  // levam as duas marcas, `anal` e `anal_ele`).
   { id: "anal", label: "Anal" },
+  { id: "anal_ele", label: "Anal nele (dedo, próstata)" },
   { id: "de_quatro", label: "De quatro" },
   { id: "ela_por_cima", label: "Ela por cima" },
   { id: "em_pe", label: "Posições em pé" },
@@ -40,6 +45,9 @@ export const GUIDED_TOYS = [
   { id: "sugador", label: "Sugador de clitóris" },
   { id: "vibrador_casal", label: "Vibrador de casal" },
   { id: "anel_peniano", label: "Anel peniano" },
+  // Chicote/palmada em dois sentidos: o banco de falas de brinquedo é por id, então cada sentido é um brinquedo.
+  { id: "chicote_ele_nela", label: "Chicote / palmada: ele nela" },
+  { id: "chicote_ela_nele", label: "Chicote / palmada: ela nele" },
 ] as const satisfies readonly GuidedOption[];
 export type GuidedToy = (typeof GUIDED_TOYS)[number]["id"];
 
@@ -58,7 +66,7 @@ export type GuidedMinutes = (typeof GUIDED_DURATIONS)[number];
 export const GUIDED_PHASES = ["aquecimento", "ato", "final"] as const;
 export type GuidedPhase = (typeof GUIDED_PHASES)[number];
 /** `final` é fase e categoria ao mesmo tempo: o último segmento da sessão é sempre um ato final (sorteado entre os publicados). */
-export const GUIDED_CATEGORIES = ["aquecimento", "oral", "posicao", "anal", "final"] as const;
+export const GUIDED_CATEGORIES = ["aquecimento", "exibicao", "masturbacao", "oral", "posicao", "anal", "final"] as const;
 export type GuidedCategory = (typeof GUIDED_CATEGORIES)[number];
 export const GUIDED_LINE_KINDS = ["intro", "instrucao", "incentivo", "brinquedo", "transicao", "final", "continuar", "pular"] as const;
 export type GuidedLineKind = (typeof GUIDED_LINE_KINDS)[number];
@@ -170,8 +178,8 @@ export type GuidedOptions = {
 export const DEFAULT_GUIDED_OPTIONS: GuidedOptions = {
   couple: "hetero",
   furniture: ["cama"],
-  /** Anal é opt-in: vem excluído e a leitora desmarca para aceitar. */
-  exclude: ["anal"],
+  /** Anal é opt-in: vem excluído (nela e nele, separados) e a leitora desmarca para aceitar. */
+  exclude: ["anal", "anal_ele"],
   toys: [],
   level: 1,
   minutes: 15,

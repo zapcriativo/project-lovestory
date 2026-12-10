@@ -4,7 +4,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { GuidedSession, GuidedSessionCue } from "@/lib/actions/guided";
-import { SceneMusic } from "@/components/scene-music";
+import { MusicPlaylist } from "@/components/music-playlist";
 import { Layer } from "@/components/image-layer";
 import { buttonStyles, cx, Icon } from "@/components/ui";
 import { cleanCaption, GuidedTimeline, pickSkipLine, shortSessionNotice, type MusicAction, type PlayRequest } from "@/components/guided-timeline";
@@ -90,7 +90,7 @@ export function GuidedPlayer({ session, kit, onExit }: { session: GuidedSession;
   const voiceBusyRef = useRef(false);
   const exitedRef = useRef(false);
   const playBtnRef = useRef<HTMLButtonElement>(null);
-  const musicRef = useRef<SceneMusic | null>(null);
+  const musicRef = useRef<MusicPlaylist | null>(null);
   const captionUntilRef = useRef(0);
   const lastSkipLineRef = useRef<string | null>(null);
   /** "Vamos para o próximo": fading = a fala corrente sai; line = a fala de pular toca (ao acabar, avança). */
@@ -167,15 +167,16 @@ export function GuidedPlayer({ session, kit, onExit }: { session: GuidedSession;
 
   // Música em loop (AudioContext criado no clique).
   useEffect(() => {
-    if (!session.music || !kit.ctx) return;
-    const music = new SceneMusic(session.music.url, kit.ctx);
+    const urls = session.musicTracks?.length ? session.musicTracks.map((t) => t.url) : session.music ? [session.music.url] : [];
+    if (!urls.length || !kit.ctx) return;
+    const music = new MusicPlaylist(urls, kit.ctx);
     music.unlock();
     musicRef.current = music;
     return () => {
       music.dispose();
       musicRef.current = null;
     };
-  }, [session.music, kit.ctx]);
+  }, [session.music, session.musicTracks, kit.ctx]);
 
   const ducked = voiceActive || skipping;
   // Volume da música: só depois de um `play` do roteiro, ligada, com a sessão tocando e abaixada durante a fala.
@@ -522,7 +523,7 @@ export function GuidedPlayer({ session, kit, onExit }: { session: GuidedSession;
                 onClick={() => setMusicOn((v) => !v)}
                 aria-pressed={musicOn}
                 aria-label={musicOn ? "Desligar a música" : "Ligar a música"}
-                disabled={!session.music}
+                disabled={!session.music && !session.musicTracks?.length}
                 className={cx(ctrl, "relative", !musicOn && "text-muted")}
               >
                 <Icon name="music" className="size-5" />

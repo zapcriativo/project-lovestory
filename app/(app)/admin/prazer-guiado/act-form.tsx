@@ -13,7 +13,7 @@ export type ActFormValues = {
   slug: string;
   name: string;
   phase: "aquecimento" | "ato" | "final";
-  category: "aquecimento" | "oral" | "posicao" | "anal" | "final";
+  category: "aquecimento" | "exibicao" | "masturbacao" | "oral" | "posicao" | "anal" | "final";
   description: string;
   furniture: string[];
   tags: string[];
@@ -43,7 +43,7 @@ export const EMPTY_ACT: ActFormValues = {
   published: false,
 };
 
-const CATEGORY_LABELS = { aquecimento: "Aquecimento", oral: "Sexo oral", posicao: "Posição", anal: "Anal", final: "Final" } as const;
+const CATEGORY_LABELS = { aquecimento: "Aquecimento", exibicao: "Exibição", masturbacao: "Masturbação mútua", oral: "Sexo oral", posicao: "Posição", anal: "Anal", final: "Final" } as const;
 
 /** Categoria padrão ao trocar de fase: aquecimento e final têm a própria; ato usa a escolhida (ou posição). */
 const categoryFor = (phase: ActFormValues["phase"], current: ActFormValues["category"]): ActFormValues["category"] =>

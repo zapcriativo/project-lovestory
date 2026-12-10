@@ -147,7 +147,7 @@ export async function saveGuidedAct(input: GuidedActInput): Promise<GuidedAdminR
     slug: v.slug,
     name: v.name,
     phase: v.phase as "aquecimento" | "ato" | "final",
-    category: v.category as "aquecimento" | "oral" | "posicao" | "anal" | "final",
+    category: v.category as "aquecimento" | "exibicao" | "masturbacao" | "oral" | "posicao" | "anal" | "final",
     description: v.description,
     furniture: [...new Set(v.furniture)],
     tags: [...new Set(v.tags)],

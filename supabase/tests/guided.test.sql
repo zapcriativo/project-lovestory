@@ -3,7 +3,7 @@
 -- publicado (admin também o rascunho); só admin escreve; a pessoa registra e lê só as próprias sessões.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(72);
+select plan(80);
 
 create function pg_temp.login(p_uid uuid) returns void language plpgsql as $$
 begin
@@ -108,7 +108,7 @@ select is((select count(*)::int from public.guided_lines where style_version = 1
   'padrão: estilo versão 1 e entrega auto');
 select is((select count(*)::int from public.guided_narrators where is_default), 1, 'seed: uma narradora padrão');
 select is((select count(*)::int from public.guided_acts where phase = 'aquecimento'), 6, 'seed: 6 passos de aquecimento');
-select is((select count(*)::int from public.guided_acts where phase = 'ato'), 18, 'seed: 18 atos');
+select is((select count(*)::int from public.guided_acts where phase = 'ato'), 23, 'seed: 23 atos (inclui masturbação mútua, 2 exibições e 2 anais nele)');
 select ok(exists (select 1 from public.guided_acts where slug = 'oral-nela-na-cadeira' and 'cadeira' = any(furniture)),
   'seed: oral nela na cadeira');
 -- Atos finais (migration 20270101000000): 3 atos, rascunho, sem imagem; restrição só nos que têm quem recusar.
@@ -118,6 +118,34 @@ select is((select count(*)::int from public.guided_acts where phase = 'final' an
   'seed: finais nascem rascunho e sem imagem');
 select is((select array_agg(slug order by slug) from public.guided_acts where phase = 'final' and tags <> '{}'),
   array['goza-na-boca', 'goza-nos-peitos'], 'seed: o final "juntos" não tem marca de restrição');
+-- Masturbação mútua (migration 20270102000000): categoria nova, rascunho sem imagem, restrição própria, antes do primeiro oral.
+select ok(exists (
+  select 1 from public.guided_acts
+  where slug = 'masturbacao-mutua' and phase = 'ato' and category = 'masturbacao' and not published and image_path is null
+    and tags = '{masturbacao_mutua}' and image_prompt <> ''
+), 'seed: masturbação mútua (categoria masturbacao, rascunho, sem imagem, restrição masturbacao_mutua)');
+select ok((select position from public.guided_acts where slug = 'masturbacao-mutua')
+  > (select max(position) from public.guided_acts where phase = 'aquecimento')
+  and (select position from public.guided_acts where slug = 'masturbacao-mutua')
+  < (select min(position) from public.guided_acts where category = 'oral'), 'seed: masturbação mútua fica entre o aquecimento e o primeiro oral');
+-- Exibição, anal nele e chicote (migration 20270103000000): rascunho sem imagem, marcas de restrição, brinquedos nos dois sentidos.
+select ok((select count(*) = 2 and bool_and(phase = 'ato' and tags = '{exibicao}' and not published and image_path is null and image_prompt <> '')
+  from public.guided_acts where category = 'exibicao'), 'seed: 2 atos de exibição (categoria exibicao, marca exibicao, rascunho, sem imagem)');
+select ok((select max(position) from public.guided_acts where phase = 'aquecimento') < (select min(position) from public.guided_acts where category = 'exibicao')
+  and (select max(position) from public.guided_acts where category = 'exibicao') < (select position from public.guided_acts where slug = 'masturbacao-mutua'),
+  'seed: exibição fica depois do aquecimento e antes da masturbação mútua');
+select ok((select count(*) = 3 and bool_and(not published and image_path is null)
+  from public.guided_acts where category = 'anal' and slug in ('anal-de-conchinha', 'masturba-e-massageia-a-prostata', 'fio-terra'))
+  and (select bool_and(tags = '{anal,anal_ele}') from public.guided_acts where slug in ('masturba-e-massageia-a-prostata', 'fio-terra')),
+  'seed: atos anais nele (categoria anal, marcas anal e anal_ele, rascunho)');
+select ok((select bool_and('chicote_ele_nela' = any(toys)) from public.guided_acts where slug in ('de-quatro', 'de-brucos', 'em-pe-por-tras', 'beira-da-cama'))
+  and (select bool_and('chicote_ela_nele' = any(toys)) from public.guided_acts where slug in ('cavalgada', 'cavalgada-invertida', 'sentada-no-colo'))
+  and not exists (select 1 from public.guided_acts where 'chicote_ele_nela' = any(toys) and 'chicote_ela_nele' = any(toys)),
+  'seed: chicote ele nela / ela nele nos atos certos (e nenhum ato com os dois sentidos)');
+select throws_ok($$ insert into public.guided_acts (slug, name, phase, category) values ('final-exibicao', 'X', 'final', 'exibicao') $$,
+  '23514', null, 'fase final continua exigindo a categoria final (exibicao também não vale)');
+select throws_ok($$ insert into public.guided_acts (slug, name, phase, category) values ('final-masturbacao', 'X', 'final', 'masturbacao') $$,
+  '23514', null, 'fase final continua exigindo a categoria final');
 select throws_ok($$ insert into public.guided_acts (slug, name, phase, category) values ('fase-invalida', 'X', 'xyz', 'posicao') $$,
   '23514', null, 'fase fora da lista');
 select throws_ok($$ insert into public.guided_acts (slug, name, phase, category) values ('final-sem-cat', 'X', 'final', 'oral') $$,
@@ -198,7 +226,7 @@ select is((select count(*)::int from public.readable_guided_media(array['atos/or
 select pg_temp.login('a9000000-0000-0000-0000-000000000009');
 select is(public.can_use_guided(), true, 'admin: Prazer Guiado completo');
 select is((select count(*)::int from public.guided_lines), 8, 'admin: vê também as falas em rascunho');
-select is((select count(*)::int from public.guided_acts), 27, 'admin: vê todo o catálogo (inclui os 3 finais)');
+select is((select count(*)::int from public.guided_acts), 32, 'admin: vê todo o catálogo (6 aquecimentos, 23 atos e 3 finais)');
 select is((select count(*)::int from public.readable_guided_media(array['linhas/incentivo-2.mp3', 'atos/rascunho.webp', 'qualquer/coisa.mp3'])), 2,
   'admin: arquivos em rascunho, mas nunca caminho não referenciado');
 select lives_ok($$ insert into public.guided_lines (kind, level, toy, text) values ('brinquedo', 2, 'vibrador', 'Liga o vibrador.') $$,

@@ -69,7 +69,10 @@ export type GuidedSession = {
   totalSeconds: number;
   targetSeconds: number;
   segments: GuidedSessionSegment[];
+  /** Primeira faixa (compatibilidade). */
   music: { id: string; title: string; url: string } | null;
+  /** Lista na ordem de reprodução (inclui a primeira; até 8). Uma só = loop; várias = em sequência, voltando à primeira. */
+  musicTracks: { id: string; title: string; url: string }[];
   /** Falas `pular` do nível, assinadas. Conta grátis: []. */
   skipLines: GuidedSkipLineOut[];
   /**
@@ -148,7 +151,10 @@ export async function startGuidedSession(input: GuidedSessionInput): Promise<Gui
   if (!locked && (skipped.warmups || skipped.acts || skipped.short)) {
     console.warn(`[guided] sessão com conteúdo faltando: ${skipped.warmups} passos e ${skipped.acts} atos fora (${plan.skipped.warmups.concat(plan.skipped.acts).map((x) => `${x.name}:${x.reason}`).join(", ")}); ${plan.totalSeconds}s de ${plan.targetSeconds}s`);
   }
-  const musicUrl = plan.music?.audioPath ? urls.get(plan.music.audioPath) : undefined;
+  const musicTracks = plan.musicTracks.flatMap((m) => {
+    const url = m.audioPath ? urls.get(m.audioPath) : undefined;
+    return url ? [{ id: m.id, title: m.title, url }] : [];
+  });
   const narratorRow = loaded.narrators.find((n) => n.id === options.narratorId) ?? loaded.narrators[0] ?? null;
 
   let sessionId: string;
@@ -173,7 +179,8 @@ export async function startGuidedSession(input: GuidedSessionInput): Promise<Gui
     totalSeconds: plan.totalSeconds,
     targetSeconds: plan.targetSeconds,
     segments,
-    music: plan.music && musicUrl ? { id: plan.music.id, title: plan.music.title, url: musicUrl } : null,
+    music: musicTracks[0] ?? null,
+    musicTracks,
     skipLines,
     skipped,
     narrator: narratorRow

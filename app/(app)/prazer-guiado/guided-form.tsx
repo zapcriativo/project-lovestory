@@ -124,7 +124,11 @@ export function GuidedForm({ setup }: { setup: Setup }) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setChoices((c) => ({
         furniture: valid(saved.furniture, usableFurniture),
-        exclude: valid(saved.exclude, setup.restrictions.map((r) => r.id)),
+        // Escolhas salvas antes de existir "Anal nele": quem recusou "Anal" continua recusando o anal nele (opt-in).
+        exclude: (() => {
+          const ex = valid(saved.exclude, setup.restrictions.map((r) => r.id));
+          return ex.includes("anal") && !ex.includes("anal_ele") && setup.restrictions.some((r) => r.id === "anal_ele") ? [...ex, "anal_ele"] : ex;
+        })(),
         toys: valid(saved.toys, setup.toys.map((t) => t.id)),
         narratorId: setup.narrators.some((n) => n.id === saved.narratorId) ? (saved.narratorId ?? c.narratorId) : c.narratorId,
         level: saved.level === 2 ? 2 : 1,
@@ -325,7 +329,7 @@ export function GuidedForm({ setup }: { setup: Setup }) {
       <Section title="Música">
         <div className="flex flex-wrap gap-2">
           <Choice type="radio" name="music" checked={choices.musicMode === "random"} onChange={() => set("musicMode", "random")}>
-            Aleatória
+            Todas, em sequência
           </Choice>
           {readyMusic.length > 0 && (
             <Choice type="radio" name="music" checked={choices.musicMode === "pick"} onChange={() => setChoices((c) => ({ ...c, musicMode: "pick", musicId: c.musicId ?? readyMusic[0].id }))}>

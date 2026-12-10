@@ -45,6 +45,7 @@ export default async function GuidedAdminPage() {
         <h2 id="acts-title" className="font-serif text-2xl text-cream">
           Atos
         </h2>
+        <p className="max-w-2xl text-sm text-muted">Na sessão a ordem é por categoria: exibição, masturbação mútua, sexo oral, posições e anal (depois do aquecimento e antes do final). O tempo de cada ato diminui nas sessões curtas.</p>
         <ActList items={of("ato")} before={of("aquecimento")} after={of("final")} />
       </section>
 

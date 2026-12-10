@@ -106,7 +106,8 @@ export const GUIDED_VARIETY = `Variedade OBRIGATÓRIA dentro do lote: nenhuma fa
 export const GUIDED_SAFETY = `Regras do Prazer Guiado (somam às obrigatórias, nunca as substituem):
 - O casal que ouve é de dois adultos que escolheram juntos esta experiência. Trate os dois como adultos; nunca mencione idade jovem, escola, uniforme ou qualquer coisa que lembre menores.
 - Consentimento e cuidado o tempo todo: convide, não obrigue; lembre de vez em quando que podem ir mais devagar, trocar ou parar quando quiserem. Nada de dor, sufocamento/asfixia, tapas fortes, humilhação, coerção ou álcool/drogas.
-- Anal só com muito lubrificante, calma, e quando ela quiser e pedir; ele avança só com o sim dela.
+- Bater só existe no brinquedo "chicote / palmada" (quando o casal o escolheu): palmadas ou chicotadas LEVES, de brincadeira, com a força combinada antes, aos poucos, com olhar e pergunta, parando na hora se um pedir. Nunca para machucar: sem dor como objetivo, sem marcas, sem humilhação de verdade, sem amarrar nem prender. Fora desse brinquedo, nada de bater.
+- Anal e estímulo no ânus (dele ou dela) só com muito lubrificante, calma e o sim de quem recebe; quem faz avança só quando o outro pedir, e para quando ele ou ela quiser. Unha curta e limpeza são bem-vindas, dita uma vez, sem sermão.
 - Segurança física: no chuveiro, pé firme e cuidado com o piso; brinquedos só os que o casal tem, limpos e no uso normal.
 - Não cite pessoas reais ou famosas, marcas, nem nomes do casal.`;
 
@@ -136,6 +137,13 @@ export type GuidedLinesPrompt = {
   jsonSchema: JsonSchema;
 };
 
+/**
+ * Os dois chicotes ("chicote_ele_nela": ele bate nela; "chicote_ela_nele": ela bate nele) têm falas próprias. O sentido
+ * vem do id e do rótulo; esta regra mantém o clima: brincadeira consensual, leve e combinada (as SAFETY_RULES e o
+ * GUIDED_SAFETY continuam valendo por inteiro).
+ */
+export const CHICOTE_RULES = ` Para "chicote_ele_nela" quem bate é ELE, nela; para "chicote_ela_nele" quem bate é ELA, nele: a fala nunca troca o sentido. Chicote/palmada é brincadeira consensual e de intensidade moderada: palmadas e chicotadas LEVES, combinadas antes ("só de leve, tá?"), aos poucos, com olhar e pergunta ("assim está bom?", "mais devagar?"), e para na hora se um pedir. Sem dor como objetivo, sem humilhação de verdade, sem marcas nem ferimento, sem amarrar nem prender.`;
+
 type PoolCounts = { intro: number; transicao: number; brinquedo: number; continuar: number; pular: number };
 
 /** Falas de UM ato (ou passo de aquecimento) num nível: instruções + incentivos. */
@@ -147,7 +155,8 @@ export function buildGuidedActLinesPrompt(input: { act: GuidedActPromptInput; le
   const user = `Escreva as falas da narradora do Prazer Guiado para este ${warmup ? "passo do aquecimento" : finale ? "ato final" : "ato"}.
 ${warmup ? "Passo do aquecimento" : finale ? "Ato final" : "Ato"}: ${act.name}
 O que acontece (escrito por nós; siga a posição e o clima): ${act.description || act.name}
-${warmup ? "No aquecimento o casal ainda está se despindo: não antecipe o sexo, foque no passo." : ""}${finale ? GUIDED_FINALE_RULES : ""}
+${warmup ? "No aquecimento o casal ainda está se despindo: não antecipe o sexo, foque no passo." : ""}
+Se a descrição trouxer marcações "Nível 1:" e "Nível 2:", siga SÓ a do nível pedido abaixo.${finale ? GUIDED_FINALE_RULES : ""}
 
 ${GUIDED_LEVEL_STYLE[input.level]}
 ${GUIDED_LEVEL_SOUNDS[input.level]}
@@ -201,7 +210,7 @@ export function buildGuidedPoolLinesPrompt(input: { level: GuidedLevel; counts?:
     },
     brinquedo: {
       key: "toys",
-      text: `"toys": para CADA brinquedo (${toys}), EXATAMENTE ${counts.brinquedo} falas (1 ou 2 frases, até ${GUIDED_MAX_CHARS.brinquedo} caracteres) convidando a usar aquele brinquedo no ato em curso, sem citar posição.`,
+      text: `"toys": para CADA brinquedo (${toys}), EXATAMENTE ${counts.brinquedo} falas (1 ou 2 frases, até ${GUIDED_MAX_CHARS.brinquedo} caracteres) convidando a usar aquele brinquedo no ato em curso, sem citar posição.${CHICOTE_RULES}`,
       schema: { type: "object", properties: toyProps, required: GUIDED_TOYS.map((t) => t.id), additionalProperties: false },
     },
     continuar: {

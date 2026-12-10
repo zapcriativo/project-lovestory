@@ -81,6 +81,17 @@ export class SceneMusic {
     this.apply();
   }
 
+  /** Duração da faixa (s), quando já carregada; null antes disso. Só leitura (usado pela lista do Prazer Guiado). */
+  get duration(): number | null {
+    const d = this.track?.buffer?.duration ?? this.el?.duration;
+    return d && Number.isFinite(d) ? d : null;
+  }
+
+  /** A faixa não pôde ser carregada/tocada (nem pelo plano B) ou foi descartada. */
+  get hasFailed(): boolean {
+    return this.failed;
+  }
+
   dispose() {
     this.failed = true;
     if (this.stopTimer) clearTimeout(this.stopTimer);

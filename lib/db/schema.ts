@@ -369,8 +369,8 @@ export const guided_acts = pgTable("guided_acts", {
   name: text("name").notNull(),
   /** 'aquecimento' | 'ato' | 'final' (o final é o último segmento da sessão). */
   phase: text("phase").$type<"aquecimento" | "ato" | "final">().notNull(),
-  /** 'aquecimento' | 'oral' | 'posicao' | 'anal' | 'final' ('final' só na fase final, e vice-versa). */
-  category: text("category").$type<"aquecimento" | "oral" | "posicao" | "anal" | "final">().default("posicao").notNull(),
+  /** 'aquecimento' | 'exibicao' | 'masturbacao' | 'oral' | 'posicao' | 'anal' | 'final' ('final' só na fase final, e vice-versa). */
+  category: text("category").$type<"aquecimento" | "exibicao" | "masturbacao" | "oral" | "posicao" | "anal" | "final">().default("posicao").notNull(),
   description: text("description").default("").notNull(),
   furniture: text("furniture").array().default(sql`'{}'::text[]`).notNull(),
   tags: text("tags").array().default(sql`'{}'::text[]`).notNull(),
