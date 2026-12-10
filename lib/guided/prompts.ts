@@ -31,7 +31,7 @@ export const GUIDED_MAX_CHARS: Record<GuidedLineKind, number> = {
 /** Estilo do texto por nível (a mesma gradação dos contos: 1 = leve/média, 2 = intensa). */
 export const GUIDED_LEVEL_STYLE: Record<GuidedLevel, string> = {
   1: `Nível 1 (sensual): sugestivo, elegante e quente. SEM baixo calão e SEM termos anatômicos crus (nada de nomes vulgares de genitais nem de atos). Diga o que fazer com clareza, mas por imagens e verbos delicados ("desça beijando até entre as coxas dela", "deixe que ela sinta você por inteiro", "encaixem os corpos devagar").`,
-  2: `Nível 2 (explícito): direto e sem rodeios, em português do Brasil coloquial, com baixo calão MODERADO e atos concretos (quem faz o quê, em quem, onde e como). Ex. do tom: "chupa ela devagar, sem pressa", "mete fundo e devagar, olhando nos olhos dela". O palavrão expressa tesão e entrega, nunca desprezo: sem xingamento humilhante e sem exagero.`,
+  2: `Nível 2 (explícito): direto e sem rodeios, em português do Brasil , com baixo calão as vezes e atos concretos (quem faz o quê, em quem, onde e como). Ex. do tom: "chupa ela devagar, sem pressa", "mete fundo e devagar, olhando nos olhos dela". O palavrão expressa tesão e entrega, nunca desprezo: sem xingamento humilhante e sem exagero, apenas coisas como fode ela bem gostoso, sente gostoso nesse pau, quero ver metendo bem fundo.`,
 };
 
 /** Gemidos por nível: o nível 1 só tem os baixinhos e sussurrados; o 2 pode ter mais e, raramente, o alto. */
