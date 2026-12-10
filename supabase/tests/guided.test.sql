@@ -104,8 +104,8 @@ update public.guided_lines set text = 'Fiquem [pause3s] quietos agora vem' where
 select is((select audio_parts from public.guided_lines where id = 'b1000000-0000-0000-0000-00000000000a'), null,
   'marca movida de lugar: as partes são descartadas');
 delete from public.guided_lines where id = 'b1000000-0000-0000-0000-00000000000a';
-select is((select count(*)::int from public.guided_lines where style_version = 1 and delivery = 'auto'), (select count(*)::int from public.guided_lines),
-  'padrão: estilo versão 1 e entrega auto');
+select is((select count(*)::int from public.guided_lines where style_version = 1 and delivery = 'soft'), (select count(*)::int from public.guided_lines),
+  'padrão: estilo versão 1 e entrega soft (voz suave)');
 select is((select count(*)::int from public.guided_narrators where is_default), 1, 'seed: uma narradora padrão');
 select is((select count(*)::int from public.guided_acts where phase = 'aquecimento'), 6, 'seed: 6 passos de aquecimento');
 select is((select count(*)::int from public.guided_acts where phase = 'ato'), 23, 'seed: 23 atos (inclui masturbação mútua, 2 exibições e 2 anais nele)');

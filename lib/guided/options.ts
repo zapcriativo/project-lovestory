@@ -92,8 +92,8 @@ export const GUIDED_LINE_KIND_LABELS: Record<GuidedLineKind, string> = {
   pular: "Pular para o próximo",
 };
 
-/** Como a fala é entregue no TTS xAI: `auto` decide pelo tipo (ver lib/guided/speech-text.ts), `soft` embrulha em <soft>, `plain` não embrulha. */
-export const GUIDED_DELIVERIES = ["auto", "soft", "plain"] as const;
+/** Como a fala é entregue no TTS xAI: `soft` (padrão) embrulha em <soft>, `auto` decide pelo tipo (ver lib/guided/speech-text.ts), `plain` não embrulha. */
+export const GUIDED_DELIVERIES = ["soft", "auto", "plain"] as const;
 export type GuidedDelivery = (typeof GUIDED_DELIVERIES)[number];
 
 /** Versão do estilo de texto das falas geradas: 1 = antes de dez/2026 (robótico), 2 = conversa natural, narradora presente. */
