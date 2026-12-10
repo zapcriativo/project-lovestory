@@ -43,7 +43,7 @@ export type GuidedToy = (typeof GUIDED_TOYS)[number]["id"];
 /** Nível das falas: 1 sensual (sem baixo calão), 2 explícito. */
 export const GUIDED_LEVELS = [
   { id: 1, label: "Nível 1 — sensual", hint: "Sugestivo e elegante, sem palavrão nem termo cru." },
-  { id: 2, label: "Nível 2 — explícito", hint: "Direto e sem rodeios, com palavrão moderado." },
+  { id: 2, label: "Nível 2 — explícito", hint: "Intenso: linguagem crua e suja, com palavrão e nome vulgar das partes." },
 ] as const;
 export type GuidedLevel = 1 | 2;
 
