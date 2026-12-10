@@ -92,10 +92,11 @@ describe("texto para o TTS", () => {
 });
 
 describe("prompt da ilustração", () => {
-  it("estilo fixo, figuras sem rosto e sem genitália, sem texto", () => {
+  it("estilo fixo de arte de linha, rostos sem detalhe e sem genitália, sem texto", () => {
     const p = guidedActImagePrompt({ name: "Oral nela na cadeira", image_prompt: "woman seated on a chair leaning back, man kneeling in front of her with his head between her knees", furniture: ["cadeira"] });
     expect(p).toContain(GUIDED_ACT_STYLE);
-    expect(p).toMatch(/faceless/);
+    expect(p).toMatch(/line art/);
+    expect(p).toMatch(/no facial detail/);
     expect(p).toMatch(/no genitals/);
     expect(p).toMatch(/No text/);
     expect(p).toContain("adult woman seated on a chair");

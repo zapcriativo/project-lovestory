@@ -1,6 +1,6 @@
-// Prazer Guiado: ilustração de cada ato/passo. Estilo FIXO e próprio (não é o das histórias): ilustração vetorial
-// chapada de manual, duas figuras estilizadas sem rosto (ela amarelo-dourado, ele magenta), móvel em traço simples,
-// fundo branco. Sem genitália, sem detalhe anatômico, sem texto. 1:1.
+// Prazer Guiado: ilustração de cada ato/passo. Estilo FIXO e próprio (não é o das histórias): desenho só de traços
+// (arte de linha em tinta preta, sem cor nem preenchimento), duas figuras com rostos escondidos ou sem detalhe, móvel em
+// traço simples, fundo branco. Sem genitália, sem detalhe anatômico, sem texto. 1:1.
 // A pose vem de guided_acts.image_prompt (inglês, editável no admin) e passa por sanitizeIntimateField: o texto explícito
 // das falas NUNCA entra aqui, e termos proibidos (atos explícitos, menores, coerção) saem do prompt.
 
@@ -8,17 +8,17 @@ import { sanitizeIntimateField } from "@/lib/venice/intimate-prompt";
 import { furnitureLabel } from "@/lib/guided/options";
 
 export const GUIDED_ACT_STYLE = [
-  "Minimal flat vector illustration, like a clean modern instruction diagram.",
-  "Exactly two stylized faceless adult figures with smooth simplified silhouettes and no facial features: the woman is a solid golden-yellow shape, the man is a solid magenta shape.",
-  "Bodies are simplified flat shapes with no anatomical detail: no genitals, no nipples, no body hair.",
-  "Furniture drawn as a few simple thin dark-grey outlines.",
+  "Minimalist black ink line art on a pure white background, like an elegant hand-drawn instruction illustration: confident continuous contour lines of varying thickness, no color, no fill, no shading.",
+  "Exactly two adult figures drawn only with simple flowing outlines: the woman has long hair, the man has short hair; their faces are hidden, turned away, pressed together or left blank, with no facial detail.",
+  "Bodies are graceful simplified outlines with no anatomical detail: no genitals, no nipples, no body hair.",
+  "Any furniture is drawn with a few simple matching ink lines.",
   "Plain pure white background, generous empty margin, centered composition, the whole pose fully visible in frame.",
   "No text, no letters, no numbers, no labels, no arrows, no logo, no watermark.",
 ].join(" ");
 
 export const GUIDED_ACT_NEGATIVE = [
   "genitals, penis, vagina, nipples, explicit nudity, close-up, bodily fluids",
-  "face, facial features, eyes, mouth, realistic skin, photo, photorealistic, 3d render, painting, sketch texture, gradient background, shadows, scenery, room interior",
+  "detailed face, facial features, eyes, mouth, realistic skin, photo, photorealistic, 3d render, painting, color, colored fill, flat color shapes, pencil shading, hatching, crosshatching, gradient background, shadows, scenery, room interior",
   "child, minor, teen, childlike body, small body, school uniform",
   "violence, restraints, ropes, handcuffs, choking, pain",
   "text, letters, words, numbers, caption, label, arrow, logo, watermark, signature, extra limbs, extra fingers, distorted anatomy, more than two people",
