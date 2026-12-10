@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { getGuidedAdminOverview } from "@/lib/data";
 import { buttonStyles } from "@/components/ui";
-import { ActList, MissingPanel, PoolSummary } from "./overview";
+import { ActList, ConvertImagesPanel, MissingPanel, PoolSummary } from "./overview";
 
 export const metadata: Metadata = { title: "Prazer Guiado" };
 export const maxDuration = 300;
@@ -30,6 +30,8 @@ export default async function GuidedAdminPage() {
       </div>
 
       <MissingPanel />
+
+      <ConvertImagesPanel />
 
       <section aria-labelledby="warm-title" className="space-y-3">
         <h2 id="warm-title" className="font-serif text-2xl text-cream">

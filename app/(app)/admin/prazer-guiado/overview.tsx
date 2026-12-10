@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import {
   checkGuidedMusic,
+  convertGuidedActImages,
   estimateGuidedMissing,
   generateGuidedActImage,
   generateGuidedLines,
@@ -279,6 +280,40 @@ export function MissingPanel() {
       </h2>
       <p className="text-sm text-muted">Gera as falas dos atos sem texto, narra as que estão sem áudio, cria as imagens e as músicas que faltam. Mostra o custo antes e pede confirmação.</p>
       <CostAction label="Gerar tudo que falta" estimate={estimate} run={run} variant="primary" onDone={() => router.refresh()} />
+    </section>
+  );
+}
+
+/** Converte as ilustrações antigas (preto sobre branco) para as cores do site. Sem IA, sem custo; pode repetir à vontade. */
+export function ConvertImagesPanel() {
+  const router = useRouter();
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [pending, start] = useTransition();
+
+  const convert = () => {
+    if (!window.confirm("Converter as ilustrações antigas (fundo branco) para o fundo escuro com traços rosa claro? Não usa IA nem tem custo, e as que já estão no estilo novo não mudam. A imagem antiga só é apagada depois da nova ser salva.")) return;
+    setError(null);
+    setMessage(null);
+    start(async () => {
+      const r = await convertGuidedActImages();
+      if (!r.ok) return setError(r.error);
+      const failures = r.failed.length ? ` Falharam (a original foi mantida): ${r.failed.map((f) => `${f.name} (${f.error})`).join("; ")}` : "";
+      setMessage(`${r.converted} imagem(ns) convertida(s), ${r.skipped} já no estilo novo ou sem imagem.${failures}`);
+      router.refresh();
+    });
+  };
+
+  return (
+    <section aria-labelledby="convert-title" className="space-y-3 rounded-xl border border-line/60 bg-plum/60 p-5">
+      <h2 id="convert-title" className="font-serif text-2xl text-cream">
+        Estilo das ilustrações
+      </h2>
+      <p className="text-sm text-muted">As ilustrações novas já saem com fundo roxo escuro e traços rosa claro. Use o botão para converter, de uma vez, as que foram geradas antes (preto sobre branco). Sem custo de IA.</p>
+      <button type="button" onClick={convert} disabled={pending} className={buttonStyles.outline}>
+        {pending ? "Convertendo…" : "Converter imagens existentes para o novo estilo"}
+      </button>
+      <FormMessage error={error} success={message} />
     </section>
   );
 }

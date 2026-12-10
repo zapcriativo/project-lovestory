@@ -15,6 +15,7 @@ import { generateSceneImage } from "@/lib/ai/scene-image";
 import { storeImageAvatar } from "@/lib/guided/avatar";
 import { loadDefaultNarrator } from "@/lib/guided/catalog";
 import { GUIDED_ACT_NEGATIVE, guidedActImagePrompt } from "@/lib/guided/image";
+import { GUIDED_DARK_MARK, isMarkedDark, toGuidedPalette } from "@/lib/guided/image-palette";
 import { buildGuidedMusicPrompt } from "@/lib/guided/music";
 import {
   FURNITURE_IDS,
@@ -644,7 +645,8 @@ export async function estimateGuidedActImage(): Promise<GuidedAdminResult<{ cost
 
 /**
  * Gera 2 variantes da ilustração do ato (data URLs, nada é gravado). Estilo fixo (lib/guided/image.ts) + a pose do
- * `image_prompt` sanitizada; Seedream e, se borrar/bloquear, Qwen. Escolha com saveGuidedActImage.
+ * `image_prompt` sanitizada; Seedream e, se borrar/bloquear, Qwen. O modelo desenha preto sobre branco e o servidor
+ * converte para as cores do site (fundo roxo quase preto, traços rosa claro; sem custo extra). Escolha com saveGuidedActImage.
  */
 export async function generateGuidedActImage(actId: string): Promise<GuidedAdminResult<{ images: string[]; prompt: string; costUsd: number; models: string[] }>> {
   const admin = await requireAdmin();
@@ -656,20 +658,39 @@ export async function generateGuidedActImage(actId: string): Promise<GuidedAdmin
   if (!act.image_prompt.trim()) return { ok: false, error: "Descreva a pose (em inglês) antes de gerar." };
   const prompt = guidedActImagePrompt(act);
   const results = await Promise.allSettled([0, 1].map(() => generateSceneImage(prompt, { aspect: "1:1", negative: GUIDED_ACT_NEGATIVE })));
-  const ok = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
   const costUsd = results.reduce((s, r) => s + (r.status === "fulfilled" ? r.value.costUsd : Number((r.reason as { costUsd?: number })?.costUsd ?? 0)), 0);
-  if (!ok.length) {
-    const reason = results.find((r) => r.status === "rejected") as PromiseRejectedResult | undefined;
-    return { ok: false, error: publicErrorMessage(reason?.reason, "Não foi possível gerar a imagem.") };
+  const images: string[] = [];
+  const models: string[] = [];
+  for (const r of results) {
+    if (r.status !== "fulfilled") continue;
+    try {
+      const out = await toGuidedPalette(Buffer.from(r.value.image.base64, "base64"), r.value.image.mime);
+      images.push(`data:${out.mime};base64,${Buffer.from(out.bytes).toString("base64")}`);
+      models.push(r.value.model);
+    } catch (e) {
+      console.error("[guided-image] conversão de cores falhou:", e instanceof Error ? e.message : e);
+    }
   }
-  return { ok: true, images: ok.map((r) => `data:${r.image.mime};base64,${r.image.base64}`), prompt, costUsd, models: ok.map((r) => r.model) };
+  if (!images.length) {
+    const reason = results.find((r) => r.status === "rejected") as PromiseRejectedResult | undefined;
+    return { ok: false, error: reason ? publicErrorMessage(reason.reason, "Não foi possível gerar a imagem.") : "A imagem foi gerada, mas não deu para aplicar as cores do site.", costUsd };
+  }
+  return { ok: true, images, prompt, costUsd, models };
 }
 
 async function storeActImage(adminId: string, actId: string, bytes: Buffer | Uint8Array, mime: string): Promise<GuidedAdminResult<{ imageUrl: string | null }>> {
   const [act] = await withViewer(adminId, (tx) => tx.select({ old: guided_acts.image_path }).from(guided_acts).where(eq(guided_acts.id, actId)).limit(1));
   if (!act) return { ok: false, error: "Ato não encontrado." };
-  const path = `atos/${actId}-${Date.now()}.${IMAGE_EXT[mime]}`;
-  const { error } = await bucket().upload(path, bytes, { contentType: mime });
+  // Toda ilustração gravada passa pelas cores do site: preto sobre branco vira roxo escuro + rosa claro; uma imagem que já
+  // tem fundo escuro fica como está. O nome leva a marca "-dk" (já no estilo novo), usada pela conversão em lote.
+  let img: Awaited<ReturnType<typeof toGuidedPalette>>;
+  try {
+    img = await toGuidedPalette(bytes, mime);
+  } catch {
+    return { ok: false, error: "Não foi possível ler a imagem." };
+  }
+  const path = `atos/${actId}-${Date.now()}${GUIDED_DARK_MARK}.${IMAGE_EXT[img.mime]}`;
+  const { error } = await bucket().upload(path, img.bytes, { contentType: img.mime });
   if (error) return { ok: false, error: "Falha ao salvar a imagem." };
   const saved = await withViewer(adminId, (tx) => tx.update(guided_acts).set({ image_path: path }).where(eq(guided_acts.id, actId)).returning({ id: guided_acts.id })).catch(() => []);
   if (!saved.length) {
@@ -680,6 +701,63 @@ async function storeActImage(adminId: string, actId: string, bytes: Buffer | Uin
   revalidate();
   const urls = await signGuidedMediaFor(adminId, [path]);
   return { ok: true, imageUrl: urls.get(path) ?? null };
+}
+
+/**
+ * Converte para as cores do site as ilustrações JÁ gravadas (brancas), sem chamar a IA e sem custo. Idempotente:
+ * pula as marcadas "-dk" e as que já têm fundo escuro. A imagem antiga só é apagada depois de a nova estar gravada e
+ * registrada; se qualquer passo falhar, a original continua valendo.
+ */
+export async function convertGuidedActImages(): Promise<GuidedAdminResult<{ converted: number; skipped: number; failed: { name: string; error: string }[] }>> {
+  const admin = await requireAdmin();
+  const acts = await withViewer(admin.id, (tx) => tx.select({ id: guided_acts.id, name: guided_acts.name, image: guided_acts.image_path }).from(guided_acts).where(sql`${guided_acts.image_path} is not null`));
+  let converted = 0;
+  let skipped = 0;
+  const failed: { name: string; error: string }[] = [];
+  for (const act of acts) {
+    const old = act.image;
+    if (!old || isMarkedDark(old)) {
+      skipped++;
+      continue;
+    }
+    const fail = (error: string) => failed.push({ name: act.name, error });
+    const { data, error } = await bucket().download(old);
+    if (error || !data) {
+      fail("Não foi possível baixar a imagem.");
+      continue;
+    }
+    let out: Awaited<ReturnType<typeof toGuidedPalette>>;
+    try {
+      const bytes = new Uint8Array(await data.arrayBuffer());
+      out = await toGuidedPalette(bytes, sniffImage(bytes) ?? "image/png");
+    } catch {
+      fail("Arquivo de imagem ilegível.");
+      continue;
+    }
+    if (!out.converted) {
+      skipped++; // já tinha fundo escuro (enviada à mão no estilo novo)
+      continue;
+    }
+    const path = `atos/${act.id}-${Date.now()}${GUIDED_DARK_MARK}.png`;
+    const up = await bucket().upload(path, out.bytes, { contentType: out.mime });
+    if (up.error) {
+      fail("Falha ao salvar a nova imagem.");
+      continue;
+    }
+    // Só troca se o ato ainda aponta para a imagem lida (evita atropelar uma imagem nova escolhida nesse meio tempo).
+    const saved = await withViewer(admin.id, (tx) =>
+      tx.update(guided_acts).set({ image_path: path }).where(and(eq(guided_acts.id, act.id), eq(guided_acts.image_path, old))).returning({ id: guided_acts.id }),
+    ).catch(() => []);
+    if (!saved.length) {
+      await removeFiles([path]);
+      fail("Falha ao registrar a nova imagem (a original foi mantida).");
+      continue;
+    }
+    await removeFiles([old]);
+    converted++;
+  }
+  if (converted) revalidate();
+  return { ok: true, converted, skipped, failed };
 }
 
 /** Grava como ilustração do ato uma das variantes de generateGuidedActImage (apaga a anterior). */

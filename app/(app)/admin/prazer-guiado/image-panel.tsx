@@ -30,9 +30,9 @@ export function ImagePanel({ actId, imageUrl }: { actId: string; imageUrl: strin
   };
 
   return (
-    <Panel title="Ilustração" description="Estilo fixo de desenho. A imagem aparece em tela cheia durante o ato. Escolha uma das duas variantes geradas ou envie a sua (PNG, JPG ou WEBP até 10 MB).">
+    <Panel title="Ilustração" description="Estilo fixo de desenho (traços rosa claro sobre fundo roxo escuro; imagens com fundo claro são convertidas ao salvar). A imagem aparece em tela cheia durante o ato. Escolha uma das duas variantes geradas ou envie a sua (PNG, JPG ou WEBP até 10 MB).">
       <div className="grid gap-4 md:grid-cols-[14rem_1fr]">
-        <div className="aspect-[3/4] w-56 overflow-hidden rounded-xl bg-wine ring-1 ring-line">
+        <div className="aspect-[3/4] w-56 overflow-hidden rounded-xl bg-night ring-1 ring-line">
           {current ? <img src={current} alt="Ilustração atual do ato" className="size-full object-cover" /> : <p className="flex size-full items-center justify-center p-4 text-center text-sm text-muted">Sem imagem</p>}
         </div>
         <div className="space-y-4">
