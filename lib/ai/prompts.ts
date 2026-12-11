@@ -371,6 +371,8 @@ export function biblePrompt(
   settings: GenerationSettings,
   tagSlugs: string[],
   existingCast: CastCharacter[] = [],
+  /** Bloco de nomes já usados no catálogo (`namesInUseBlock`, lib/ai/names.ts); vazio na reescrita de texto (sem personagem nova). */
+  namesBlock = "",
 ) {
   const maxCharacters = Math.max(4, existingCast.length);
   const lang = settingsLanguage(settings);
@@ -418,7 +420,7 @@ Duração: cerca de ${settings.targetMinutes} minutos de narração (≈ ${words
 Número de partes do roteiro: ${settings.parts}
 Idioma da história: ${lang.writing}. Convenção de diálogo: ${lang.dialogueRule}.
 Intensidade: ${settings.intensity} — ${intensityGuide(settings.intensity, lang)}
-${settings.intensity === "intensa" ? intensaStructure(settings) : ""}${actsBlock}${tagsBlock}${menageBlock}${castBlock}
+${settings.intensity === "intensa" ? intensaStructure(settings) : ""}${actsBlock}${tagsBlock}${menageBlock}${castBlock}${namesBlock ? `\n${namesBlock}\n` : ""}
 ${cityRuleFor(lang)}${era ? `\n\n${era}` : ""}${pov ? `\n\n${pov}` : ""}
 
 Devolva JSON com:

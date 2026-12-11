@@ -46,7 +46,7 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
   const [tags, characters, origins, categories, seriesOptions, stories] = await Promise.all([
     getTags(lang),
     // Só protagonistas (personagens de apoio não viram filtro), como no Descobrir.
-    getCharacters({ protagonistsOnly: true, lang }),
+    getCharacters({ protagonistsOnly: true, lang, excludeAnonymousOnly: true }),
     getOrigins({ protagonistsOnly: true, lang }),
     getCategories(lang),
     getSeriesFilterOptions(lang),

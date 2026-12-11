@@ -132,12 +132,14 @@ import { actForImage, actForPose, defaultActs, MAX_ACTS, normalizeActs, preferre
 import { drawActReferenceImage, loadActReferencePaths } from "@/lib/ai/act-reference-files";
 import { buildSceneLook, cleanLookField } from "@/lib/ai/scene-look";
 import { resolveNarrator, resolveSignature } from "@/lib/ai/pov";
+import { applyRenamesToBible, countNamesInUse, findNameConflicts, nameFixPrompt, nameFixSchema, namesInUseBlock, parseNameFix, signatureConflicts, type Rename } from "@/lib/ai/names";
 import { fallbackBriefing, regenContext, resolveRegenCast, textRegenWarnings } from "@/lib/ai/regen-text";
 import {
   ambientPlanPrompt,
   ambientPlanSchema,
   bibleSchema,
   biblePrompt,
+  settingsLanguage,
   intimateScenePrompt,
   intimateSceneSchema,
   listenMomentsPrompt,
@@ -858,6 +860,74 @@ async function loadExistingCast(db: DbRunner, castIds: string[]): Promise<{ cast
   });
 }
 
+/**
+ * Nomes das personagens NOVAS da bíblia: se o primeiro nome já existe no catálogo, se repete na história ou se a inicial
+ * se repete, pede à IA UMA correção (só os nomes em conflito) e aplica em toda a bíblia. Conflito que sobra vira aviso
+ * (`warnings`, visível no passo) e a geração segue. Devolve o custo da chamada extra (0 sem conflito).
+ */
+async function fixConflictingNames(
+  bible: Bible,
+  cast: CastCharacter[],
+  used: { names: { name: string }[]; signatures: string[] },
+  settings: GenerationSettings,
+  warnings: string[],
+): Promise<number> {
+  const castSlugs = new Set(cast.map((c) => c.slug));
+  const isCast = (c: Bible["characters"][number]) => Boolean(c.existing_slug && castSlugs.has(c.existing_slug));
+  const catalog = [...used.names, ...used.signatures.map((name) => ({ name }))];
+  const anonymous = settings.format === "anonymous" && typeof bible.signature?.name === "string" && bible.signature.name.trim() !== "";
+  const evaluate = () => {
+    const fresh = bible.characters.filter((c) => !isCast(c));
+    const kept = bible.characters.filter(isCast);
+    const conflicts = findNameConflicts(fresh, catalog, [...cast, ...kept]).map((k) => fresh[k.index]);
+    const sig = anonymous && signatureConflicts(bible.signature?.name ?? "", catalog, bible.characters);
+    return { fresh, conflicts, sig };
+  };
+  const first = evaluate();
+  if (!first.conflicts.length && !first.sig) return 0;
+
+  const language = settingsLanguage(settings).writing;
+  const keep = bible.characters.filter((c) => !first.conflicts.includes(c)).map((c) => c.name);
+  const inUse = countNamesInUse(used.names, used.signatures).firsts.slice(0, 150).map((n) => n.name);
+  let spent = 0;
+  try {
+    const { content, costUsd } = await chat(
+      nameFixPrompt({
+        conflicts: first.conflicts.map((c) => ({ name: c.name, age: Number(c.age), description: c.description ?? "" })),
+        signatureName: first.sig ? bible.signature?.name : undefined,
+        setting: bible.setting ?? "",
+        language,
+        forbiddenFirstNames: inUse,
+        keepNames: keep,
+        era: isPeriodEra(settings.era) ? String(settings.era) : undefined,
+      }),
+      { jsonSchema: nameFixSchema as unknown as { name: string; schema: object }, maxTokens: 1500, temperature: 0.8, model: settings.textModel, disableThinking: true },
+    );
+    spent = costUsd;
+    const fix = parseNameFix(parseJsonLoose(content), first.conflicts.map((c) => c.name));
+    // Só vale o nome novo que não cria outro conflito (testado sobre a lista já trocada).
+    const accepted: Rename[] = [];
+    for (const r of fix.renames) {
+      const trial = bible.characters.map((c) => (c.name === r.from ? { ...c, name: r.to } : c)).filter((c) => !isCast(c));
+      const kept = bible.characters.filter(isCast);
+      const clash = findNameConflicts(trial, catalog, [...cast, ...kept]).some((k) => trial[k.index].name === r.to);
+      if (!clash) {
+        accepted.push(r);
+        applyRenamesToBible(bible, [r]);
+      }
+    }
+    if (first.sig && fix.signature && !signatureConflicts(fix.signature, catalog, bible.characters)) {
+      bible.signature = { name: fix.signature, city: bible.signature?.city ?? "" };
+    }
+  } catch (e) {
+    console.error("[bible] correção de nomes falhou:", e);
+  }
+  const left = evaluate();
+  for (const c of left.conflicts) warnings.push(`Nome repetido: "${c.name}" já existe no catálogo ou se repete na história (primeiro nome ou inicial). Revise e renomeie em /admin/personagens.`);
+  if (left.sig) warnings.push(`A assinatura "${bible.signature?.name}" repete um nome já usado. Edite a assinatura na história.`);
+  return spent;
+}
+
 async function runBible(db: DbRunner, job: Job, settings: GenerationSettings, storyId: string): Promise<Executed> {
   const allTags = await db((tx) => tx.select({ id: tags.id, slug: tags.slug, kind: tags.kind }).from(tags));
   const slugs = allTags.map((t) => t.slug);
@@ -874,11 +944,22 @@ async function runBible(db: DbRunner, job: Job, settings: GenerationSettings, st
     : undefined;
   if (settings.regenerateText && !current) throw new Error("História não encontrada.");
   const context = current ? regenContext({ context: job.context_prompt, title: current.title, synopsis: current.synopsis, instruction: settings.regenerateText?.instruction ?? "" }) : job.context_prompt;
-  const { content, costUsd } = await chat(biblePrompt(job.theme, context, settings, slugs, cast), {
+  // Nomes já usados (personagens individuais, também rascunho, e assinaturas): variedade e validação. Reescrita de texto não cria personagem.
+  const usedNames = settings.regenerateText
+    ? { names: [] as { name: string }[], signatures: [] as string[] }
+    : await db(async (tx) => ({
+        names: await tx.select({ name: characters.name }).from(characters).where(eq(characters.kind, "individual")),
+        signatures: (
+          await tx.select({ n: stories.signature_name }).from(stories).where(and(isNotNull(stories.signature_name), ne(stories.id, storyId)))
+        ).map((r) => r.n as string),
+      }));
+  const namesBlock = settings.regenerateText ? "" : namesInUseBlock(countNamesInUse(usedNames.names, usedNames.signatures));
+  const { content, costUsd: bibleCostUsd } = await chat(biblePrompt(job.theme, context, settings, slugs, cast, namesBlock), {
     jsonSchema: bibleSchema,
     maxTokens: 12_000,
     model: settings.textModel,
   });
+  let costUsd = bibleCostUsd;
   const bible = parseJsonLoose<Bible>(content);
   // Paleta da história: a do formulário (série) vale mais que a da IA; limpa pelo mesmo sanitizador das imagens.
   bible.art_direction = cleanPalette(settings.artDirection) || cleanPalette(bible.art_direction);
@@ -888,6 +969,14 @@ async function runBible(db: DbRunner, job: Job, settings: GenerationSettings, st
   // Partes numeradas em ordem (a IA às vezes repete ou pula números).
   bible.parts = bible.parts.slice(0, settings.parts).map((p, i) => ({ number: i + 1, outline: String(p.outline ?? "") }));
   // Rejeita menores e cruza com o elenco existente (o `visual` do banco vale mais que o da IA).
+  // Variedade de nomes (determinística; no máximo UMA correção barata de texto). Roda ANTES de gravar a bíblia, então partes,
+  // elenco e avatares já usam os nomes finais. Não vale para o elenco existente nem para a reescrita de texto.
+  const nameWarnings: string[] = [];
+  let nameFixCostUsd = 0;
+  if (!settings.regenerateText && Array.isArray(bible.characters)) {
+    nameFixCostUsd = await fixConflictingNames(bible, cast, usedNames, settings, nameWarnings);
+    costUsd += nameFixCostUsd;
+  }
   const { assignments, characters: bibleCharacters } = reconcileCast(bible.characters ?? [], cast);
   bible.characters = bibleCharacters;
 
@@ -1011,7 +1100,7 @@ async function runBible(db: DbRunner, job: Job, settings: GenerationSettings, st
     await tx.update(generation_jobs).set({ bible }).where(eq(generation_jobs.id, job.id));
   });
   // newCharacterIds: personagens criadas por esta geração (o passo de avatares gera a foto só delas).
-  return { result: { title: bible.title, parts: bible.parts.length, existingCast: cast.length, newCharacters: fresh.length, newCharacterIds }, costUsd };
+  return { result: { title: bible.title, parts: bible.parts.length, existingCast: cast.length, newCharacters: fresh.length, newCharacterIds, ...(nameWarnings.length ? { warnings: nameWarnings } : {}) }, costUsd };
 }
 
 const AVATAR_CONCURRENCY = 2;

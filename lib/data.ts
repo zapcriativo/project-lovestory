@@ -512,7 +512,19 @@ async function releasedStoryIdsWithTag(tx: Tx, slug: string, lang?: string): Pro
   return new Set(released.map((r) => r.id));
 }
 
-async function loadCharacters(tx: Tx, { origin, protagonistsOnly = false, lang, tag }: { origin?: string; protagonistsOnly?: boolean; lang?: string; tag?: string }) {
+/** Ids das histórias LANÇADAS (no idioma) que NÃO são conto anônimo (`format = 'story'`): o vínculo que vale para a fila de personagens. */
+async function releasedNormalStoryIds(tx: Tx, lang?: string): Promise<Set<string>> {
+  const rows = await tx
+    .select({ id: story_catalog.id })
+    .from(story_catalog)
+    .where(and(eq(story_catalog.status, "published"), lte(story_catalog.publish_at, new Date().toISOString()), eq(story_catalog.format, "story"), inLanguage(lang)));
+  return new Set(rows.map((r) => r.id));
+}
+
+async function loadCharacters(
+  tx: Tx,
+  { origin, protagonistsOnly = false, lang, tag, excludeAnonymousOnly = false }: { origin?: string; protagonistsOnly?: boolean; lang?: string; tag?: string; excludeAnonymousOnly?: boolean },
+) {
   const counts = await characterCountsIn(tx, lang);
   const conditions: (SQL | undefined)[] = [eq(character_catalog.status, "published"), counts ? undefined : gt(character_catalog.published_stories, 0)];
   if (protagonistsOnly && !counts) conditions.push(gt(character_catalog.protagonist_stories, 0));
@@ -536,6 +548,13 @@ async function loadCharacters(tx: Tx, { origin, protagonistsOnly = false, lang, 
     const keep = characterIdsWithAnyStory(byCharacter, tagged);
     result = result.filter((r) => keep.has(r.id!));
   }
+  if (excludeAnonymousOnly) {
+    // Só conto anônimo não conta como vínculo: fica quem tem ao menos uma história lançada normal (casal/herança como no catálogo). E com os demais filtros.
+    const normal = await releasedNormalStoryIds(tx, lang);
+    const byCharacter = normal.size ? await storyIdsByCharacter(tx, result.map((r) => r.id!)) : new Map<string, Set<string>>();
+    const keep = characterIdsWithAnyStory(byCharacter, normal);
+    result = result.filter((r) => keep.has(r.id!));
+  }
   return (await localizeSummaryRows(tx, sortCircles(result), lang)).map(toSummary);
 }
 
@@ -547,8 +566,9 @@ async function loadCharacters(tx: Tx, { origin, protagonistsOnly = false, lang, 
  * `tag` (slug de tag, ex. "lesbico"; fila por representação): só personagens com ao menos uma história LANÇADA com essa tag
  * (no idioma `lang`, se dado), herdando como no catálogo (individual vale pelas histórias dos casais dela; casal, só pelas
  * dele). E com `origin`/`protagonistsOnly`. Tag inexistente = lista vazia. Sem `tag`, nada muda.
+ * `excludeAnonymousOnly` (filas do Descobrir e /buscar; padrão false): tira quem só aparece em contos anônimos (`format = 'anonymous'`).
  */
-export async function getCharacters(opts: { origin?: string; protagonistsOnly?: boolean; lang?: string; tag?: string } = {}): Promise<CharacterSummary[]> {
+export async function getCharacters(opts: { origin?: string; protagonistsOnly?: boolean; lang?: string; tag?: string; excludeAnonymousOnly?: boolean } = {}): Promise<CharacterSummary[]> {
   return withSessionDb((tx) => loadCharacters(tx, opts));
 }
 

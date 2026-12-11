@@ -42,7 +42,7 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/">) {
   const [all, filtered, characters, origins, news, library, freeStory, categories, allTags, seriesShelf] = await Promise.all([
     getCatalog({ lang }),
     getCatalog({ character: personagem, origin: origem, tags: representacao ? [representacao] : undefined, lang }),
-    getCharacters({ origin: origem, protagonistsOnly: true, lang, tag: representacao }),
+    getCharacters({ origin: origem, protagonistsOnly: true, lang, tag: representacao, excludeAnonymousOnly: true }),
     getOrigins({ protagonistsOnly: true, lang }),
     getFollowedCharactersNews(new Date(), lang),
     viewer ? getLibrary(viewer, lang) : Promise.resolve([]),
