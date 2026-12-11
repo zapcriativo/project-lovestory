@@ -20,7 +20,7 @@ vi.mock("@/lib/ai/scene-image", async (orig) => {
     ...real,
     generateSceneImage: async (prompt: string, opts: Record<string, unknown>) => {
       spy.scene.push({ prompt, opts });
-      return { image: { base64: "AAAA", mime: "image/webp" }, model: "seedream-v5-5", fallback: false, costUsd: 0.0255 };
+      return { image: { base64: "AAAA", mime: "image/webp" }, model: "seedream-v5-5", fallback: false, costUsd: 0.03 };
     },
   };
 });
@@ -118,7 +118,7 @@ beforeEach(() => {
 describe("renderRecipe: imagem de cena", () => {
   it("gera pelo mesmo caminho da geração: descrição, só quem aparece, roupa, lugar, objetos, paleta e cor/luz, 1:1 nas extras", async () => {
     const r = await renderRecipe(ctx(), recipe(), { instruction: "", salt: 4 });
-    expect(r).toMatchObject({ model: "seedream-v5-5", costUsd: 0.0255 });
+    expect(r).toMatchObject({ model: "seedream-v5-5", costUsd: 0.03 });
     expect(spy.scene).toHaveLength(1);
     const { prompt, opts } = spy.scene[0];
     expect(opts).toEqual({ aspect: "1:1" });

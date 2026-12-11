@@ -341,7 +341,7 @@ describe("custo extra", () => {
     // A geração do zero e o Qwen (2ª opção) NÃO entram na estimativa: só no custo executado.
     expect(intimateCostUsd({ intensity: "intensa", images: true, narration: true }, { intimateImage: "seedream-v4" })).toBeCloseTo(0.208, 5);
     // modelo de edição fixo cobrado por imagem base: 3 imagens base (2 avatares + referência)
-    expect(intimateCostUsd({ intensity: "leve", images: true, narration: true }, { intimateEdit: "seedream-v5-5-edit" })).toBeCloseTo(0.008 + 0.0255 + 3 * 0.010199235, 5);
+    expect(intimateCostUsd({ intensity: "leve", images: true, narration: true }, { intimateEdit: "seedream-v5-5-edit" })).toBeCloseTo(0.008 + 0.03 + 3 * 0.0119991, 5);
     expect(intimateCostUsd({ intensity: "intensa", images: true, narration: true, acts: 2 }, { intimateEdit: "chroma" })).toBeCloseTo(0.028, 5);
     // Sem imagens: só a análise (para os efeitos da narração); sem imagens nem narração: nada.
     expect(intimateCostUsd({ intensity: "leve", images: false, narration: true })).toBeCloseTo(0.008, 5);

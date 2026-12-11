@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   created: [] as { storyId: string; userId: string; instruction: string }[],
   createError: null as null | Error,
   one: [] as { storyId: string; assetId: string; instruction: string }[],
-  oneResult: { ok: true, path: "s/ouvir-new.webp", model: "seedream-v5-5", costUsd: 0.0255, described: false } as unknown,
+  oneResult: { ok: true, path: "s/ouvir-new.webp", model: "seedream-v5-5", costUsd: 0.03, described: false } as unknown,
   storyExists: true,
   urls: new Map<string, string>(),
   revalidated: [] as string[],
@@ -53,7 +53,7 @@ const info = (over: Record<string, unknown> = {}) => ({
   sceneCount: 3,
   intimateCount: 1,
   withoutTrace: 2,
-  sceneUsd: 0.0255,
+  sceneUsd: 0.03,
   intimateUsd: 0.05,
   describeUsd: 0.01,
   totalUsd: 0.1365,
@@ -68,7 +68,7 @@ beforeEach(() => {
   mocks.created.length = 0;
   mocks.createError = null;
   mocks.one.length = 0;
-  mocks.oneResult = { ok: true, path: "s/ouvir-new.webp", model: "seedream-v5-5", costUsd: 0.0255, described: false };
+  mocks.oneResult = { ok: true, path: "s/ouvir-new.webp", model: "seedream-v5-5", costUsd: 0.03, described: false };
   mocks.storyExists = true;
   mocks.urls = new Map([["s/ouvir-new.webp", "https://signed/new"]]);
   mocks.revalidated.length = 0;
@@ -77,7 +77,7 @@ beforeEach(() => {
 describe("regenerateListenImage", () => {
   it("refaz a imagem e devolve a URL assinada nova (o assetId não muda), com custo; instrução vazia vira nenhuma", async () => {
     const r = await regenerateListenImage(STORY, ASSET);
-    expect(r).toEqual({ ok: true, url: "https://signed/new", costUsd: 0.0255, described: false });
+    expect(r).toEqual({ ok: true, url: "https://signed/new", costUsd: 0.03, described: false });
     expect(mocks.one).toEqual([{ storyId: STORY, assetId: ASSET, userId: "admin-1", instruction: "" }]);
     expect(mocks.revalidated).toContain(`/admin/historias/${STORY}`);
   });
@@ -113,7 +113,7 @@ describe("regenerateListenImage", () => {
 describe("estimateRegenerateListenImages", () => {
   it("devolve contagens, custo por tipo, custo por imagem e o total que a confirmação exige", async () => {
     const r = await estimateRegenerateListenImages(STORY);
-    expect(r).toMatchObject({ ok: true, count: 4, sceneCount: 3, intimateCount: 1, sceneUsd: 0.0255, intimateUsd: 0.05, totalUsd: 0.1365, perImageUsd: 0.0341, runningJobId: null, runningRegenerate: false });
+    expect(r).toMatchObject({ ok: true, count: 4, sceneCount: 3, intimateCount: 1, sceneUsd: 0.03, intimateUsd: 0.05, totalUsd: 0.1365, perImageUsd: 0.0341, runningJobId: null, runningRegenerate: false });
     expect(r.ok && r.images[0]).toMatchObject({ assetId: ASSET, unitUsd: 0.0355, needsDescription: true });
   });
   it("diz se há geração de imagens em andamento (e se é de refazer)", async () => {

@@ -16,7 +16,7 @@ export type ImageEditModel = {
   uncensored: boolean;
   /** Aceita várias imagens base (/image/multi-edit): imagem atual + avatares. */
   multiImage: boolean;
-  /** US$ a mais por imagem base (pricing.inputImages.additional; ex. seedream-v5-5-edit 0,0102). */
+  /** US$ a mais por imagem base (pricing.inputImages.additional; ex. seedream-v5-5-edit 0,012). */
   pricePerInputImageUsd?: number;
   /** Limite de caracteres do prompt (constraints.promptCharacterLimit); ausente = desconhecido. */
   promptLimit?: number;
@@ -24,9 +24,9 @@ export type ImageEditModel = {
   default?: boolean;
 };
 
-/** Lista fixa (GET /models falhou ou veio vazio): os principais modelos uncensored de edição, preços de dez/2026. */
+/** Lista fixa (GET /models falhou ou veio vazio): os principais modelos uncensored de edição, preços de 11/12/2026. */
 export const FALLBACK_EDIT_MODELS: ImageEditModel[] = [
-  { id: "seedream-v5-5-edit", label: "Seedream V5.5 Edit", priceUsd: 0.0255, pricePerInputImageUsd: 0.0102, uncensored: true, multiImage: true },
+  { id: "seedream-v5-5-edit", label: "Seedream V5.5 Edit", priceUsd: 0.03, pricePerInputImageUsd: 0.012, uncensored: true, multiImage: true },
   { id: "qwen-image-2-1-turbo-edit", label: "Qwen Image 2.1 Turbo Edit", priceUsd: 0.02, uncensored: true, multiImage: true },
   { id: "qwen-image-3-edit", label: "Qwen Image 3 Edit", priceUsd: 0.04, pricePerInputImageUsd: 0.00345, uncensored: true, multiImage: true },
   { id: "qwen-image-3-pro-edit", label: "Qwen Image 3 Pro Edit", priceUsd: 0.05, pricePerInputImageUsd: 0.00345, uncensored: true, multiImage: true },

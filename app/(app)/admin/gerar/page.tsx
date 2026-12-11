@@ -51,8 +51,8 @@ export default async function GeneratePage() {
           {veniceModels.ttsVoice()}) · som <code>{veniceModels.sfx()}</code>. Troque no .env.local.
         </p>
         <p className="text-xs text-muted">
-          Imagens íntimas: partem dos avatares com o Seedream de edição mais barato (<code>seedream-v5-5-edit</code>; <code>seedream-v4-edit</code> quando há
-          pose de referência). Sem avatar, ou com alguém com menos de 21 anos, a imagem é gerada do zero no <code>seedream-v5-5</code>. Se vier borrada,
+          Imagens íntimas: partem dos avatares com o Seedream de edição mais barato (<code>seedream-v4-edit</code> com os 2 avatares, com ou sem pose de
+          referência; <code>seedream-v5-5-edit</code> só com 1 imagem base). Sem avatar, ou com alguém com menos de 21 anos, a imagem é gerada do zero no <code>seedream-v5-5</code>. Se vier borrada,
           bloqueada ou com erro, refazemos no <code>qwen-image-3-pro</code>.
         </p>
       </div>

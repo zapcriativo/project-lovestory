@@ -42,13 +42,14 @@ export const DEFAULT_COVER_IMAGE_MODEL = "seedream-v5-5";
 
 /**
  * Imagem de cena (cena principal e cenas NÃO íntimas do modo ouvir): gera do zero; sem imagem base o mais barato é
- * sempre o seedream-v5-5 (US$ 0,0255 em 1K). VENICE_SCENE_IMAGE_MODEL fixa outro modelo.
+ * sempre o seedream-v5-5 (US$ 0,03 em 1K). VENICE_SCENE_IMAGE_MODEL fixa outro modelo.
  */
 export const DEFAULT_SCENE_IMAGE_MODEL = "seedream-v5-5";
 
 /**
- * Cena de sexo a partir dos avatares: o Seedream de edição mais barato para o número de imagens base (2 avatares =
- * seedream-v5-5-edit, US$ 0,0459; 2 avatares + referência de pose = seedream-v4-edit, US$ 0,05). Este é o padrão
+ * Cena de sexo a partir dos avatares: o Seedream de edição mais barato para o número de imagens base (1 imagem =
+ * seedream-v5-5-edit, US$ 0,042; 2 avatares, com ou sem referência de pose = seedream-v4-edit, US$ 0,05, porque o
+ * v5-5-edit custaria 0,054 / 0,066; preços de 11/12/2026). Este é o padrão
  * mostrado/estimado (3 imagens base, o pior caso). VENICE_INTIMATE_EDIT_MODEL fixa outro modelo.
  */
 export const DEFAULT_INTIMATE_EDIT_MODEL = "seedream-v4-edit";

@@ -147,13 +147,13 @@ describe("generateIntimateImage com referência de pose", () => {
     expect(arg.prompt.length).toBeLessThanOrEqual(INTIMATE_GENERATION_EDIT_PROMPT_MAX);
   });
 
-  it("sem referência: só os 2 avatares (seedream-v5-5-edit, US$ 0,0459)", async () => {
-    edit.mockResolvedValue({ images: [img], billed: 1, model: "seedream-v5-5-edit" });
+  it("sem referência: só os 2 avatares (seedream-v4-edit, US$ 0,05; o v5-5-edit custaria 0,054)", async () => {
+    edit.mockResolvedValue({ images: [img], billed: 1, model: "seedream-v4-edit" });
     const { generateIntimateImage } = await import("@/lib/ai/intimate-image");
     const out = await generateIntimateImage({ ...req, avatars: ["A", "B"], poseReference: null });
     expect(out.poseReferenceUsed).toBe(false);
-    expect(out.model).toBe("seedream-v5-5-edit");
-    expect(out.costUsd).toBeCloseTo(0.0255 + 2 * 0.010199235, 5);
+    expect(out.model).toBe("seedream-v4-edit");
+    expect(out.costUsd).toBeCloseTo(0.05, 5);
     expect(edit.mock.calls[0][0].images).toEqual(["A", "B"]);
     expect(edit.mock.calls[0][0].prompt).not.toMatch(/pose reference/i);
   });

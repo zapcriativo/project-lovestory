@@ -407,7 +407,7 @@ describe("pipeline de ponta a ponta com a Venice falsa", () => {
     const [step] = await svc((tx) => tx.select().from(schema.generation_steps).where(and(eq(schema.generation_steps.job_id, jobId), eq(schema.generation_steps.kind, "intimate_image"))));
     const result = step.result as { images: { asset_id: string; model: string; fallback: boolean; pose: string }[]; model: string; models: string[]; fallbacks: number };
     expect(result.images).toHaveLength(3); // uma por ato
-    // Seedream de edição mais barato: 2 avatares = seedream-v5-5-edit; 2 avatares + referência de pose = seedream-v4-edit.
+    // Seedream de edição mais barato (preços de 11/12/2026): 1 imagem base = seedream-v5-5-edit; 2 avatares, com ou sem referência de pose = seedream-v4-edit.
     for (const m of result.models) expect(m).toMatch(/^seedream-v(5-5|4)-edit$/);
     expect(result.model).toBe(result.models[0]);
     expect(result.fallbacks).toBe(0);
@@ -785,7 +785,7 @@ describe("pipeline de ponta a ponta com a Venice falsa", () => {
     const seedream = a.result.models[0];
     expect(seedream).toMatch(/^seedream-v(5-5|4)-edit$/);
     expect(a.result).toMatchObject({ fallbacks: 0 });
-    // imagens base desta edição: 2 avatares (+ 1 referência de pose, se o ato tiver): v5-5-edit = 2, v4-edit = 3
+    // imagens base desta edição: 2 avatares (+ 1 referência de pose, se o ato tiver): v5-5-edit = 2, v4-edit = 3 (hoje o v4-edit vence com 2 ou mais)
     const inputImages = seedream === "seedream-v5-5-edit" ? 2 : 3;
     const qwenCost = 0.05 + inputImages * 0.00345;
 

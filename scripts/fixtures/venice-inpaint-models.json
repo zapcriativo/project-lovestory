@@ -45,32 +45,32 @@
     "name": "Seedream V5.5",
     "pricing": {
      "inpaint": {
-      "usd": 0.0255,
-      "diem": 0.0255
+      "usd": 0.03,
+      "diem": 0.03
      },
      "resolutions": {
       "1K": {
-       "usd": 0.0255,
-       "diem": 0.0255
+       "usd": 0.03,
+       "diem": 0.03
       },
       "1.5K": {
-       "usd": 0.034,
-       "diem": 0.034
+       "usd": 0.04,
+       "diem": 0.04
       },
       "2K": {
-       "usd": 0.051,
-       "diem": 0.051
+       "usd": 0.06,
+       "diem": 0.06
       },
       "4K": {
-       "usd": 0.102,
-       "diem": 0.102
+       "usd": 0.12,
+       "diem": 0.12
       }
      },
      "inputImages": {
       "included": 0,
       "additional": {
-       "usd": 0.010199235000000001,
-       "diem": 0.010199235000000001
+       "usd": 0.0119991,
+       "diem": 0.0119991
       }
      }
     },

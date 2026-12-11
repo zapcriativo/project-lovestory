@@ -49,13 +49,13 @@ export function intimateImageCount(intensity: string | undefined, acts?: number)
   return Math.max(1, Math.min(MAX_ACTS, n));
 }
 
-/** US$ por imagem (1K / resolução padrão), GET /models?type=image e ?type=inpaint (dez/2026). */
+/** US$ por imagem (1K / resolução padrão), GET /models?type=image e ?type=inpaint (conferido em 11/12/2026). */
 const IMAGE_PRICES: Record<string, number> = {
   "qwen-image": 0.03,
   "flux-2-pro": 0.03,
   "z-image-turbo": 0.01,
   "seedream-v4": 0.05,
-  "seedream-v5-5": 0.0255,
+  "seedream-v5-5": 0.03,
   "seedream-v5-lite": 0.05,
   "seedream-v5-pro": 0.06,
   "qwen-image-3": 0.04,
@@ -70,7 +70,7 @@ const IMAGE_PRICES: Record<string, number> = {
   // Edição (pricing.inpaint.usd): preço base; as imagens base extras estão em EDIT_INPUT_IMAGE_PRICES.
   "qwen-edit-uncensored": 0.04,
   "seedream-v4-edit": 0.05,
-  "seedream-v5-5-edit": 0.0255,
+  "seedream-v5-5-edit": 0.03,
   "seedream-v5-lite-edit": 0.05,
   "seedream-v5-pro-edit": 0.06,
   "qwen-image-3-edit": 0.04,
@@ -84,7 +84,7 @@ const IMAGE_PRICES: Record<string, number> = {
  * uma a mais custa `usd`. Modelos fora da lista: preço fixo.
  */
 const EDIT_INPUT_IMAGE_PRICES: Record<string, { included: number; usd: number }> = {
-  "seedream-v5-5-edit": { included: 0, usd: 0.010199235 },
+  "seedream-v5-5-edit": { included: 0, usd: 0.0119991 },
   "seedream-v5-pro-edit": { included: 1, usd: 0.00345 },
   "qwen-image-3-edit": { included: 0, usd: 0.00345 },
   "qwen-image-3-pro-edit": { included: 0, usd: 0.00345 },
@@ -105,9 +105,10 @@ export function imageUnitCostUsd(model: string | undefined, inputImages = 0) {
 
 /**
  * O Seedream mais barato para `inputImages` imagens base (decisão de produto, dez/2026), puro e testado:
- *  - 0 (gera do zero): seedream-v5-5 (0,0255) × seedream-v4 (0,05) → v5-5;
- *  - com imagens base: seedream-v5-5-edit (0,0255 + 0,0102 por imagem) × seedream-v4-edit (0,05 fixo):
- *    1 ou 2 imagens → v5-5-edit (0,0357 / 0,0459); 3 ou mais → v4-edit (v5-5-edit custaria 0,0561).
+ *  - 0 (gera do zero): seedream-v5-5 (0,03) × seedream-v4 (0,05) → v5-5;
+ *  - com imagens base: seedream-v5-5-edit (0,03 + 0,012 por imagem) × seedream-v4-edit (0,05 fixo):
+ *    1 imagem → v5-5-edit (0,042); 2 ou mais → v4-edit (v5-5-edit custaria 0,054 / 0,066).
+ *  Números de 11/12/2026; a escolha sempre sai da tabela (se a Venice mudar o preço, ela muda sozinha).
  * Empate: o primeiro da lista (o mais novo). Modelo que não aceita tantas imagens base fica de fora.
  */
 export function pickCheapestSeedream(inputImages: number): string {
@@ -203,7 +204,7 @@ export const DEFAULT_NEW_CHARACTERS = 2;
 export type EstimateModels = {
   /** Capa e avatares (padrão: seedream-v5-5, o mesmo da cena). */
   image?: string;
-  /** Imagem de cena e do modo ouvir (padrão: seedream-v5-5, US$ 0,0255). */
+  /** Imagem de cena e do modo ouvir (padrão: seedream-v5-5, US$ 0,03). */
   sceneImage?: string;
   tts?: string;
   /**
@@ -213,7 +214,7 @@ export type EstimateModels = {
   intimateImage?: string;
   /**
    * Imagem íntima a partir dos avatares: é o que a estimativa conta, com ESTIMATE_INTIMATE_INPUT_IMAGES imagens base.
-   * Padrão: o Seedream mais barato para elas (pickCheapestSeedream, hoje seedream-v4-edit, US$ 0,05).
+   * Padrão: o Seedream mais barato para elas (pickCheapestSeedream, com 3 imagens base, hoje seedream-v4-edit, US$ 0,05).
    */
   intimateEdit?: string;
   /** Música da cena (padrão: sonilo-v1-1-music). */
@@ -250,7 +251,7 @@ function intimateUnitCost(models: EstimateModels, count: number) {
 /**
  * Custo das imagens novas do modo ouvir (1:1): a chamada de texto dos momentos + `count` imagens, das quais
  * `intimateCount` no modelo de edição da imagem íntima (Seedream a partir dos avatares, ~US$ 0,05) e o resto no modelo de
- * cena (seedream-v5-5, US$ 0,0255 cada). `count` 0 = 0.
+ * cena (seedream-v5-5, US$ 0,03 cada). `count` 0 = 0.
  */
 export function listenImagesCostUsd(o: { count: number; intimateCount?: number }, models: EstimateModels = {}) {
   if (!(o.count > 0)) return 0;
