@@ -5,6 +5,8 @@ import { buttonStyles } from "@/components/ui";
 import { CategoryList } from "./category-list";
 
 export const metadata: Metadata = { title: "Categorias" };
+// As server actions da tela (gerar capas com IA) rodam nesta rota: cada chamada gera uma capa, mas a Venice pode demorar.
+export const maxDuration = 300;
 
 export default async function AdminCategoriesPage() {
   const categories = await getAdminCategories();

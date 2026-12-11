@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { cx } from "@/components/ui";
 
 const FOCUSABLE =
@@ -20,6 +21,7 @@ export function Modal({
   children,
   backdropClassName = "bg-night/80 backdrop-blur-sm",
   panelClassName,
+  portal = false,
 }: {
   labelledBy: string;
   /** Sem `onClose` o modal não fecha por Esc nem por clique fora (ex.: o portão de 18+). */
@@ -27,8 +29,20 @@ export function Modal({
   children: ReactNode;
   backdropClassName?: string;
   panelClassName?: string;
+  /**
+   * Renderiza em `document.body` (irmão de `#app-shell`). OBRIGATÓRIO quando o modal é montado dentro de uma tela do app
+   * (dentro de `#app-shell`): o modal põe o shell `inert`, e um modal filho dele ficaria inerte também (nenhum clique funciona).
+   * Os modais de `components/auth-dialogs.tsx` já ficam no layout, fora do shell, e não precisam.
+   */
+  portal?: boolean;
 }) {
   const panel = useRef<HTMLDivElement>(null);
+  const mounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false,
+  );
+  const ready = !portal || mounted;
   // Quem tinha o foco antes de abrir (lido na renderização, antes de qualquer autofocus de campo do painel).
   const [opener] = useState(() => (typeof document !== "undefined" && document.activeElement instanceof HTMLElement ? document.activeElement : null));
   const closeRef = useRef(onClose);
@@ -38,7 +52,7 @@ export function Modal({
 
   useEffect(() => {
     const node = panel.current;
-    if (!node) return;
+    if (!ready || !node) return;
     const previous = opener;
     const shell = document.getElementById("app-shell");
     shell?.setAttribute("inert", "");
@@ -85,9 +99,11 @@ export function Modal({
       if (previous?.isConnected) previous.focus();
       else document.getElementById("conteudo")?.focus();
     };
-  }, [opener]);
+  }, [opener, ready]);
 
-  return (
+  if (!ready) return null;
+
+  const layer = (
     <div
       className={cx("fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto p-4", backdropClassName)}
       onMouseDown={(e) => {
@@ -106,4 +122,5 @@ export function Modal({
       </div>
     </div>
   );
+  return portal ? createPortal(layer, document.body) : layer;
 }
