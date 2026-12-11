@@ -48,3 +48,29 @@ export function numberVisibleParts<T extends { id: string }>(ordered: readonly T
 export function positionsFor(storyIds: readonly string[]): { story_id: string; position: number }[] {
   return [...new Set(storyIds)].map((story_id, i) => ({ story_id, position: i + 1 }));
 }
+
+/** Máximo de séries no filtro `series` da URL (como `categorias`). */
+export const MAX_SERIES_FILTER = 10;
+
+/**
+ * Lê o param de URL `series` (slugs separados por vírgula, como `categorias`; aceita também o param repetido).
+ * Valores inválidos (vazio, maiúsculas, caracteres fora de a-z, 0-9 e hífen, mais de 80 caracteres) são ignorados, sem
+ * erro; repetidos saem uma vez; no máximo MAX_SERIES_FILTER. Serve para `CatalogFilters.series`.
+ */
+export function parseSeriesParam(value: string | string[] | undefined | null): string[] {
+  const raw = Array.isArray(value) ? value.join(",") : (value ?? "");
+  const slugs = raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => /^[a-z0-9]+(-[a-z0-9]+)*$/.test(s) && s.length <= 80);
+  return [...new Set(slugs)].slice(0, MAX_SERIES_FILTER);
+}
+
+/** Sinopse curta para o carrossel: corta em fim de palavra (com reticências) quando passa de `max` caracteres. */
+export function shortSynopsis(text: string, max = 160): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (clean.length <= max) return clean;
+  const cut = clean.slice(0, max - 1);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,.;:!?-]+$/, "")}…`;
+}

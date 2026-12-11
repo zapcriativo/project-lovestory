@@ -201,9 +201,11 @@ const es: Messages = {
     featured: "DESTACADO",
     news: "Novedades de quienes sigues",
     themes: "Explorar por tema",
+    series: "Series",
     title: "Descubrir historias",
     seeAll: "Ver todas",
     filterOrigin: "Filtrar por origen",
+    filterRepresentation: "Filtrar por representación",
     filterCharacter: "Filtrar por personaje",
     all: "Todas",
     moreFilters: "Más filtros (etiquetas)",
@@ -234,6 +236,8 @@ const es: Messages = {
     characters: "PERSONAJES",
     themes: "TEMAS",
     clearThemes: "Quitar temas",
+    series: "SERIES",
+    clearSeries: "Quitar series",
     origin: "ORIGEN",
     kindRepresentation: "Representación",
     kindStyle: "Estilo",
@@ -474,6 +478,12 @@ const es: Messages = {
     until: "hasta el {date}",
     withNarration: "con narración",
     wholeForAllNoSubscription: "Completa para todas las cuentas, sin suscripción",
+  },
+
+  carousel: {
+    roleDescription: "carrusel",
+    prev: "Anterior",
+    next: "Siguiente",
   },
 
   hero: {

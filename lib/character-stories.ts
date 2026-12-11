@@ -47,3 +47,21 @@ export async function storyIdsByCharacter(tx: Tx, characterIds: string[]): Promi
   }
   return result;
 }
+
+/**
+ * Ids das personagens com ao menos uma história de `wantedStoryIds` (ex.: lançadas no idioma e com certa tag), dado o
+ * mapa de `storyIdsByCharacter` (individual herda as histórias dos casais de que faz parte; casal só as dele). Pura.
+ */
+export function characterIdsWithAnyStory(byCharacter: ReadonlyMap<string, ReadonlySet<string>>, wantedStoryIds: ReadonlySet<string>): Set<string> {
+  const result = new Set<string>();
+  if (!wantedStoryIds.size) return result;
+  for (const [characterId, stories] of byCharacter) {
+    for (const id of stories) {
+      if (wantedStoryIds.has(id)) {
+        result.add(characterId);
+        break;
+      }
+    }
+  }
+  return result;
+}

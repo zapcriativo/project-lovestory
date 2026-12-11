@@ -12,6 +12,8 @@ export function CollectionCard({
   coverPath,
   coverAlt,
   caption,
+  subcaption,
+  sizes = "(min-width: 1024px) 220px, (min-width: 640px) 30vw, 45vw",
   className,
 }: {
   href: string;
@@ -20,6 +22,9 @@ export function CollectionCard({
   coverPath: string | null;
   coverAlt: string | null;
   caption: string;
+  /** Segunda linha opcional, menor (ex.: o dono da série). */
+  subcaption?: string | null;
+  sizes?: string;
   className?: string;
 }) {
   return (
@@ -30,11 +35,14 @@ export function CollectionCard({
       <div className="transition duration-300 group-hover:-translate-y-1">
         <StoryCover
           story={{ slug, title, cover_path: coverPath, cover_alt: coverAlt }}
-          sizes="(min-width: 1024px) 220px, (min-width: 640px) 30vw, 45vw"
+          sizes={sizes}
           className="ring-1 ring-line/60 group-hover:ring-rose/60"
         />
       </div>
-      <p className="px-0.5 text-xs text-muted">{caption}</p>
+      <div className="space-y-0.5 px-0.5 text-xs text-muted">
+        <p>{caption}</p>
+        {subcaption && <p className="truncate text-[11px] text-muted/80">{subcaption}</p>}
+      </div>
     </Link>
   );
 }

@@ -201,9 +201,11 @@ const fr: Messages = {
     featured: "À LA UNE",
     news: "Nouveautés de ceux que vous suivez",
     themes: "Explorer par thème",
+    series: "Séries",
     title: "Découvrir les histoires",
     seeAll: "Tout voir",
     filterOrigin: "Filtrer par origine",
+    filterRepresentation: "Filtrer par représentation",
     filterCharacter: "Filtrer par personnage",
     all: "Tous",
     moreFilters: "Plus de filtres (tags)",
@@ -234,6 +236,8 @@ const fr: Messages = {
     characters: "PERSONNAGES",
     themes: "THÈMES",
     clearThemes: "Effacer les thèmes",
+    series: "SÉRIES",
+    clearSeries: "Effacer les séries",
     origin: "ORIGINE",
     kindRepresentation: "Représentation",
     kindStyle: "Style",
@@ -474,6 +478,12 @@ const fr: Messages = {
     until: "jusqu'au {date}",
     withNarration: "avec narration",
     wholeForAllNoSubscription: "En entier pour tous les comptes, sans abonnement",
+  },
+
+  carousel: {
+    roleDescription: "carrousel",
+    prev: "Précédent",
+    next: "Suivant",
   },
 
   hero: {

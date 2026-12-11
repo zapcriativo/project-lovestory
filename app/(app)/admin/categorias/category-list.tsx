@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { reorderCategories } from "@/lib/actions/admin-categories";
-import { Badge, cx, FormMessage, Icon } from "@/components/ui";
+import { Badge, buttonStyles, cx, FormMessage, Icon } from "@/components/ui";
+import { CategoryImagesDialog } from "./category-images-dialog";
 
 type Item = { id: string; name: string; slug: string; published: boolean; sortOrder: number; publishedStories: number };
 
@@ -15,12 +16,19 @@ export function CategoryList({ items: initial }: { items: Item[] }) {
   const [source, setSource] = useState(initial);
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
+  const [selected, setSelected] = useState<string[]>([]);
+  // `ids` fica no estado (referência estável) porque o diálogo refaz a estimativa quando ele muda.
+  const [dialog, setDialog] = useState<{ ids: string[] | null; scopeLabel: string; allowOnlyMissing: boolean } | null>(null);
 
   // Dados novos do servidor (depois de salvar/criar/excluir em outra tela) substituem a lista local.
   if (source !== initial) {
     setSource(initial);
     setItems(initial);
   }
+
+  const allSelected = items.length > 0 && items.every((i) => selected.includes(i.id));
+  const toggle = (id: string) => setSelected((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
+  const chosen = items.filter((i) => selected.includes(i.id));
 
   const move = (index: number, delta: -1 | 1) => {
     const target = index + delta;
@@ -48,9 +56,43 @@ export function CategoryList({ items: initial }: { items: Item[] }) {
   return (
     <div className="space-y-3">
       <FormMessage error={error} />
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <label className="flex items-center gap-2 text-sm text-muted">
+          <input
+            type="checkbox"
+            checked={allSelected}
+            onChange={() => setSelected(allSelected ? [] : items.map((i) => i.id))}
+            className="size-4 accent-rose"
+          />
+          Selecionar tudo{chosen.length > 0 ? ` (${chosen.length})` : ""}
+        </label>
+        <div className="flex flex-wrap gap-2">
+          {chosen.length > 0 && (
+            <button
+              type="button"
+              className={buttonStyles.outline}
+              onClick={() =>
+                setDialog({ ids: chosen.map((c) => c.id), scopeLabel: `${chosen.length} ${chosen.length === 1 ? "categoria selecionada" : "categorias selecionadas"}`, allowOnlyMissing: true })
+              }
+            >
+              Gerar imagens das selecionadas
+            </button>
+          )}
+          <button type="button" className={buttonStyles.primary} onClick={() => setDialog({ ids: null, scopeLabel: "todas as categorias", allowOnlyMissing: true })}>
+            Gerar imagens com IA
+          </button>
+        </div>
+      </div>
       <ol className="divide-y divide-line/50 overflow-hidden rounded-xl border border-line/60 bg-plum/60" aria-label="Categorias, na ordem em que aparecem">
         {items.map((c, i) => (
           <li key={c.id} className="flex items-center gap-3 px-3 py-3 md:px-4">
+            <input
+              type="checkbox"
+              checked={selected.includes(c.id)}
+              onChange={() => toggle(c.id)}
+              aria-label={`Selecionar ${c.name}`}
+              className="size-4 shrink-0 accent-rose"
+            />
             <div className="flex shrink-0 flex-col gap-1">
               <button
                 type="button"
@@ -81,11 +123,19 @@ export function CategoryList({ items: initial }: { items: Item[] }) {
                 {c.publishedStories} {c.publishedStories === 1 ? "história" : "histórias"}
               </span>
               <span className="whitespace-nowrap">ordem {c.sortOrder}</span>
+              <button
+                type="button"
+                onClick={() => setDialog({ ids: [c.id], scopeLabel: c.name, allowOnlyMissing: false })}
+                className="whitespace-nowrap rounded-md border border-line px-2 py-1 text-cream transition hover:border-rose/70 focus-visible:outline-2 focus-visible:outline-rose"
+              >
+                Gerar imagem
+              </button>
             </div>
           </li>
         ))}
       </ol>
       <p className="text-xs text-muted">&ldquo;Histórias&rdquo; conta só as já lançadas. Só aparece para as leitoras se estiver publicada e tiver ao menos uma.</p>
+      {dialog && <CategoryImagesDialog {...dialog} onClose={() => setDialog(null)} />}
     </div>
   );
 }

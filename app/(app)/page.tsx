@@ -1,10 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { coverUrl, getCatalog, getCategories, getCharacters, getCurrentFreeStory, getFollowedCharactersNews, getLibrary, getOrigins, getViewer } from "@/lib/data";
+import { coverUrl, getCatalog, getCategories, getCharacters, getCurrentFreeStory, getFollowedCharactersNews, getLibrary, getOrigins, getSeriesShelf, getTags, getViewer } from "@/lib/data";
 import { HeroCarousel, type HeroSlide } from "@/components/hero-carousel";
 import { StoryCard, StoryGrid } from "@/components/story-card";
+import { Carousel } from "@/components/carousel";
 import { CollectionCard } from "@/components/collection-card";
-import { Badge, buttonStyles, Icon } from "@/components/ui";
+import { Badge, buttonStyles, Chip, Icon } from "@/components/ui";
 import { AllCircle, CharacterCircle } from "@/components/character-avatar";
 import { countryFlag, isCountryCode } from "@/lib/format";
 import { formatCountry, formatLanguageName } from "@/lib/i18n/format";
@@ -32,22 +33,26 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/">) {
   const personagem = typeof params.personagem === "string" && /^[a-z0-9-]{1,80}$/.test(params.personagem) ? params.personagem : undefined;
   const origem = typeof params.origem === "string" && isCountryCode(params.origem.toUpperCase()) ? params.origem.toUpperCase() : undefined;
 
+  const representacao = typeof params.representacao === "string" && /^[a-z0-9-]{1,80}$/.test(params.representacao) ? params.representacao : undefined;
+
   const t = await getT();
   // Idioma do site: só entra o que tem texto nele (o banco filtra; ver `lang` em lib/data.ts).
   const lang = t.locale;
   const viewer = await getViewer();
-  const [all, filtered, characters, origins, news, library, freeStory, categories] = await Promise.all([
+  const [all, filtered, characters, origins, news, library, freeStory, categories, allTags, seriesShelf] = await Promise.all([
     getCatalog({ lang }),
-    getCatalog({ character: personagem, origin: origem, lang }),
-    getCharacters({ origin: origem, protagonistsOnly: true, lang }),
+    getCatalog({ character: personagem, origin: origem, tags: representacao ? [representacao] : undefined, lang }),
+    getCharacters({ origin: origem, protagonistsOnly: true, lang, tag: representacao }),
     getOrigins({ protagonistsOnly: true, lang }),
     getFollowedCharactersNews(new Date(), lang),
     viewer ? getLibrary(viewer, lang) : Promise.resolve([]),
     getCurrentFreeStory(lang),
     getCategories(lang),
+    getTags(lang),
+    getSeriesShelf(lang, 20),
   ]);
   const languageName = formatLanguageName(lang, lang);
-  const showLanguageNotes = lang !== DEFAULT_LANGUAGE && !personagem && !origem;
+  const showLanguageNotes = lang !== DEFAULT_LANGUAGE && !personagem && !origem && !representacao;
 
   const progressBySlug = new Map(library.filter((i) => i.progress).map((i) => [i.story.slug, i]));
   // O destaque do topo não repete a grátis do mês, que tem seção própria logo abaixo.
@@ -83,15 +88,21 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/">) {
     };
   });
 
-  const hrefWith = (next: { personagem?: string; origem?: string }) => {
+  // Só representações com ao menos uma história lançada neste idioma (`all` já vem filtrado por idioma), na ordem das tags.
+  const inCatalog = new Set(all.flatMap((s) => s.tags.filter((tg) => tg.kind === "representation").map((tg) => tg.slug)));
+  const representations = allTags.filter((tg) => tg.kind === "representation" && inCatalog.has(tg.slug));
+  const showRepresentations = representations.length > 1 || (representations.length > 0 && Boolean(representacao));
+
+  const hrefWith = (next: { personagem?: string; origem?: string; representacao?: string }) => {
     const sp = new URLSearchParams();
     if (next.personagem) sp.set("personagem", next.personagem);
     if (next.origem) sp.set("origem", next.origem);
+    if (next.representacao) sp.set("representacao", next.representacao);
     const q = sp.toString();
     return q ? `/?${q}` : "/";
   };
   const selectedCharacter = characters.find((c) => c.slug === personagem);
-  const hasFilter = Boolean(personagem || origem);
+  const hasFilter = Boolean(personagem || origem || representacao);
   const locked = (s: (typeof filtered)[number]) => s.access.level !== "full";
   const hasAlwaysFree = all.some((s) => s.always_free);
 
@@ -139,9 +150,9 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/">) {
           <h2 id="themes-title" className="font-serif text-3xl text-cream">
             {t("discover.themes")}
           </h2>
-          <ul className="no-scrollbar -mx-4 flex snap-x gap-4 overflow-x-auto px-4 pb-1 pt-1 md:mx-0 md:grid md:grid-cols-4 md:gap-x-4 md:gap-y-6 md:overflow-visible md:px-0">
+          <Carousel as="ul" label={t("discover.themes")} trackClassName="gap-4">
             {categories.map((c) => (
-              <li key={c.id} className="w-36 shrink-0 snap-start md:w-auto">
+              <li key={c.id} className="w-[7.5rem] md:w-40">
                 <CollectionCard
                   href={`/categoria/${c.slug}`}
                   slug={c.slug}
@@ -149,10 +160,37 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/">) {
                   coverPath={c.cover_path}
                   coverAlt={c.cover_alt}
                   caption={t("plurals.stories", { count: c.published_stories })}
+                  sizes="(min-width: 768px) 160px, 120px"
                 />
               </li>
             ))}
-          </ul>
+          </Carousel>
+        </section>
+      )}
+
+      {seriesShelf.length > 0 && (
+        <section className="space-y-4" aria-labelledby="series-title">
+          <h2 id="series-title" className="font-serif text-3xl text-cream">
+            {t("discover.series")}
+          </h2>
+          <Carousel as="ul" label={t("discover.series")} trackClassName="gap-4">
+            {seriesShelf.map((sr) => (
+              <li key={sr.id} className="w-36 md:w-44">
+                <CollectionCard
+                  href={`/serie/${sr.slug}`}
+                  slug={sr.slug}
+                  title={sr.title}
+                  coverPath={sr.cover_path}
+                  coverAlt={sr.cover_alt}
+                  caption={t("plurals.parts", { count: sr.published_stories })}
+                  subcaption={
+                    sr.owner ? (sr.owner.kind === "couple" ? t("series.withCouple", { name: sr.owner.name }) : t("series.withCharacter", { name: sr.owner.name })) : null
+                  }
+                  sizes="(min-width: 768px) 176px, 144px"
+                />
+              </li>
+            ))}
+          </Carousel>
         </section>
       )}
 
@@ -175,6 +213,7 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/">) {
                   // Ao trocar a origem, mantém a personagem só se ela existir nessa origem.
                   personagem: origem === o.code ? personagem : undefined,
                   origem: origem === o.code ? undefined : o.code,
+                  representacao,
                 })}
                 scroll={false}
                 aria-current={origem === o.code ? "true" : undefined}
@@ -189,15 +228,25 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/">) {
           </div>
         )}
 
+        {showRepresentations && (
+          <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 md:mx-0 md:flex-wrap md:px-0" role="group" aria-label={t("discover.filterRepresentation")}>
+            {representations.map((tg) => (
+              <Chip key={tg.slug} href={hrefWith({ personagem, origem, representacao: representacao === tg.slug ? undefined : tg.slug })} active={representacao === tg.slug}>
+                {tg.name}
+              </Chip>
+            ))}
+          </div>
+        )}
+
         {characters.length > 0 && (
           <nav aria-label={t("discover.filterCharacter")}>
             <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 pb-1 pt-1 md:mx-0 md:px-0">
-              <AllCircle href={hrefWith({ origem })} active={!personagem} />
+              <AllCircle href={hrefWith({ origem, representacao })} active={!personagem} />
               {characters.map((c) => (
                 <CharacterCircle
                   key={c.id}
                   character={c}
-                  href={hrefWith({ personagem: personagem === c.slug ? undefined : c.slug, origem })}
+                  href={hrefWith({ personagem: personagem === c.slug ? undefined : c.slug, origem, representacao })}
                   active={personagem === c.slug}
                 />
               ))}

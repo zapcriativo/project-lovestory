@@ -203,9 +203,11 @@ const ptBR = {
     featured: "EM DESTAQUE",
     news: "Novidades de quem você segue",
     themes: "Explorar por tema",
+    series: "Séries",
     title: "Descobrir histórias",
     seeAll: "Ver todas",
     filterOrigin: "Filtrar por origem",
+    filterRepresentation: "Filtrar por representação",
     filterCharacter: "Filtrar por personagem",
     all: "Todas",
     moreFilters: "Mais filtros (tags)",
@@ -236,6 +238,8 @@ const ptBR = {
     characters: "PERSONAGENS",
     themes: "TEMAS",
     clearThemes: "Limpar temas",
+    series: "SÉRIES",
+    clearSeries: "Limpar séries",
     origin: "ORIGEM",
     kindRepresentation: "Representação",
     kindStyle: "Estilo",
@@ -476,6 +480,12 @@ const ptBR = {
     until: "até {date}",
     withNarration: "com narração",
     wholeForAllNoSubscription: "Inteira para todas as contas, sem assinatura",
+  },
+
+  carousel: {
+    roleDescription: "carrossel",
+    prev: "Anterior",
+    next: "Próximos",
   },
 
   hero: {

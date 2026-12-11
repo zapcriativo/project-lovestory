@@ -73,8 +73,8 @@ import { buildListenReading, paragraphTiming, parseListenPlan, type ListenReadin
 import { layoutListenImages, type AdminListenImage } from "@/lib/ai/edit-image";
 
 export type { ReaderIntimateImage };
-import { couplesOfMembers, storyIdsByCharacter } from "@/lib/character-stories";
-import { locateInSeries, numberVisibleParts } from "@/lib/series";
+import { characterIdsWithAnyStory, couplesOfMembers, storyIdsByCharacter } from "@/lib/character-stories";
+import { locateInSeries, numberVisibleParts, shortSynopsis } from "@/lib/series";
 import { signGuidedMediaFor } from "@/lib/guided-media";
 import { guidedAccessFromDb, type GuidedAccess } from "@/lib/guided/access";
 import { loadDefaultNarrator, loadGuidedNarrators, parseAudioParts, toCatalogAct, toCatalogLine } from "@/lib/guided/catalog";
@@ -493,7 +493,26 @@ async function visibleSummaries(tx: Tx, ids: string[], lang?: string) {
   return localizeSummaryRows(tx, sortCircles(list), lang);
 }
 
-async function loadCharacters(tx: Tx, { origin, protagonistsOnly = false, lang }: { origin?: string; protagonistsOnly?: boolean; lang?: string }) {
+/**
+ * Ids das histórias LANÇADAS (publicadas, publish_at <= agora, com texto no idioma `lang`) que têm a tag `slug`.
+ * Tag inexistente = conjunto vazio. O RLS vale (a leitora só enxerga o que já é visível).
+ */
+async function releasedStoryIdsWithTag(tx: Tx, slug: string, lang?: string): Promise<Set<string>> {
+  const links = await tx
+    .select({ story_id: story_tags.story_id })
+    .from(story_tags)
+    .innerJoin(tags, eq(tags.id, story_tags.tag_id))
+    .where(eq(tags.slug, slug));
+  const ids = [...new Set(links.map((l) => l.story_id))];
+  if (!ids.length) return new Set();
+  const released = await tx
+    .select({ id: story_catalog.id })
+    .from(story_catalog)
+    .where(and(inArray(story_catalog.id, ids), eq(story_catalog.status, "published"), lte(story_catalog.publish_at, new Date().toISOString()), inLanguage(lang)));
+  return new Set(released.map((r) => r.id));
+}
+
+async function loadCharacters(tx: Tx, { origin, protagonistsOnly = false, lang, tag }: { origin?: string; protagonistsOnly?: boolean; lang?: string; tag?: string }) {
   const counts = await characterCountsIn(tx, lang);
   const conditions: (SQL | undefined)[] = [eq(character_catalog.status, "published"), counts ? undefined : gt(character_catalog.published_stories, 0)];
   if (protagonistsOnly && !counts) conditions.push(gt(character_catalog.protagonist_stories, 0));
@@ -507,7 +526,17 @@ async function loadCharacters(tx: Tx, { origin, protagonistsOnly = false, lang }
         })
         .map((r) => ({ ...r, published_stories: counts.get(r.id)!.published }))
     : rows;
-  return (await localizeSummaryRows(tx, sortCircles(list), lang)).map(toSummary);
+  let result = list;
+  if (tag !== undefined) {
+    // Fila por representação: só quem tem ao menos uma história lançada (no idioma) com a tag. Mesma regra de herança do
+    // catálogo (individual herda as histórias dos casais; casal só as dele). E com origin/protagonistsOnly.
+    const slug = stripControlChars(tag).trim().toLowerCase();
+    const tagged = slug ? await releasedStoryIdsWithTag(tx, slug, lang) : new Set<string>();
+    const byCharacter = tagged.size ? await storyIdsByCharacter(tx, result.map((r) => r.id!)) : new Map<string, Set<string>>();
+    const keep = characterIdsWithAnyStory(byCharacter, tagged);
+    result = result.filter((r) => keep.has(r.id!));
+  }
+  return (await localizeSummaryRows(tx, sortCircles(result), lang)).map(toSummary);
 }
 
 /**
@@ -515,8 +544,11 @@ async function loadCharacters(tx: Tx, { origin, protagonistsOnly = false, lang }
  * `protagonistsOnly` (círculos do /descobrir): só quem é protagonista em ao menos uma
  * história lançada (coluna protagonist_stories da view, que filtra a visibilidade
  * explicitamente, então admin não vê protagonistas de rascunho/agendada).
+ * `tag` (slug de tag, ex. "lesbico"; fila por representação): só personagens com ao menos uma história LANÇADA com essa tag
+ * (no idioma `lang`, se dado), herdando como no catálogo (individual vale pelas histórias dos casais dela; casal, só pelas
+ * dele). E com `origin`/`protagonistsOnly`. Tag inexistente = lista vazia. Sem `tag`, nada muda.
  */
-export async function getCharacters(opts: { origin?: string; protagonistsOnly?: boolean; lang?: string } = {}): Promise<CharacterSummary[]> {
+export async function getCharacters(opts: { origin?: string; protagonistsOnly?: boolean; lang?: string; tag?: string } = {}): Promise<CharacterSummary[]> {
   return withSessionDb((tx) => loadCharacters(tx, opts));
 }
 
@@ -550,6 +582,11 @@ export type CatalogFilters = {
   origin?: string;
   /** Slugs de categorias (/buscar, /categoria): basta uma delas (OU dentro do grupo); E com os demais filtros. */
   categories?: string[];
+  /**
+   * Slugs de séries (/buscar; URL `series`, ver `parseSeriesParam` em lib/series.ts): basta uma delas (OU dentro do grupo); E com
+   * os demais filtros. Só séries publicadas; "Parte X de N" não muda (o filtro só restringe quais histórias aparecem).
+   */
+  series?: string[];
   /**
    * Idade média das personagens (`story_catalog.avg_age`: média inteira das idades das personagens individuais do elenco, casal
    * pelos membros, idades nulas ignoradas): "entre `ageMin` e `ageMax` anos", limites 18–99, inclusivos. Com qualquer um dos
@@ -633,6 +670,18 @@ async function storyIdsForCategories(tx: Tx, slugs: string[] | undefined) {
   return new Set(links.map((l) => l.story_id));
 }
 
+/** Ids das histórias nas séries PUBLICADAS dadas (slugs); null = sem filtro. A restrição a lançadas/idioma vem do catálogo. */
+async function storyIdsForSeries(tx: Tx, slugs: string[] | undefined) {
+  const wanted = [...new Set((slugs ?? []).filter(Boolean))];
+  if (!wanted.length) return null;
+  const links = await tx
+    .select({ story_id: series_stories.story_id })
+    .from(series_stories)
+    .innerJoin(series_catalog, eq(series_catalog.id, series_stories.series_id))
+    .where(and(inArray(series_catalog.slug, wanted), eq(series_catalog.published, true)));
+  return new Set(links.map((l) => l.story_id));
+}
+
 /** Interseção de dois filtros de ids; null = "sem filtro" (não restringe). */
 function intersectIds(a: Set<string> | null, b: Set<string> | null) {
   if (a && b) return new Set([...a].filter((id) => b.has(id)));
@@ -673,7 +722,10 @@ async function loadCatalog(tx: Tx, viewer: Viewer | null, filters: CatalogFilter
     }
   }
 
-  let restrict = intersectIds(await storyIdsForCharacterFilters(tx, filters), await storyIdsForCategories(tx, filters.categories));
+  let restrict = intersectIds(
+    intersectIds(await storyIdsForCharacterFilters(tx, filters), await storyIdsForCategories(tx, filters.categories)),
+    await storyIdsForSeries(tx, filters.series),
+  );
   if (only) restrict = restrict ? new Set(only.storyIds.filter((id) => restrict!.has(id))) : new Set(only.storyIds);
   if (restrict) {
     if (!restrict.size) return [];
@@ -1520,6 +1572,66 @@ export async function getSeriesByCharacter(characterId: string, lang?: string): 
     // Com `lang`, só as séries com ao menos uma história neste idioma.
     return (await toSeriesSummaries(tx, rows, lang)).filter((s) => !lang || s.published_stories > 0);
   });
+}
+
+/** Série na vitrine da home e no filtro: SeriesSummary + sinopse curta + data da última parte lançada (no idioma). */
+export type SeriesShelfItem = SeriesSummary & {
+  /** `synopsis` cortada em ~160 caracteres, em fim de palavra, para o cartão do carrossel. */
+  synopsis_short: string;
+  /** publish_at da parte lançada mais recente (ISO); a vitrine ordena por ele, do mais novo ao mais antigo. */
+  latest_publish_at: string;
+};
+
+/** Séries publicadas com ao menos 1 história lançada (no idioma, se dado), com a data da última parte lançada. */
+async function loadPublishedSeries(tx: Tx, lang?: string): Promise<SeriesShelfItem[]> {
+  const rows = await tx.select().from(series_catalog).where(and(eq(series_catalog.published, true), gt(series_catalog.published_stories, 0)));
+  if (!rows.length) return [];
+  const summaries = (await toSeriesSummaries(tx, rows, lang)).filter((s) => s.published_stories > 0);
+  if (!summaries.length) return [];
+  const latestRows = await tx
+    .select({ series_id: series_stories.series_id, publish_at: story_catalog.publish_at })
+    .from(series_stories)
+    .innerJoin(story_catalog, eq(story_catalog.id, series_stories.story_id))
+    .where(
+      and(
+        inArray(series_stories.series_id, summaries.map((s) => s.id)),
+        eq(story_catalog.status, "published"),
+        lte(story_catalog.publish_at, new Date().toISOString()),
+        inLanguage(lang),
+      ),
+    );
+  const latest = new Map<string, string>();
+  for (const r of latestRows) if (r.publish_at && r.publish_at > (latest.get(r.series_id) ?? "")) latest.set(r.series_id, r.publish_at);
+  return summaries
+    .filter((s) => latest.has(s.id))
+    .map((s) => ({ ...s, synopsis_short: shortSynopsis(s.synopsis), latest_publish_at: latest.get(s.id)! }));
+}
+
+/**
+ * Vitrine "carrossel de séries" da home: séries publicadas com ao menos uma parte lançada no idioma `lang`, ordenadas pela
+ * parte lançada mais recente (novidade primeiro; empate pelo título). Cada item: capa, título, sinopse (+ curta), nº de
+ * partes lançadas no idioma (`published_stories`) e o dono (`owner`: personagem ou casal) quando visível. `limit` opcional.
+ */
+export async function getSeriesShelf(lang?: string, limit?: number): Promise<SeriesShelfItem[]> {
+  const viewer = await getViewer();
+  const list = await withViewer(viewer?.id ?? null, (tx) => loadPublishedSeries(tx, lang));
+  list.sort((a, b) => b.latest_publish_at.localeCompare(a.latest_publish_at) || a.title.localeCompare(b.title, lang || "pt-BR"));
+  return limit && limit > 0 ? list.slice(0, Math.floor(limit)) : list;
+}
+
+/** Opção do filtro de séries em /buscar: o `slug` vai no param `series`. */
+export type SeriesFilterOption = { slug: string; title: string; count: number };
+
+/**
+ * Opções do filtro de séries: publicadas com ao menos 1 história lançada no idioma `lang`, título traduzido, `count` = partes
+ * lançadas no idioma, ordenadas por título. (Mesma consulta da vitrine, `getSeriesShelf`.)
+ */
+export async function getSeriesFilterOptions(lang?: string): Promise<SeriesFilterOption[]> {
+  const viewer = await getViewer();
+  const list = await withViewer(viewer?.id ?? null, (tx) => loadPublishedSeries(tx, lang));
+  return list
+    .map((s) => ({ slug: s.slug, title: s.title, count: s.published_stories }))
+    .sort((a, b) => a.title.localeCompare(b.title, lang || "pt-BR"));
 }
 
 // --- SEO (sitemap) --------------------------------------------------------------------

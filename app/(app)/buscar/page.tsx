@@ -1,12 +1,14 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { getCatalog, getCategories, getCharacters, getOrigins, getTags } from "@/lib/data";
+import { getCatalog, getCategories, getCharacters, getOrigins, getSeriesFilterOptions, getTags } from "@/lib/data";
 import { countryFlag, isCountryCode } from "@/lib/format";
 import { formatCountry, formatLanguageName, upper } from "@/lib/i18n/format";
 import { DEFAULT_LANGUAGE } from "@/lib/constants";
 import { LanguageSwitcherSlot } from "@/components/language-switcher-slot";
 import { getT } from "@/lib/i18n/server";
 import type { MessageKey } from "@/lib/i18n/translate";
+import { Carousel } from "@/components/carousel";
+import { parseSeriesParam } from "@/lib/series";
 import { CharacterCircle } from "@/components/character-avatar";
 import { StoryCard, StoryGrid } from "@/components/story-card";
 import { buttonStyles, Chip, Icon } from "@/components/ui";
@@ -29,6 +31,7 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
   const selected = typeof sp.tags === "string" ? sp.tags.split(",").filter(Boolean) : [];
   const selectedChars = typeof sp.personagens === "string" ? sp.personagens.split(",").filter((x) => /^[a-z0-9-]{1,80}$/.test(x)).slice(0, 12) : [];
   const selectedCats = typeof sp.categorias === "string" ? sp.categorias.split(",").filter((x) => /^[a-z0-9-]{1,80}$/.test(x)).slice(0, 10) : [];
+  const selectedSeries = parseSeriesParam(sp.series);
   const origin = typeof sp.origem === "string" && isCountryCode(sp.origem.toUpperCase()) ? sp.origem.toUpperCase() : undefined;
   // Único filtro de acesso: "Grátis" (?gratis=1) = o que se lê inteiro sem assinar — a grátis do mês vigente
   // e as sempre grátis. São duas consultas (o catálogo filtra uma coisa por vez), unidas sem repetir.
@@ -38,14 +41,15 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
   // Filtros novos (idade média, público-alvo, época): só o que é válido.
   const period = parsePeriodFilters(sp);
   const periodEras = period.eras ?? [];
-  const base = { q, tags: selected, characters: selectedChars, origin, categories: selectedCats, lang, ...period };
+  const base = { q, tags: selected, characters: selectedChars, origin, categories: selectedCats, series: selectedSeries, lang, ...period };
 
-  const [tags, characters, origins, categories, stories] = await Promise.all([
+  const [tags, characters, origins, categories, seriesOptions, stories] = await Promise.all([
     getTags(lang),
     // Só protagonistas (personagens de apoio não viram filtro), como no Descobrir.
     getCharacters({ protagonistsOnly: true, lang }),
     getOrigins({ protagonistsOnly: true, lang }),
     getCategories(lang),
+    getSeriesFilterOptions(lang),
     freeNow
       ? Promise.all([getCatalog({ ...base, freeNow: true }), getCatalog({ ...base, alwaysFree: true })]).then(([month, always]) => {
           const ids = new Set(month.map((s) => s.id));
@@ -54,13 +58,14 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
       : getCatalog(base),
   ]);
 
-  const href = (patch: { tags?: string[]; personagens?: string[]; categorias?: string[]; origem?: string | null; gratis?: string; period?: PeriodFilters }) => {
-    const next = { tags: selected, personagens: selectedChars, categorias: selectedCats, origem: origin ?? null, gratis: freeNow, period, ...patch };
+  const href = (patch: { tags?: string[]; personagens?: string[]; categorias?: string[]; series?: string[]; origem?: string | null; gratis?: string; period?: PeriodFilters }) => {
+    const next = { tags: selected, personagens: selectedChars, categorias: selectedCats, series: selectedSeries, origem: origin ?? null, gratis: freeNow, period, ...patch };
     const p = new URLSearchParams();
     if (q) p.set("q", q);
     if (next.personagens?.length) p.set("personagens", next.personagens.join(","));
     if (next.origem) p.set("origem", next.origem);
     if (next.categorias?.length) p.set("categorias", next.categorias.join(","));
+    if (next.series?.length) p.set("series", next.series.join(","));
     if (next.tags?.length) p.set("tags", next.tags.join(","));
     if (next.gratis) p.set("gratis", next.gratis);
     setPeriodFilterParams(p, next.period);
@@ -68,9 +73,10 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
     return s ? `/buscar?${s}` : "/buscar";
   };
   const hasPeriod = period.ageMin !== undefined || period.ageMax !== undefined || !!period.audience || periodEras.length > 0;
-  const hasFilters = Boolean(q || selected.length || selectedChars.length || selectedCats.length || origin || freeNow || hasPeriod);
+  const hasFilters = Boolean(q || selected.length || selectedChars.length || selectedCats.length || selectedSeries.length || origin || freeNow || hasPeriod);
   const toggleChar = (slug: string) => (selectedChars.includes(slug) ? selectedChars.filter((s) => s !== slug) : [...selectedChars, slug]);
   const toggleCat = (slug: string) => (selectedCats.includes(slug) ? selectedCats.filter((s) => s !== slug) : [...selectedCats, slug]);
+  const toggleSeries = (slug: string) => (selectedSeries.includes(slug) ? selectedSeries.filter((s) => s !== slug) : [...selectedSeries, slug]);
   const toggleEra = (era: Era): Era[] => (periodEras.includes(era) ? periodEras.filter((e) => e !== era) : ERA_ORDER.filter((e) => e === era || periodEras.includes(e)));
   const toggleTag = (slug: string) => (selected.includes(slug) ? selected.filter((s) => s !== slug) : [...selected, slug]);
 
@@ -82,6 +88,7 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
         {selected.length > 0 && <input type="hidden" name="tags" value={selected.join(",")} />}
         {selectedChars.length > 0 && <input type="hidden" name="personagens" value={selectedChars.join(",")} />}
         {selectedCats.length > 0 && <input type="hidden" name="categorias" value={selectedCats.join(",")} />}
+        {selectedSeries.length > 0 && <input type="hidden" name="series" value={selectedSeries.join(",")} />}
         {origin && <input type="hidden" name="origem" value={origin} />}
         {freeNow && <input type="hidden" name="gratis" value={freeNow} />}
         <PeriodHidden period={period} only={["audience", "eras", "ages"]} />
@@ -100,11 +107,11 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
         {characters.length > 0 && (
           <div className="space-y-2">
             <p className="text-xs font-semibold tracking-widest text-muted">{t("search.characters")}</p>
-            <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 pb-1 pt-1 md:mx-0 md:flex-wrap md:px-0">
+            <Carousel label={t("search.characters")} trackClassName="gap-2">
               {characters.map((c) => (
                 <CharacterCircle key={c.id} character={c} href={href({ personagens: toggleChar(c.slug) })} active={selectedChars.includes(c.slug)} />
               ))}
-            </div>
+            </Carousel>
           </div>
         )}
         {(categories.length > 0 || selectedCats.length > 0) && (
@@ -134,6 +141,33 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
             </div>
           </div>
         )}
+        {(seriesOptions.length > 0 || selectedSeries.length > 0) && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-xs font-semibold tracking-widest text-muted">{t("search.series")}</p>
+              {selectedSeries.length > 0 && (
+                <Link href={href({ series: [] })} scroll={false} className="text-xs text-rose hover:underline focus-visible:outline-2 focus-visible:outline-rose">
+                  {t("search.clearSeries")}
+                </Link>
+              )}
+            </div>
+            <Carousel label={t("search.series")} trackClassName="gap-2 md:flex-wrap md:overflow-visible">
+              {seriesOptions.map((sr) => (
+                <Chip key={sr.slug} href={href({ series: toggleSeries(sr.slug) })} active={selectedSeries.includes(sr.slug)}>
+                  {sr.title} <span className="opacity-70">({sr.count})</span>
+                </Chip>
+              ))}
+              {/* Série da URL que não está na lista (link antigo, despublicada): fica visível para poder ser tirada. */}
+              {selectedSeries
+                .filter((slug) => !seriesOptions.some((sr) => sr.slug === slug))
+                .map((slug) => (
+                  <Chip key={slug} href={href({ series: toggleSeries(slug) })} active>
+                    {slug}
+                  </Chip>
+                ))}
+            </Carousel>
+          </div>
+        )}
         {origins.length > 0 && (
           <div className="space-y-2">
             <p className="text-xs font-semibold tracking-widest text-muted">{t("search.origin")}</p>
@@ -153,6 +187,7 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
             {selectedChars.length > 0 && <input type="hidden" name="personagens" value={selectedChars.join(",")} />}
             {origin && <input type="hidden" name="origem" value={origin} />}
             {selectedCats.length > 0 && <input type="hidden" name="categorias" value={selectedCats.join(",")} />}
+            {selectedSeries.length > 0 && <input type="hidden" name="series" value={selectedSeries.join(",")} />}
             {selected.length > 0 && <input type="hidden" name="tags" value={selected.join(",")} />}
             {freeNow && <input type="hidden" name="gratis" value={freeNow} />}
             <PeriodHidden period={period} only={["audience", "eras"]} />
@@ -269,7 +304,7 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
       ) : (
         <div className="space-y-4 rounded-xl border border-line/60 bg-plum px-5 py-8 text-center">
           <p className="text-muted">
-            {freeNow && !q && !selected.length && !selectedChars.length && !selectedCats.length && !origin && !hasPeriod
+            {freeNow && !q && !selected.length && !selectedChars.length && !selectedCats.length && !selectedSeries.length && !origin && !hasPeriod
               ? t("search.emptyFree")
               : hasFilters
                 ? t("search.emptyFilters")

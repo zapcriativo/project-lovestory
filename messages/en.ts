@@ -202,9 +202,11 @@ const en: Messages = {
     featured: "FEATURED",
     news: "News from those you follow",
     themes: "Explore by theme",
+    series: "Series",
     title: "Discover stories",
     seeAll: "See all",
     filterOrigin: "Filter by origin",
+    filterRepresentation: "Filter by representation",
     filterCharacter: "Filter by character",
     all: "All",
     moreFilters: "More filters (tags)",
@@ -235,6 +237,8 @@ const en: Messages = {
     characters: "CHARACTERS",
     themes: "THEMES",
     clearThemes: "Clear themes",
+    series: "SERIES",
+    clearSeries: "Clear series",
     origin: "ORIGIN",
     kindRepresentation: "Representation",
     kindStyle: "Style",
@@ -475,6 +479,12 @@ const en: Messages = {
     until: "until {date}",
     withNarration: "with narration",
     wholeForAllNoSubscription: "In full for every account, no subscription needed",
+  },
+
+  carousel: {
+    roleDescription: "carousel",
+    prev: "Previous",
+    next: "Next",
   },
 
   hero: {
