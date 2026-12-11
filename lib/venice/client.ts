@@ -1,6 +1,6 @@
 import "server-only";
 import { COVER_NEGATIVE_PROMPT } from "@/lib/venice/cover-prompt";
-import { DEFAULT_IMAGE_FALLBACK_EDIT_MODEL, DEFAULT_IMAGE_FALLBACK_MODEL, DEFAULT_TEXT_MODEL } from "@/lib/ai/models";
+import { DEFAULT_COVER_IMAGE_MODEL, DEFAULT_IMAGE_FALLBACK_EDIT_MODEL, DEFAULT_IMAGE_FALLBACK_MODEL, DEFAULT_TEXT_MODEL } from "@/lib/ai/models";
 import { ESTIMATE_INTIMATE_INPUT_IMAGES, pickCheapestSeedream } from "@/lib/ai/estimate";
 import { DEFAULT_TTS_MODEL, defaultNarratorVoice, isMultiVoiceModel, ttsLanguageFor } from "@/lib/ai/voices";
 import { VeniceAudioFailedError, VeniceBlockedError, VeniceBlurredError, VeniceError } from "@/lib/venice/errors";
@@ -17,8 +17,8 @@ const BASE = process.env.VENICE_BASE_URL || "https://api.venice.ai/api/v1";
 
 export const veniceModels = {
   text: () => process.env.VENICE_TEXT_MODEL || DEFAULT_TEXT_MODEL,
-  // Capa e avatares (flux-2-pro): o único uso do Flux.
-  image: () => process.env.VENICE_IMAGE_MODEL || "flux-2-pro",
+  // Capa e avatares: Seedream (seedream-v5-5), o mesmo da cena, para o desenho ser o mesmo; reserva = imageFallback() (Qwen).
+  image: () => process.env.VENICE_IMAGE_MODEL || DEFAULT_COVER_IMAGE_MODEL,
   // Imagem de cena (principal e cenas NÃO íntimas do modo ouvir), gerada do zero: o Seedream mais barato (seedream-v5-5,
   // 1K, safe_mode desligado); borrada/bloqueada/erro → imageFallback(). VENICE_SCENE_IMAGE_MODEL fixa outro.
   sceneImage: () => process.env.VENICE_SCENE_IMAGE_MODEL || pickCheapestSeedream(0),

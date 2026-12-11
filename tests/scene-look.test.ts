@@ -156,12 +156,12 @@ describe("avatar certo na imagem base (Qwen)", () => {
   });
 });
 
-describe("prompt do Qwen Edit: regras repostas e negative no texto, dentro de 1500", () => {
+describe("prompt do Qwen Edit: regras repostas e negative no texto, dentro do limite (2800)", () => {
   const couple = [
     { name: "Helena", age: 32, visual: "long wavy dark auburn hair, warm olive skin, soft curves, green eyes" },
     { name: "Rafael", age: 35, visual: "short dark hair, light stubble, athletic build" },
   ];
-  it("traz 'no one asleep, drunk or unconscious', traços adultos e o 'Avoid:'; nunca passa do limite (2000 na geração; 1500 no qwen-edit-uncensored)", () => {
+  it("traz 'no one asleep, drunk or unconscious', traços adultos e o 'Avoid:'; nunca passa do limite (2800)", () => {
     expect(INTIMATE_EDIT_RULES).toMatch(/no one asleep, drunk or unconscious/);
     expect(INTIMATE_EDIT_RULES).toMatch(/clearly adult face and body/);
     expect(INTIMATE_EDIT_AVOID).toMatch(/^Avoid: minors/);
@@ -174,7 +174,6 @@ describe("prompt do Qwen Edit: regras repostas e negative no texto, dentro de 15
     }
     const normal = buildIntimateEditPrompt({ scene: "a slow kiss", pose: INTIMATE_POSES[0].description, setting: "Paraty", subjects: couple });
     expect(normal.length).toBeLessThanOrEqual(INTIMATE_GENERATION_EDIT_PROMPT_MAX);
-    expect(buildIntimateEditPrompt({ scene: "a slow kiss", pose: INTIMATE_POSES[0].description, setting: "Paraty", subjects: couple }, 1500).length).toBeLessThanOrEqual(1500);
     expect(normal).toContain("Helena: a clearly adult person");
   });
 });

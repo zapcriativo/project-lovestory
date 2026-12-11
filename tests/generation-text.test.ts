@@ -64,6 +64,15 @@ describe("estimateCostUsd", () => {
     expect(imageCostUsd("flux-2-pro", 2)).toBeCloseTo(0.06);
   });
 
+  it("padrão (sem models): capa e avatares no seedream-v5-5, o mesmo da cena (nenhum caminho padrão usa flux-2-pro)", () => {
+    const input = { minutes: 15, images: true, narration: false, ambient: false } as const;
+    const byDefault = estimateCostUsd(input);
+    expect(byDefault).toBeCloseTo(estimateCostUsd(input, { image: "seedream-v5-5", sceneImage: "seedream-v5-5" }), 6);
+    // antes (flux-2-pro, US$ 0,03): capa + 2 avatares = 3 imagens a mais 0,0045 cada
+    expect(estimateCostUsd(input, { image: "flux-2-pro" }) - byDefault).toBeCloseTo(3 * (0.03 - 0.0255), 5);
+    expect(estimateCostUsd({ ...input, images: false })).toBeCloseTo(estimateCostUsd({ ...input, images: false }, { image: "seedream-v5-5" }), 6);
+  });
+
   it("imagem de cena usa o preço do modelo de cena; capa e avatares seguem em models.image", () => {
     const models = { image: "flux-2-pro", sceneImage: "seedream-v4" };
     const base = estimateCostUsd({ minutes: 15, images: false, narration: false, ambient: false }, models);

@@ -32,6 +32,7 @@ import {
   sanitizeIntimateField,
   sanitizeIntimateScene,
 } from "@/lib/venice/intimate-prompt";
+import { ANATOMY_NATURAL, GOUACHE_STYLE, PLEASURE_EXPRESSION } from "@/lib/ai/style-terms";
 import { COVER_ART_DIRECTION, COVER_NEGATIVE_PROMPT } from "@/lib/venice/cover-prompt";
 import { estimateCostUsd, hasIntimateMedia, intimateCostUsd, intimateImageCount } from "@/lib/ai/estimate";
 
@@ -283,23 +284,27 @@ describe("prompt da imagem íntima", () => {
     expect(p).toMatch(/Ana: a clearly adult person, 30 years old \(in their thirties\), adult body\./);
   });
 
-  it("permite nudez total e genitais visíveis no desenho, com poses eróticas do casal", () => {
+  it("permite nudez total com anatomia natural (genitais só incidentais e discretos, nunca o foco), com poses eróticas do casal", () => {
     expect(INTIMATE_RULES).toMatch(/Full nudity is allowed/);
-    expect(INTIMATE_RULES).toMatch(/genitals may be naturally visible/);
+    expect(INTIMATE_RULES).toMatch(/natural, complete adult anatomy/);
+    expect(INTIMATE_RULES).toMatch(/incidentally and discreetly, never as the focus/);
+    expect(INTIMATE_RULES).toMatch(/the camera is never aimed at the genitals/);
     expect(INTIMATE_RULES).toMatch(/foreplay/);
-    // O negative prompt não proíbe mais genitais nem nudez em si (só o close-up).
-    expect(INTIMATE_NEGATIVE_PROMPT).not.toMatch(/(^|, )(genitals|penis|vagina|vulva|nudity|nude)(,|$)/);
+    // O negative prompt não proíbe mais genitais nem nudez em si (só o close-up/foco).
+    expect(INTIMATE_NEGATIVE_PROMPT).not.toMatch(/(^|, )(genitals|explicit anatomy|penis|vagina|vulva|nudity|nude)(,|$)/);
     // A cena da IA pode descrever nudez; o que sai é o ato explícito.
     expect(sanitizeIntimateScene("both nude, her breasts and his naked body visible, kissing her neck")).toBe(
       "both nude, her breasts and his naked body visible, kissing her neck",
     );
   });
 
-  it("estilo padrão: pintura digital, pinceladas expressivas, luz quente e baixa; configurável", () => {
-    expect(INTIMATE_ART_STYLE).toMatch(/digital painting/);
-    expect(INTIMATE_ART_STYLE).toMatch(/visible painterly brushwork/);
-    expect(INTIMATE_ART_STYLE).toMatch(/semi-realistic/);
+  it("estilo padrão: o bloco único de gouache, luz quente e baixa, anatomia natural e prazer sutil; configurável", () => {
+    expect(INTIMATE_ART_STYLE).toContain(GOUACHE_STYLE);
+    expect(INTIMATE_ART_STYLE).toMatch(/visible dry-brush texture/);
+    expect(INTIMATE_ART_STYLE).toMatch(/semi-realistic adult faces/);
     expect(INTIMATE_ART_STYLE).toMatch(/Warm low light/);
+    expect(INTIMATE_ART_STYLE).toContain(ANATOMY_NATURAL);
+    expect(INTIMATE_ART_STYLE).toContain(PLEASURE_EXPRESSION);
     const base = { scene: "the couple embraced", subjects: [] };
     expect(buildIntimatePrompt(base)).toContain(INTIMATE_ART_STYLE);
     const custom = buildIntimatePrompt({ ...base, style: "Oil painting." });

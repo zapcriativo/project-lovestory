@@ -5,7 +5,7 @@ import { INTENSA_ARC, intensaArcWords, intensaPartWords, sceneImagePart } from "
 import { INTIMATE_POSES, poseCatalogText } from "@/lib/ai/poses";
 import { actsForPart, actsIdList, actsPromptList, getAct, MAX_ACTS, posesForAct } from "@/lib/ai/acts";
 import { sanitizeIntimateField, sanitizeIntimateScene } from "@/lib/venice/intimate-prompt";
-import { CINEMATIC_LIGHT, DRAWN_STYLE, NATURAL_IMPERFECTION, compositionSentence, paletteSentence } from "@/lib/ai/art-direction";
+import { DESIRE_GAZE, GOUACHE_STYLE, NATURAL_IMPERFECTION, SCENE_LIGHT, compositionSentence, paletteSentence } from "@/lib/ai/art-direction";
 import { languageProfile, type LanguageProfile } from "@/lib/ai/languages";
 
 export type Intensity = "leve" | "media" | "intensa";
@@ -544,9 +544,10 @@ export function sceneImagePrompt(
     format === "square"
       ? "Square editorial illustration for a romance story, 1:1 frame, the subject stays clear."
       : "Horizontal editorial illustration for a romance story, wide frame.",
-    DRAWN_STYLE,
+    GOUACHE_STYLE,
     "Characters with emotion and personality, intimate and narrative mood.",
-    CINEMATIC_LIGHT,
+    DESIRE_GAZE,
+    SCENE_LIGHT,
     paletteSentence(bible.art_direction, look.mood),
     NATURAL_IMPERFECTION,
     compositionSentence(look.shot),

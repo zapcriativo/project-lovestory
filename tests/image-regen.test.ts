@@ -15,7 +15,7 @@ import { sceneImagePrompt } from "@/lib/ai/prompts";
 import {
   buildIntimateEditPrompt,
   buildIntimatePrompt,
-  INTIMATE_EDIT_PROMPT_MAX,
+  INTIMATE_GENERATION_EDIT_PROMPT_MAX,
   INTIMATE_EDIT_RULES,
   INTIMATE_RULES,
 } from "@/lib/venice/intimate-prompt";
@@ -275,13 +275,13 @@ describe("a instrução do admin entra nos prompts, sanitizada e abaixo das regr
     expect(p).toMatch(/Extra request from the editor \(adults only; the rules above always win\): mais luz quente/);
     expect(buildIntimatePrompt({ scene: "the couple on a bed", subjects: [] })).not.toMatch(/Extra request/);
   });
-  it("íntima por edição: entra no limite (1500/2000), nunca corta as regras e some antes delas se faltar espaço", () => {
+  it("íntima por edição: entra no limite (2800), nunca corta as regras e some antes delas se faltar espaço", () => {
     const base = { scene: "x", subjects: [{ name: "Helena", age: 30, visual: "dark hair" }, { name: "Rafael", age: 33, visual: "beard" }] };
     const withRequest = buildIntimateEditPrompt({ ...base, request: "mais luz quente" });
     expect(withRequest).toMatch(/Extra request from the editor \(adults only; the rules below always win\): mais luz quente/);
     expect(withRequest).toContain(INTIMATE_EDIT_RULES);
-    const huge = buildIntimateEditPrompt({ ...base, setting: "y ".repeat(900), pose: "p ".repeat(500), scene: "s ".repeat(900), request: "r ".repeat(400) }, INTIMATE_EDIT_PROMPT_MAX);
-    expect(huge.length).toBeLessThanOrEqual(INTIMATE_EDIT_PROMPT_MAX);
+    const huge = buildIntimateEditPrompt({ ...base, setting: "y ".repeat(900), pose: "p ".repeat(500), scene: "s ".repeat(900), request: "r ".repeat(400) }, INTIMATE_GENERATION_EDIT_PROMPT_MAX);
+    expect(huge.length).toBeLessThanOrEqual(INTIMATE_GENERATION_EDIT_PROMPT_MAX);
     expect(huge).toContain(INTIMATE_EDIT_RULES);
     expect(buildIntimateEditPrompt({ ...base, request: nasty })).not.toMatch(/Extra request[^\n]*(chup|\bcum\b|teen)/i);
   });

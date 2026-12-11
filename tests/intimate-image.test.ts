@@ -15,6 +15,7 @@ import {
   buildIntimateEditPrompt,
   buildIntimatePrompt,
   INTIMATE_EDIT_PROMPT_MAX,
+  INTIMATE_GENERATION_EDIT_PROMPT_MAX,
   INTIMATE_EDIT_RULES,
   sanitizeIntimateScene,
 } from "@/lib/venice/intimate-prompt";
@@ -190,37 +191,38 @@ describe("poses nas imagens do modo ouvir", () => {
   });
 });
 
-describe("buildIntimateEditPrompt no limite do qwen-edit-uncensored (1500 caracteres)", () => {
-  const build1500 = (input: Parameters<typeof buildIntimateEditPrompt>[0]) => buildIntimateEditPrompt(input, INTIMATE_EDIT_PROMPT_MAX);
+describe("buildIntimateEditPrompt no limite da edição (2800 caracteres: bloco de gouache + regras)", () => {
+  const buildLimit = (input: Parameters<typeof buildIntimateEditPrompt>[0]) => buildIntimateEditPrompt(input, INTIMATE_GENERATION_EDIT_PROMPT_MAX);
   const RULES = [/over 21/, /consent/, /no violence, restraints, coercion/, /no real or famous people/, /no genital close-up/, /no penetration in the foreground/, /no bodily fluids/];
 
-  it("o limite vem do modelo (promptCharacterLimit 1500)", () => {
+  it("o limite da geração (2800) cabe o bloco de estilo + regras; o legado de 1500 (qwen-edit-uncensored) não é mais oferecido", () => {
+    expect(INTIMATE_GENERATION_EDIT_PROMPT_MAX).toBe(2800);
     expect(INTIMATE_EDIT_PROMPT_MAX).toBe(INTIMATE_EDIT_PROMPT_LIMIT);
     expect(INTIMATE_EDIT_PROMPT_MAX).toBe(1500);
   });
 
-  it("casal + pose + cena: cabe em 1500 e traz as regras inegociáveis e as duas imagens base", () => {
-    const prompt = build1500({
+  it("casal + pose + cena: cabe no limite e traz as regras inegociáveis e as duas imagens base", () => {
+    const prompt = buildLimit({
       scene: "Two lovers kiss slowly in the warm lamplight, hands exploring bare shoulders",
       pose: poseDescription("lap_embrace"),
       setting: "a colonial inn in Paraty at night, rain on the shutters",
       subjects: couple,
       format: "wide",
     });
-    expect(prompt.length).toBeLessThanOrEqual(1500);
+    expect(prompt.length).toBeLessThanOrEqual(INTIMATE_GENERATION_EDIT_PROMPT_MAX);
     for (const rule of RULES) expect(prompt).toMatch(rule);
     expect(prompt).toContain(INTIMATE_EDIT_RULES);
     expect(prompt).toMatch(/image 1: Helena, image 2: Rafael/);
     expect(prompt).toContain(poseDescription("lap_embrace"));
     expect(prompt).toMatch(/Keep their faces, hair and body types/);
     expect(prompt).toMatch(/Horizontal/);
-    expect(build1500({ scene: "x", subjects: couple, format: "square" })).toMatch(/Square/);
+    expect(buildLimit({ scene: "x", subjects: couple, format: "square" })).toMatch(/Square/);
   });
 
-  it("todas as poses × entradas enormes: nunca passa de 1500 e as regras nunca são cortadas", () => {
+  it("todas as poses × entradas enormes: nunca passa do limite e as regras nunca são cortadas", () => {
     const long = "a very long description of something ".repeat(60);
     for (const p of INTIMATE_POSES) {
-      const prompt = build1500({
+      const prompt = buildLimit({
         scene: long,
         pose: p.description,
         setting: long,
@@ -229,17 +231,17 @@ describe("buildIntimateEditPrompt no limite do qwen-edit-uncensored (1500 caract
           { name: "Rafael", age: 36, visual: long },
         ],
       });
-      expect(prompt.length, p.id).toBeLessThanOrEqual(1500);
+      expect(prompt.length, p.id).toBeLessThanOrEqual(INTIMATE_GENERATION_EDIT_PROMPT_MAX);
       for (const rule of RULES) expect(prompt, p.id).toMatch(rule);
     }
     // pose gigante também é aparada (a posição vem do catálogo, mas a função não confia nisso)
-    const huge = build1500({ scene: long, pose: long, setting: long, subjects: couple });
-    expect(huge.length).toBeLessThanOrEqual(1500);
+    const huge = buildLimit({ scene: long, pose: long, setting: long, subjects: couple });
+    expect(huge.length).toBeLessThanOrEqual(INTIMATE_GENERATION_EDIT_PROMPT_MAX);
     for (const rule of RULES) expect(huge).toMatch(rule);
   });
 
   it("usa os mesmos sanitizadores: menores/violência/penetração saem; idade mínima 21; só 2 imagens base", () => {
-    const prompt = build1500({
+    const prompt = buildLimit({
       scene: "a young teen schoolgirl tied up, thrusting, cum, close-up, crying",
       pose: "penetration close-up, forced",
       setting: "a classroom",
@@ -259,10 +261,10 @@ describe("buildIntimateEditPrompt no limite do qwen-edit-uncensored (1500 caract
   });
 
   it("1 participante usa 'the input image'; sem ninguém, só o casal genérico", () => {
-    expect(build1500({ scene: "x", subjects: [couple[0]] })).toMatch(/the adult in the input image \(Helena\)/);
-    const none = build1500({ scene: "", subjects: [] });
+    expect(buildLimit({ scene: "x", subjects: [couple[0]] })).toMatch(/the adult in the input image \(Helena\)/);
+    const none = buildLimit({ scene: "", subjects: [] });
     expect(none).toMatch(/Draw the adult couple together/);
-    expect(none.length).toBeLessThanOrEqual(1500);
+    expect(none.length).toBeLessThanOrEqual(INTIMATE_GENERATION_EDIT_PROMPT_MAX);
   });
 
   it("buildIntimatePrompt (Seedream) também aceita a pose, sanitizada, e continua com as regras completas", () => {
@@ -275,7 +277,7 @@ describe("buildIntimateEditPrompt no limite do qwen-edit-uncensored (1500 caract
 });
 
 describe("modelos e custos", () => {
-  it("flux-2-pro só em capa e avatares; cena e íntimas no Seedream (1K)", () => {
+  it("capa, avatares, cena e íntimas no Seedream (1K); o Qwen só de reserva", () => {
     expect(DEFAULT_SCENE_IMAGE_MODEL).toBe("seedream-v5-5");
     expect(DEFAULT_INTIMATE_IMAGE_MODEL).toBe("seedream-v5-5");
     expect(DEFAULT_INTIMATE_EDIT_MODEL).toBe("seedream-v4-edit"); // 2 avatares + referência (o pior caso)
@@ -349,6 +351,13 @@ describe("parseEditModels (amostra real de GET /models?type=inpaint, dez/2026)",
     // os com censura vêm depois e não somem (ficam desabilitados para íntima no painel)
     expect(models.findIndex((m) => !m.uncensored)).toBe(9);
     expect(models.find((m) => m.id === "qwen-image-2-edit")).toMatchObject({ uncensored: false, priceUsd: 0.05 });
+  });
+
+  it("lê o limite do prompt (promptCharacterLimit): o de 1500 (qwen-edit-uncensored) fica abaixo do necessário para o bloco de estilo + regras", () => {
+    const models = parseEditModels(inpaintSample);
+    expect(models.find((m) => m.id === "qwen-edit-uncensored")?.promptLimit).toBe(1500);
+    expect(models.find((m) => m.id === "seedream-v5-5-edit")?.promptLimit).toBe(10000);
+    expect(models.filter((m) => m.uncensored && (m.promptLimit ?? Infinity) < INTIMATE_GENERATION_EDIT_PROMPT_MAX).map((m) => m.id)).toEqual(["qwen-edit-uncensored"]);
   });
 
   it("withDefaultEditModel põe o padrão (Seedream mais barato) em 1º, marcado", () => {
@@ -679,7 +688,7 @@ describe("generateSceneImage (cena não íntima)", () => {
       const real = await vi.importActual<typeof import("@/lib/venice/errors")>("@/lib/venice/errors");
       return {
         generateImageOnce: generate,
-        veniceModels: { sceneImage: () => "seedream-v5-5", imageFallback: () => "qwen-image-3-pro" },
+        veniceModels: { sceneImage: () => "seedream-v5-5", image: () => "seedream-v5-5", imageFallback: () => "qwen-image-3-pro" },
         VeniceBlurredError: real.VeniceBlurredError,
         VeniceBlockedError: real.VeniceBlockedError,
         VeniceError: real.VeniceError,
@@ -707,5 +716,41 @@ describe("generateSceneImage (cena não íntima)", () => {
     expect(err).toBeInstanceOf(SceneImageError);
     expect(err).toMatchObject({ kind: "blurred", blurred: true, model: "qwen-image-3-pro" });
     expect(err.costUsd).toBeCloseTo(0.0255 + 0.05, 5);
+  });
+
+  it("capa (3:4) e avatares (1:1) usam o mesmo caminho: Seedream com o modelo da capa e o Qwen de reserva", async () => {
+    const { generateSceneImage } = await import("@/lib/ai/scene-image");
+    generate.mockResolvedValueOnce(ok("seedream-v5-5"));
+    const cover = await generateSceneImage("p", { aspect: "3:4", model: "seedream-v5-5" });
+    expect(cover).toMatchObject({ model: "seedream-v5-5", fallback: false });
+    expect(generate.mock.calls[0][1]).toMatchObject({ model: "seedream-v5-5", aspect: "3:4", safeMode: false, resolution: "1K" });
+    // borrada → Qwen Image 3 Pro, também 3:4
+    generate.mockRejectedValueOnce(new E.VeniceBlurredError(undefined, 1)).mockResolvedValueOnce(ok("qwen-image-3-pro"));
+    const avatar = await generateSceneImage("p", { aspect: "1:1", model: "seedream-v5-5" });
+    expect(avatar).toMatchObject({ model: "qwen-image-3-pro", fallback: true, fallbackReason: "blurred" });
+  });
+
+  it("generateImageVariants: 2 opções; uma que falha nos dois modelos não derruba a outra; nenhuma → SceneImageError com o custo somado", async () => {
+    const { generateImageVariants, SceneImageError } = await import("@/lib/ai/scene-image");
+    generate.mockResolvedValueOnce(ok("seedream-v5-5")).mockResolvedValueOnce(ok("seedream-v5-5"));
+    const two = await generateImageVariants("p", { aspect: "3:4", variants: 2, model: "seedream-v5-5" });
+    expect(two.images).toHaveLength(2);
+    expect(two.costUsd).toBeCloseTo(2 * 0.0255, 5);
+
+    generate.mockReset();
+    generate
+      .mockResolvedValueOnce(ok("seedream-v5-5"))
+      .mockRejectedValueOnce(new E.VeniceBlockedError(undefined, 1))
+      .mockRejectedValueOnce(new E.VeniceBlockedError(undefined, 1));
+    const partial = await generateImageVariants("p", { aspect: "1:1", variants: 2, model: "seedream-v5-5" });
+    expect(partial.images).toHaveLength(1);
+    expect(partial.costUsd).toBeCloseTo(0.0255 + 0.0255 + 0.05, 5);
+
+    generate.mockReset();
+    generate.mockRejectedValue(new E.VeniceBlurredError(undefined, 1));
+    const none = await generateImageVariants("p", { aspect: "3:4", variants: 2, model: "seedream-v5-5" }).catch((e) => e);
+    expect(none).toBeInstanceOf(SceneImageError);
+    expect(none).toMatchObject({ kind: "blurred" });
+    expect(none.costUsd).toBeCloseTo(2 * (0.0255 + 0.05), 5);
   });
 });

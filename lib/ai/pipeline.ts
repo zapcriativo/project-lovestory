@@ -24,9 +24,7 @@ import { storage, type StorageBucket } from "@/lib/storage";
 import {
   chat,
   completeAudio,
-  generateImages,
   queueMusic,
-  generateImagesDetailed,
   parseJsonLoose,
   queueAudio,
   retrieveAudio,
@@ -113,7 +111,7 @@ import {
   type TtsRequest,
 } from "@/lib/ai/narration";
 import { ensureStoryVoices } from "@/lib/ai/voice-cast";
-import { ambientCostUsd, hasIntimateMedia, imageCostUsd, listenImagesCostUsd, regenerateImagesCostUsd, regenerateImageUnitCostUsd, REGENERATE_DESCRIBE_USD, ttsRequestsCostUsd } from "@/lib/ai/estimate";
+import { ambientCostUsd, hasIntimateMedia, listenImagesCostUsd, regenerateImagesCostUsd, regenerateImageUnitCostUsd, REGENERATE_DESCRIBE_USD, ttsRequestsCostUsd } from "@/lib/ai/estimate";
 import { layoutListenImages } from "@/lib/ai/edit-image";
 import {
   applyDescribedMoments,
@@ -994,29 +992,28 @@ async function runAvatars(db: DbRunner, userId: string, job: Job, storyId: strin
   });
   if (!pending.length) return { result: { generated: [] } };
 
-  let images = 0;
+  let spentUsd = 0;
   const outcomes = await mapLimited(pending, AVATAR_CONCURRENCY, async (c) => {
     try {
       if (!c.visual.trim()) return { name: c.name, error: "sem aparência (visual)" };
       const prompt = buildPortraitPrompt({ kind: "individual", name: c.name, age: c.age, visual: c.visual });
-      // Foto borrada pelo filtro da Venice: refaz uma vez sozinho; borrada de novo, falha com aviso claro.
-      const generated = await generateImagesDetailed(prompt, { variants: 1, aspect: "1:1", rejectBlurred: true });
-      images += generated.billed;
-      const [image] = generated.images;
-      if (!image) return { name: c.name, error: "a Venice não devolveu a foto" };
+      // Seedream (o mesmo da cena e da capa); borrada, bloqueada ou erro: Qwen Image 3 Pro. Falhou nos dois, a foto falha com aviso claro.
+      const generated = await generateSceneImage(prompt, { aspect: "1:1", model: veniceModels.image() });
+      spentUsd += generated.costUsd;
+      const { image } = generated;
       const stored = await storeCharacterAvatar(userId, c.id, Buffer.from(image.base64, "base64"), "webp", image.mime);
       return stored.ok ? { id: c.id, name: c.name, path: stored.path } : { name: c.name, error: stored.error };
     } catch (e) {
-      if (e instanceof VeniceBlurredError) {
-        images += e.billed;
-        return { name: c.name, error: "a foto veio borrada pelo filtro de conteúdo da Venice duas vezes; tente de novo ou envie uma foto" };
+      if (e instanceof SceneImageError) {
+        spentUsd += e.costUsd;
+        if (e.blurred) return { name: c.name, error: "a foto veio borrada pelo filtro de conteúdo da Venice nos dois modelos; tente de novo ou envie uma foto" };
       }
       // Detalhe técnico (status/JSON da Venice) só no log do servidor; o admin vê um texto curto.
       console.error(`[avatars] ${c.name}:`, e);
       return { name: c.name, error: "a Venice não conseguiu gerar a foto agora" };
     }
   });
-  const costUsd = imageCostUsd(veniceModels.image(), images);
+  const costUsd = spentUsd;
   const failed = outcomes.filter((o) => "error" in o);
   if (failed.length) {
     throw new SpentError(`Avatar não gerado para ${failed.map((f) => `${f.name} (${f.error})`).join("; ")}.`, costUsd);
@@ -1026,13 +1023,19 @@ async function runAvatars(db: DbRunner, userId: string, job: Job, storyId: strin
 
 async function runCover(db: DbRunner, bible: Bible, storyId: string): Promise<Executed> {
   const prompt = buildCoverPrompt({ title: bible.title, brief: `${bible.cover_brief}\nCharacters: ${bible.characters.map((c) => c.visual).join("; ")}`, tags: bible.tags, palette: bible.art_direction });
-  const [image] = await generateImages(prompt, { variants: 1, aspect: "3:4" });
-  if (!image) throw new Error("A Venice não devolveu a capa.");
+  // Seedream 3:4 (o mesmo da cena); borrada, bloqueada ou erro: Qwen Image 3 Pro (lib/ai/scene-image.ts).
+  let generated: Awaited<ReturnType<typeof generateSceneImage>>;
+  try {
+    generated = await generateSceneImage(prompt, { aspect: "3:4", model: veniceModels.image() });
+  } catch (e) {
+    throw sceneImageFailure(e);
+  }
+  const { image } = generated;
   const path = `${storyId}/${Date.now()}.webp`;
   const { error } = await storage("covers").upload(path, Buffer.from(image.base64, "base64"), { contentType: image.mime });
   if (error) throw new Error("Falha ao salvar a capa.");
   await db((tx) => tx.update(stories).set({ cover_path: path }).where(eq(stories.id, storyId)));
-  return { result: { path }, costUsd: imageCostUsd(veniceModels.image()) };
+  return { result: { path, model: generated.model, fallback: generated.fallback }, costUsd: generated.costUsd };
 }
 
 /** Junta as partes escritas (em ordem) num texto único e grava em story_contents. */
@@ -1200,7 +1203,7 @@ const imageExt = (mime: string) => (/png/i.test(mime) ? "png" : /jpe?g/i.test(mi
 /**
  * Avatares (base64) dos participantes da cena, na ordem de `names`, só os 2 primeiros (limite do Qwen): são as
  * imagens base da cena de sexo. null quando falta o avatar de qualquer um (ou não dá para ler): a cena vai direto ao
- * Seedream. O Qwen não faz nada sem a aparência das personagens: ela vem destas fotos (Flux).
+ * Seedream. O Qwen não faz nada sem a aparência das personagens: ela vem destas fotos (gouache, Seedream).
  */
 async function loadIntimateAvatars(db: DbRunner, storyId: string, names: string[]): Promise<string[] | null> {
   const wanted = names.slice(0, INTIMATE_EDIT_MAX_IMAGES);

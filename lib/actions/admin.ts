@@ -15,7 +15,8 @@ import { clampFreeWindow, freeMonthClashMessage, monthWindow, monthWindowFor } f
 import { countWords, sampleCut } from "@/lib/story-text";
 import { mp3DurationSeconds } from "@/lib/mp3";
 import { buildCoverPrompt } from "@/lib/venice/cover-prompt";
-import { generateCoverImages, veniceEnabled } from "@/lib/venice/client";
+import { veniceEnabled, veniceModels } from "@/lib/venice/client";
+import { generateImageVariants } from "@/lib/ai/scene-image";
 import type { FormState } from "@/lib/actions/auth";
 
 // Todas as escritas rodam como a admin logada (`withViewer`): o RLS só deixa passar admin.
@@ -525,7 +526,8 @@ export async function generateCovers(storyId: string, brief: string): Promise<Ge
 
   const prompt = buildCoverPrompt({ title: story.title, brief: sceneBrief.data, tags, palette: story.art });
   try {
-    const images = await generateCoverImages(prompt, 2);
+    // 2 opções de capa 3:4 no Seedream (o mesmo da cena); cada uma cai no Qwen Image 3 Pro se o Seedream borrar/bloquear/falhar.
+    const { images } = await generateImageVariants(prompt, { aspect: "3:4", variants: 2, model: veniceModels.image() });
     if (!images.length) return { error: "A Venice não devolveu imagens. Tente de novo." };
     return { images: images.map((img) => `data:${img.mime};base64,${img.base64}`), prompt };
   } catch (e) {

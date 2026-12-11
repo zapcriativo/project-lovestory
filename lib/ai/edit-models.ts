@@ -1,6 +1,7 @@
 import "server-only";
 import { veniceEnabled, veniceGetJson, veniceModels } from "@/lib/venice/client";
 import { imageCostUsd } from "@/lib/ai/estimate";
+import { INTIMATE_GENERATION_EDIT_PROMPT_MAX } from "@/lib/venice/intimate-prompt";
 
 // Modelos da Venice que servem para "Editar imagem" do modo ouvir (admin): editam a partir de imagens base.
 // Lista vinda de GET /models?type=inpaint (cache em memória de 10 min); se a API falhar ou não vier nada, lista fixa.
@@ -17,6 +18,8 @@ export type ImageEditModel = {
   multiImage: boolean;
   /** US$ a mais por imagem base (pricing.inputImages.additional; ex. seedream-v5-5-edit 0,0102). */
   pricePerInputImageUsd?: number;
+  /** Limite de caracteres do prompt (constraints.promptCharacterLimit); ausente = desconhecido. */
+  promptLimit?: number;
   /** O padrão do servidor (o Seedream de edição mais barato): vem em 1º na lista, para o painel já selecioná-lo. */
   default?: boolean;
 };
@@ -25,7 +28,6 @@ export type ImageEditModel = {
 export const FALLBACK_EDIT_MODELS: ImageEditModel[] = [
   { id: "seedream-v5-5-edit", label: "Seedream V5.5 Edit", priceUsd: 0.0255, pricePerInputImageUsd: 0.0102, uncensored: true, multiImage: true },
   { id: "qwen-image-2-1-turbo-edit", label: "Qwen Image 2.1 Turbo Edit", priceUsd: 0.02, uncensored: true, multiImage: true },
-  { id: "qwen-edit-uncensored", label: "Qwen Edit Uncensored", priceUsd: 0.04, uncensored: true, multiImage: true },
   { id: "qwen-image-3-edit", label: "Qwen Image 3 Edit", priceUsd: 0.04, pricePerInputImageUsd: 0.00345, uncensored: true, multiImage: true },
   { id: "qwen-image-3-pro-edit", label: "Qwen Image 3 Pro Edit", priceUsd: 0.05, pricePerInputImageUsd: 0.00345, uncensored: true, multiImage: true },
   { id: "seedream-v4-edit", label: "Seedream V4.5 Edit", priceUsd: 0.05, uncensored: true, multiImage: true },
@@ -65,12 +67,14 @@ export function parseEditModels(json: unknown): ImageEditModel[] {
     const label = /edit|edi[cç][aã]o/i.test(name) ? name : `${name} (edição)`;
     const pricing = (spec.pricing ?? {}) as Record<string, unknown>;
     const perImage = usdOf((pricing.inputImages as { additional?: unknown } | undefined)?.additional);
-    const constraints = (spec.constraints ?? {}) as { maxImages?: unknown; maxInputImages?: unknown; combineImages?: unknown };
+    const constraints = (spec.constraints ?? {}) as { maxImages?: unknown; maxInputImages?: unknown; combineImages?: unknown; promptCharacterLimit?: unknown };
+    const promptLimit = Number(constraints.promptCharacterLimit);
     const max = Number(constraints.maxInputImages ?? constraints.maxImages);
     out.push({
       id,
       label,
       priceUsd: editPrice(pricing),
+      ...(Number.isFinite(promptLimit) && promptLimit > 0 ? { promptLimit } : {}),
       ...(perImage ? { pricePerInputImageUsd: Math.round(perImage * 10_000) / 10_000 } : {}),
       uncensored: spec.uncensored === true || /uncensored/i.test(id) || /uncensored/i.test(name) || traits.some((t) => /uncensored/i.test(t)),
       multiImage: Number.isFinite(max) && max > 0 ? max > 1 : constraints.combineImages === true || (constraints.combineImages === undefined && MULTI_IMAGE_RE.test(id)),
@@ -120,6 +124,8 @@ export async function getImageEditModels(): Promise<ImageEditModel[]> {
       console.error("[edit-models] não foi possível listar os modelos:", e instanceof Error ? e.message : e);
     }
   }
+  // Modelo com prompt curto demais não carrega o bloco de estilo + as regras fixas (ex.: qwen-edit-uncensored, 1500): fica de fora.
+  models = models.filter((m) => m.promptLimit === undefined || m.promptLimit >= INTIMATE_GENERATION_EDIT_PROMPT_MAX);
   if (!models.length) models = sortEditModels(FALLBACK_EDIT_MODELS);
   models = withDefaultEditModel(models, veniceModels.intimateEdit(1));
   cache = { at: Date.now(), models };

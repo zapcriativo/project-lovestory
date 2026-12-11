@@ -2,7 +2,7 @@
 // É só uma referência para o admin; o valor real depende do modelo e do tamanho do texto.
 import { wordsForMinutes } from "@/lib/story-text";
 import { planParts } from "@/lib/ai/length";
-import { DEFAULT_SCENE_IMAGE_MODEL, SEEDREAM_EDIT_MODELS, SEEDREAM_GENERATE_MODELS } from "@/lib/ai/models";
+import { DEFAULT_COVER_IMAGE_MODEL, DEFAULT_SCENE_IMAGE_MODEL, SEEDREAM_EDIT_MODELS, SEEDREAM_GENERATE_MODELS } from "@/lib/ai/models";
 import { DEFAULT_MUSIC_MODEL, DEFAULT_MUSIC_SECONDS, musicCostUsd } from "@/lib/ai/music";
 import { listenImagesNeeded } from "@/lib/ai/listen";
 import { DEFAULT_ACTS_COUNT, MAX_ACTS } from "@/lib/ai/acts";
@@ -201,7 +201,7 @@ export function imageCostUsd(model: string | undefined, count = 1, inputImages =
 export const DEFAULT_NEW_CHARACTERS = 2;
 
 export type EstimateModels = {
-  /** Capa e avatares (padrão: preço desconhecido, chute alto). */
+  /** Capa e avatares (padrão: seedream-v5-5, o mesmo da cena). */
   image?: string;
   /** Imagem de cena e do modo ouvir (padrão: seedream-v5-5, US$ 0,0255). */
   sceneImage?: string;
@@ -333,7 +333,8 @@ export function estimateCostUsd(
   },
   models: EstimateModels = {},
 ) {
-  const image = imageCostUsd(models.image);
+  const coverModel = models.image ?? DEFAULT_COVER_IMAGE_MODEL;
+  const image = imageCostUsd(coverModel);
   // Duração limitada ao teto da intensidade (intensa: 10 min), como na server action.
   const { parts, minutes } = planParts(o.minutes, o.intensity as Intensity | undefined);
   const words = wordsForMinutes(minutes, o.language);
@@ -343,7 +344,7 @@ export function estimateCostUsd(
     PRICES.bible +
     image + // capa
     PRICES.textPerPart * parts +
-    (o.images ? imageCostUsd(models.sceneImage ?? DEFAULT_SCENE_IMAGE_MODEL) + imageCostUsd(models.image, o.newCharacters ?? DEFAULT_NEW_CHARACTERS) : 0) +
+    (o.images ? imageCostUsd(models.sceneImage ?? DEFAULT_SCENE_IMAGE_MODEL) + imageCostUsd(coverModel, o.newCharacters ?? DEFAULT_NEW_CHARACTERS) : 0) +
     (o.narration ? ttsCostUsd(words * (o.language ? charsPerWordFor(o.language) : CHARS_PER_WORD), models.tts ?? "") : 0) +
     (o.ambient ? ambientPlanMaxCostUsd(o.ambientSeconds ?? 20) : 0) +
     intimateCostUsd(o, models) +

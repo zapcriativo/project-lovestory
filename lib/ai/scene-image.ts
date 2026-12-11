@@ -4,11 +4,12 @@ import { SCENE_IMAGE_RESOLUTION } from "@/lib/ai/models";
 import { failureKind, type ImageFailureKind } from "@/lib/ai/image-failure";
 import { generateImageOnce, veniceModels, type VeniceImage } from "@/lib/venice/client";
 
-// Imagem de cena NÃO íntima (cena principal da geração e cenas do modo ouvir), gerada do zero (dez/2026):
-//  1. o Seedream mais barato (seedream-v5-5, 1K, safe_mode desligado), UMA tentativa;
+// Imagem NÃO íntima gerada do zero (dez/2026): cena principal da geração, cenas do modo ouvir, CAPA (3:4) e AVATARES (1:1),
+// todas pelo mesmo caminho, para o desenho ser o mesmo:
+//  1. o Seedream (seedream-v5-5, 1K, safe_mode desligado), UMA tentativa;
 //  2. borrada, bloqueada pela moderação ou erro: Qwen Image 3 Pro (uncensored), UMA tentativa;
 //  3. falhou também: SceneImageError com o custo somado.
-// Capa e avatares NÃO passam por aqui (flux-2-pro, VENICE_IMAGE_MODEL).
+// Capa e avatares passam `model: veniceModels.image()` (VENICE_IMAGE_MODEL); cena e modo ouvir, o veniceModels.sceneImage().
 
 export type SceneImageResult = {
   image: VeniceImage;
@@ -38,7 +39,7 @@ export class SceneImageError extends Error {
 
 export async function generateSceneImage(
   prompt: string,
-  { aspect, model, fallbackModel, negative }: { aspect: "16:9" | "1:1"; model?: string; fallbackModel?: string; negative?: string },
+  { aspect, model, fallbackModel, negative }: { aspect: "16:9" | "1:1" | "3:4"; model?: string; fallbackModel?: string; negative?: string },
 ): Promise<SceneImageResult> {
   const primary = model || veniceModels.sceneImage();
   const secondary = fallbackModel || veniceModels.imageFallback();
@@ -70,4 +71,42 @@ export async function generateSceneImage(
   }
   /* inalcançável: o laço sempre devolve ou lança */
   throw new SceneImageError("Erro inesperado.", spent, "error", secondary);
+}
+
+export type ImageVariantsResult = {
+  images: VeniceImage[];
+  /** Modelo de cada imagem (o Qwen aparece quando o Seedream não deu). */
+  models: string[];
+  costUsd: number;
+};
+
+/**
+ * `variants` imagens do mesmo prompt (capa e avatares: o admin escolhe entre 2), cada uma pelo caminho de
+ * generateSceneImage (Seedream, e o Qwen se falhar). Em paralelo. Devolve as que saíram; se NENHUMA saiu, lança o
+ * SceneImageError da primeira falha com o custo de todas somado.
+ */
+export async function generateImageVariants(
+  prompt: string,
+  { variants = 1, ...opts }: { aspect: "16:9" | "1:1" | "3:4"; variants?: number; model?: string; fallbackModel?: string; negative?: string },
+): Promise<ImageVariantsResult> {
+  const count = Math.max(1, Math.round(variants));
+  const results = await Promise.allSettled(Array.from({ length: count }, () => generateSceneImage(prompt, opts)));
+  const images: VeniceImage[] = [];
+  const models: string[] = [];
+  let costUsd = 0;
+  let firstError: SceneImageError | undefined;
+  for (const r of results) {
+    if (r.status === "fulfilled") {
+      images.push(r.value.image);
+      models.push(r.value.model);
+      costUsd += r.value.costUsd;
+    } else if (r.reason instanceof SceneImageError) {
+      costUsd += r.reason.costUsd;
+      firstError ??= r.reason;
+    } else {
+      throw r.reason;
+    }
+  }
+  if (!images.length && firstError) throw new SceneImageError(firstError.message, costUsd, firstError.kind, firstError.model, firstError.lastError);
+  return { images, models, costUsd };
 }

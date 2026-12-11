@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildEditImagePrompt, checkEditInstruction, editAgeAllowed, layoutListenImages, pickPresentPeople, resolveEditLook, type EditLookSource, type EditPerson } from "@/lib/ai/edit-image";
 import { parseEditModels } from "@/lib/ai/edit-models";
-import { INTIMATE_EDIT_PROMPT_MAX } from "@/lib/venice/intimate-prompt";
+import { INTIMATE_GENERATION_EDIT_PROMPT_MAX } from "@/lib/venice/intimate-prompt";
 
 describe("checkEditInstruction", () => {
   it("aceita instrução normal e normaliza espaços", () => {
@@ -43,7 +43,7 @@ describe("buildEditImagePrompt", () => {
   });
   it("nunca passa do limite e nunca corta as regras", () => {
     const p = buildEditImagePrompt({ instruction: "x ".repeat(250), intimate: false });
-    expect(p.length).toBeLessThanOrEqual(INTIMATE_EDIT_PROMPT_MAX);
+    expect(p.length).toBeLessThanOrEqual(INTIMATE_GENERATION_EDIT_PROMPT_MAX);
     expect(p).toContain("no nudity");
     expect(p).toContain("Avoid: minors");
   });
@@ -121,7 +121,7 @@ describe("edição com avatares e contexto", () => {
   it("íntima com pessoas: regras fixas e limite de caracteres mesmo com tudo grande", () => {
     const big: EditPerson = { ...ana, visual: "v ".repeat(300) };
     const p = buildEditImagePrompt({ instruction: "y ".repeat(250), intimate: true, people: [big, { ...big, name: "Outra" }], avatarsAttached: true });
-    expect(p.length).toBeLessThanOrEqual(INTIMATE_EDIT_PROMPT_MAX);
+    expect(p.length).toBeLessThanOrEqual(INTIMATE_GENERATION_EDIT_PROMPT_MAX);
     expect(p).toContain("no genital close-up");
     expect(p).toContain("no penetration in the foreground");
     expect(p).toContain("no bodily fluids");
@@ -194,7 +194,7 @@ describe("roupa e lugar na edição", () => {
     const big = "w ".repeat(400);
     for (const intimate of [false, true]) {
       const p = buildEditImagePrompt({ instruction: "y ".repeat(250), intimate, people: [{ ...ana, visual: big }, { ...beto, visual: big }], avatarsAttached: true, outfit: big, place: big });
-      expect(p.length).toBeLessThanOrEqual(INTIMATE_EDIT_PROMPT_MAX);
+      expect(p.length).toBeLessThanOrEqual(INTIMATE_GENERATION_EDIT_PROMPT_MAX);
       expect(p).toContain("over 21");
       expect(p).toContain(intimate ? "no bodily fluids" : "no nudity");
     }
@@ -202,7 +202,7 @@ describe("roupa e lugar na edição", () => {
   it("com roupa/lugar grandes e instrução pequena, a instrução fica inteira", () => {
     const p = buildEditImagePrompt({ instruction: "vestido verde", intimate: false, people: [ana, beto], outfit: "o ".repeat(500), place: "p ".repeat(500) });
     expect(p).toContain("vestido verde");
-    expect(p.length).toBeLessThanOrEqual(INTIMATE_EDIT_PROMPT_MAX);
+    expect(p.length).toBeLessThanOrEqual(INTIMATE_GENERATION_EDIT_PROMPT_MAX);
   });
 });
 

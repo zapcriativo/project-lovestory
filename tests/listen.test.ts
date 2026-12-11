@@ -259,7 +259,7 @@ describe("prompts do modo ouvir", () => {
     expect(sceneImagePrompt("x", { characters: [], setting: "" })).toMatch(/Horizontal/);
 
     const intimate = buildIntimatePrompt({ scene: "a couple entwined, a teen girl, penetration, cum", subjects: [{ name: "Clara", age: 19, visual: "dark hair" }], format: "square" });
-    expect(intimate).toMatch(/Square composition/);
+    expect(intimate).toMatch(/Square 1:1 frame/);
     expect(intimate).not.toMatch(/Horizontal/);
     expect(intimate).toMatch(/over 21/);
     expect(intimate).toMatch(/21 years old/);

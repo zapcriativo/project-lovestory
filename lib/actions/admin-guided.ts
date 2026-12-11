@@ -11,7 +11,7 @@ import { storage } from "@/lib/storage";
 import { signGuidedMediaFor } from "@/lib/guided-media";
 import { publicErrorMessage } from "@/lib/safe-error";
 import { isActId } from "@/lib/ai/acts";
-import { generateSceneImage } from "@/lib/ai/scene-image";
+import { generateImageVariants, generateSceneImage } from "@/lib/ai/scene-image";
 import { storeImageAvatar } from "@/lib/guided/avatar";
 import { loadDefaultNarrator } from "@/lib/guided/catalog";
 import { GUIDED_ACT_NEGATIVE, guidedActImagePrompt } from "@/lib/guided/image";
@@ -55,12 +55,12 @@ import { buildPortraitPrompt } from "@/lib/venice/portrait-prompt";
 import {
   chat,
   completeAudio,
-  generateImages,
   parseJsonLoose,
   queueMusic,
   retrieveAudio,
   speechWithRateLimit,
   veniceEnabled,
+  veniceModels,
   VeniceAudioFailedError,
 } from "@/lib/venice/client";
 
@@ -1035,9 +1035,10 @@ export async function generateGuidedNarratorAvatars(narratorId: string): Promise
   if (!n.visual.trim()) return { ok: false, error: "Preencha a aparência antes de gerar." };
   const prompt = buildPortraitPrompt({ kind: "individual", name: n.name, age: 30, visual: n.visual });
   try {
-    const images = await generateImages(prompt, { variants: 2, aspect: "1:1" });
-    if (!images.length) return { ok: false, error: "A Venice não devolveu imagens. Tente de novo." };
-    return { ok: true, images: images.map((i) => `data:${i.mime};base64,${i.base64}`), prompt, costUsd: guidedAvatarCostUsd() };
+    // Mesmo caminho dos avatares das personagens: Seedream, com o Qwen Image 3 Pro se borrar/bloquear/falhar.
+    const out = await generateImageVariants(prompt, { aspect: "1:1", variants: 2, model: veniceModels.image() });
+    if (!out.images.length) return { ok: false, error: "A Venice não devolveu imagens. Tente de novo." };
+    return { ok: true, images: out.images.map((i) => `data:${i.mime};base64,${i.base64}`), prompt, costUsd: out.costUsd };
   } catch (e) {
     return { ok: false, error: publicErrorMessage(e, "Falha ao gerar o avatar.") };
   }

@@ -1,14 +1,15 @@
-import { CINEMATIC_LIGHT, DRAWN_STYLE, NATURAL_IMPERFECTION, NATURAL_NEGATIVE, paletteSentence } from "@/lib/ai/art-direction";
+import { DESIRE_GAZE, GOUACHE_STYLE, NATURAL_IMPERFECTION, NATURAL_NEGATIVE, SCENE_LIGHT, paletteSentence } from "@/lib/ai/art-direction";
 
-// Direção de arte das capas do Entrelinhas (definida pela equipe de produto): ilustração digital pintada (lib/ai/art-direction.ts),
-// com a paleta-base da história (sem paleta, a antiga, de vinho/ameixa/âmbar, para histórias já publicadas).
+// Direção de arte das capas do Entrelinhas (definida pela equipe de produto): o MESMO gouache editorial das cenas (GOUACHE_STYLE,
+// lib/ai/art-direction.ts), logo depois da linha de formato, com a paleta-base da história (sem paleta, a antiga, de vinho/ameixa/âmbar, para histórias já publicadas).
 /** Direção de arte da capa com a paleta da história (opcional). */
 export function coverArtDirection(palette?: string | null): string {
   return [
     "Vertical book cover illustration, portrait composition.",
-    DRAWN_STYLE,
+    GOUACHE_STYLE,
     "Characters with emotion and personality, in a suggestive, narrative scene that conveys intimacy and closeness — never a generic pose; vary the framing, characters may be off-center, in profile or from behind.",
-    CINEMATIC_LIGHT,
+    DESIRE_GAZE,
+    SCENE_LIGHT,
     paletteSentence(palette),
     NATURAL_IMPERFECTION,
     "Enough contrast to read well at small thumbnail size.",

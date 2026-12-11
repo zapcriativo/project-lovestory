@@ -20,17 +20,25 @@ export function isAllowedTextModel(id: string, envModel: string) {
   return textModelOptions(envModel).some((o) => o.id === id);
 }
 
-// Imagens: divisão por tipo (decisão de produto, dez/2026; preços de GET /models, resolução 1K).
-//  - Capa e avatares: flux-2-pro (VENICE_IMAGE_MODEL). É o ÚNICO uso do Flux (ele não é "uncensored" na Venice).
-//  - Todas as outras (imagem de cena, cenas não íntimas do modo ouvir e as íntimas): Seedream, o MAIS BARATO para o
-//    número de imagens base, decidido por imagem na hora da chamada (pickCheapestSeedream em lib/ai/estimate.ts).
-//    Borrada, bloqueada pela moderação ou erro: Qwen Image 3 Pro (uncensored). Ordem em lib/ai/intimate-image.ts e
-//    lib/ai/scene-image.ts.
+// Imagens (decisão de produto, dez/2026; preços de GET /models, resolução 1K): UMA família de modelos para tudo, para os
+// desenhos saírem do mesmo "ilustrador" (gouache editorial, lib/ai/style-terms.ts): Seedream.
+//  - Capa, avatares, imagem de cena e cenas NÃO íntimas do modo ouvir: gerados do zero com seedream-v5-5 (1K, safe_mode desligado).
+//  - Cena de sexo (as íntimas): Seedream, o MAIS BARATO para o número de imagens base, decidido por imagem na hora da
+//    chamada (pickCheapestSeedream em lib/ai/estimate.ts), a partir dos avatares ou do zero.
+//  - Reserva de TODAS (borrada, bloqueada pela moderação ou erro): Qwen Image 3 Pro (uncensored). Ordem em
+//    lib/ai/scene-image.ts (cena, capa e avatares) e lib/ai/intimate-image.ts.
+// O flux-2-pro NÃO é mais usado em nenhum caminho padrão (só por VENICE_IMAGE_MODEL).
 
 /** Seedream que gera do zero (sem imagem base), candidatos da escolha pelo preço. */
 export const SEEDREAM_GENERATE_MODELS = ["seedream-v5-5", "seedream-v4"] as const;
 /** Seedream que edita a partir de imagens base (avatares + referência de pose), candidatos da escolha pelo preço. */
 export const SEEDREAM_EDIT_MODELS = ["seedream-v5-5-edit", "seedream-v4-edit"] as const;
+
+/**
+ * Capa e avatares (retratos e capas geradas do zero): o mesmo Seedream da cena, para o desenho ser o mesmo. O 3:4 da capa
+ * e o 1:1 dos avatares estão nas aspectRatios dele (GET /models). VENICE_IMAGE_MODEL fixa outro modelo.
+ */
+export const DEFAULT_COVER_IMAGE_MODEL = "seedream-v5-5";
 
 /**
  * Imagem de cena (cena principal e cenas NÃO íntimas do modo ouvir): gera do zero; sem imagem base o mais barato é
@@ -59,5 +67,5 @@ export const LEGACY_INTIMATE_EDIT_MODEL = "qwen-edit-uncensored";
 /** Resolução pedida às imagens de cena e íntimas (campo `resolution` da Venice). */
 export const SCENE_IMAGE_RESOLUTION = "1K";
 
-/** Limite de caracteres do prompt de edição da cena de sexo (o menor dos modelos: qwen-edit-uncensored, 1500). */
+/** Limite legado do prompt de edição da cena de sexo (qwen-edit-uncensored, 1500: não cabe o bloco de estilo + as regras; ver INTIMATE_GENERATION_EDIT_PROMPT_MAX). */
 export const INTIMATE_EDIT_PROMPT_LIMIT = 1500;

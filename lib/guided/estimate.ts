@@ -1,6 +1,6 @@
 // Prazer Guiado: estimativas de custo em US$ (referência para o admin ver ANTES de gerar). Puro.
 import { imageCostUsd, ttsCostUsd } from "@/lib/ai/estimate";
-import { DEFAULT_SCENE_IMAGE_MODEL } from "@/lib/ai/models";
+import { DEFAULT_COVER_IMAGE_MODEL, DEFAULT_SCENE_IMAGE_MODEL } from "@/lib/ai/models";
 import { DEFAULT_MUSIC_MODEL } from "@/lib/ai/music";
 import { GUIDED_LINE_COUNTS, GUIDED_TOYS, type GuidedPoolKind } from "@/lib/guided/options";
 import { guidedTtsCharacters, guidedTtsRequests, type GuidedTtsLine } from "@/lib/guided/speech-text";
@@ -56,7 +56,7 @@ export function guidedActImageCostUsd(model: string = DEFAULT_SCENE_IMAGE_MODEL,
 }
 
 /** Avatar da narradora: 2 retratos no modelo de capa/avatar. */
-export function guidedAvatarCostUsd(model = "flux-2-pro", variants = GUIDED_AVATAR_VARIANTS): number {
+export function guidedAvatarCostUsd(model: string = DEFAULT_COVER_IMAGE_MODEL, variants = GUIDED_AVATAR_VARIANTS): number {
   return imageCostUsd(model, variants);
 }
 

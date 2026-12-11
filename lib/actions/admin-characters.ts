@@ -10,7 +10,8 @@ import { pgErrorCode, pgErrorMessage, withViewer } from "@/lib/db/client";
 import { character_members, characters } from "@/lib/db/schema";
 import { storage } from "@/lib/storage";
 import { buildPortraitPrompt } from "@/lib/venice/portrait-prompt";
-import { generateImages, veniceEnabled } from "@/lib/venice/client";
+import { veniceEnabled, veniceModels } from "@/lib/venice/client";
+import { generateImageVariants } from "@/lib/ai/scene-image";
 import { storeCharacterAvatar } from "@/lib/ai/avatar";
 import type { FormState } from "@/lib/actions/auth";
 
@@ -190,7 +191,8 @@ export async function generateCharacterAvatars(characterId: string): Promise<Gen
   }
 
   try {
-    const images = await generateImages(prompt, { variants: 2, aspect: "1:1" });
+    // 2 retratos 1:1 no Seedream (o mesmo da cena e da capa); o Qwen Image 3 Pro entra se o Seedream borrar/bloquear/falhar.
+    const { images } = await generateImageVariants(prompt, { aspect: "1:1", variants: 2, model: veniceModels.image() });
     if (!images.length) return { error: "A Venice não devolveu imagens. Tente de novo." };
     return { images: images.map((img) => `data:${img.mime};base64,${img.base64}`), prompt };
   } catch (e) {

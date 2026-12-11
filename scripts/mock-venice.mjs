@@ -377,7 +377,10 @@ createServer(async (req, res) => {
     }
     // Cenas usam safe_mode false, como as íntimas: distingue pelo prompt (sceneImagePrompt).
     const isScenePrompt = /editorial illustration for a romance story/i.test(body.prompt ?? "");
-    const kind = isScenePrompt ? "scene" : body.safe_mode === false ? "intimate" : /profile portrait/i.test(body.prompt ?? "") ? "avatar" : "other";
+    // Avatares e capas também usam safe_mode false (Seedream, dez/2026): distingue pelo prompt antes do safe_mode.
+    const isAvatarPrompt = /profile portrait/i.test(body.prompt ?? "");
+    const isCoverPrompt = /vertical book cover illustration/i.test(body.prompt ?? "");
+    const kind = isScenePrompt ? "scene" : isAvatarPrompt ? "avatar" : isCoverPrompt ? "other" : body.safe_mode === false ? "intimate" : "other";
     let blurred = (blurLeft[kind] ?? 0) > 0;
     if (blurred) blurLeft[kind]--;
     if (kind === "scene" && blurLeft.sceneok !== undefined) {

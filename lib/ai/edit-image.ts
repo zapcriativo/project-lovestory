@@ -1,6 +1,6 @@
-import { sanitizeIntimateScene, sanitizeIntimateField, poseReferenceSentence, INTIMATE_EDIT_AVOID, INTIMATE_EDIT_PROMPT_MAX, INTIMATE_EDIT_RULES, INTIMATE_MIN_VISUAL_AGE } from "@/lib/venice/intimate-prompt";
+import { sanitizeIntimateScene, sanitizeIntimateField, poseReferenceSentence, INTIMATE_EDIT_AVOID, INTIMATE_GENERATION_EDIT_PROMPT_MAX, INTIMATE_EDIT_RULES, INTIMATE_MIN_VISUAL_AGE } from "@/lib/venice/intimate-prompt";
 import { assetPositions, storyParagraphs } from "@/lib/story-text";
-import { CARTOON_AVOID } from "@/lib/ai/style-terms";
+import { ANATOMY_NATURAL, CARTOON_AVOID, GOUACHE_STYLE } from "@/lib/ai/style-terms";
 
 // "Editar imagem" do modo ouvir (admin): monta o prompt de edição (imagem atual como base + instrução do admin +
 // contexto do trecho) e a lista das imagens do modo ouvir em ordem de aparição. Funções puras (testadas em
@@ -156,28 +156,29 @@ function personLine(p: EditPerson, visualMax: number): string {
 }
 
 /**
- * Prompt do /image/edit ou /image/multi-edit (no máximo INTIMATE_EDIT_PROMPT_MAX caracteres). As regras e a frase
+ * Prompt do /image/edit ou /image/multi-edit (no máximo `maxChars`; padrão INTIMATE_GENERATION_EDIT_PROMPT_MAX, 2800: o bloco
+ * único de gouache + as regras não cabem nos 1500 do qwen-edit-uncensored, que por isso não é mais oferecido). As regras e a frase
  * "Avoid" nunca são cortadas; o que sobra de espaço vai para a instrução, as pessoas e o contexto.
  * Com `people`: diz quem aparece (nome, idade 21+, aparência curta), quantas pessoas são, que a identidade vem dos
  * avatares, que lugar e roupa vêm do trecho e que, se a imagem atual estiver escura/vazia/corrompida, a cena é
  * recriada. Íntimas: contexto e instrução passam por sanitizeIntimateScene; INTIMATE_EDIT_RULES (21+, sem close
  * genital, sem penetração em primeiro plano, sem fluidos) fixas.
  */
-export function buildEditImagePrompt(input: EditPromptInput): string {
+export function buildEditImagePrompt(input: EditPromptInput, maxChars: number = INTIMATE_GENERATION_EDIT_PROMPT_MAX): string {
   const instruction = clip(sanitizeIntimateScene(input.instruction), EDIT_INSTRUCTION_MAX);
   const people = input.people ?? [];
   const current = input.currentImage ?? true;
-  const style = input.intimate
-    ? "the same fine-art erotic digital painting style, square 1:1 frame"
-    : "the same semi-realistic painted illustration style, square 1:1 frame";
+  // O MESMO bloco de gouache de todas as imagens (lib/ai/style-terms.ts); íntima também pede anatomia adulta natural.
+  const styleLead = "the same gouache illustration style, square 1:1 frame";
+  const styleBlock = input.intimate ? `${GOUACHE_STYLE} ${ANATOMY_NATURAL}` : GOUACHE_STYLE;
   const tail = input.intimate ? [INTIMATE_EDIT_RULES, INTIMATE_EDIT_AVOID] : [COMMON_EDIT_RULES, COMMON_EDIT_AVOID];
 
   const headFor = (visual: number, lookMax: number): string => {
     const look = lookParts(input, current, lookMax);
     if (!people.length) {
       const base = input.intimate
-        ? "Edit the input image, keeping the same fine-art erotic digital painting style, square 1:1 frame, the same characters, faces, hair and body types, and the same overall scene."
-        : "Edit the input image, keeping the same semi-realistic painted illustration style, square 1:1 frame, the same characters, faces, hair and setting.";
+        ? `Edit the input image, keeping ${styleLead}, the same characters, faces, hair and body types, and the same overall scene. ${styleBlock}`
+        : `Edit the input image, keeping ${styleLead}, the same characters, faces, hair and setting. ${styleBlock}`;
       return [base, ...look, "Apply only this change:"].join(" ");
     }
     let n = 0;
@@ -193,7 +194,7 @@ export function buildEditImagePrompt(input: EditPromptInput): string {
       `Exactly ${people.length} ${people.length === 1 ? "person appears" : "people appear"}, all clearly adult: ${people.map((p) => personLine(p, visual)).join("; ")}.`,
       current ? "Keep place, clothing and action as in image 1, except for what the change requests." : "",
       ...look,
-      `Keep ${style}. Apply only this change:`,
+      `Keep ${styleLead}. ${styleBlock} Apply only this change:`,
     ];
     return parts.filter(Boolean).join(" ");
   };
@@ -203,11 +204,11 @@ export function buildEditImagePrompt(input: EditPromptInput): string {
   // Aperta primeiro a aparência das personagens e a roupa/lugar (cada um até `lookMax`), depois a instrução; nunca as regras.
   for (const [visual, lookMax] of [[120, 240], [80, 240], [40, 160], [0, 100], [0, 60], [0, 0]] as const) {
     const prompt = build(visual, lookMax);
-    if (prompt.length <= INTIMATE_EDIT_PROMPT_MAX) return prompt;
+    if (prompt.length <= maxChars) return prompt;
   }
   // Instrução ainda grande demais com as regras: corta a instrução, nunca as regras.
   const fixed = build(0, 0).length - instruction.length;
-  return [headFor(0, 0), clip(instruction, Math.max(40, INTIMATE_EDIT_PROMPT_MAX - fixed - 4)), ...tail].join("\n");
+  return [headFor(0, 0), clip(instruction, Math.max(40, maxChars - fixed - 4)), ...tail].join("\n");
 }
 
 type AssetRow = { id: string; kind: string; path: string };

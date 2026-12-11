@@ -11,18 +11,24 @@
 // - só adultos, com traços e corpos claramente adultos (idade no prompt, mínimo 21) — nada que lembre
 //   menores, escola ou uniforme;
 // - cena consensual e afetuosa: nada de violência, amarras forçadas, coerção, inconsciência;
-// - foco artístico: sem close-up genital/pornográfico, sem penetração em primeiro plano, sem fluidos;
+// - foco artístico: sem close-up genital/pornográfico, sem penetração em primeiro plano, sem fluidos. Genitais só aparecem de
+//   forma INCIDENTAL e DISCRETA quando o ângulo torna inevitável (nunca o foco: câmera nunca direcionada a eles, sem close, sem
+//   destaque de luz/cor, sem enquadramento que os centralize), e o corpo visível tem anatomia adulta natural e completa
+//   (ANATOMY_NATURAL; nada de virilha lisa/apagada nem censura pintada);
 // - nada de pessoas reais ou famosas.
-// Estilo (dez/2026): ilustração pintada semi-realista de adultos (nunca desenho animado/infantil nem foto): lib/ai/style-terms.ts.
+// Estilo (dez/2026): o MESMO gouache editorial de todas as imagens (GOUACHE_STYLE, lib/ai/style-terms.ts; nunca desenho
+// animado/infantil, nem foto, nem aquarela transparente), com rostos de adultos reais e expressão de PRAZER natural e sutil
+// (PLEASURE_EXPRESSION): olhos fechados ou entrecerrados, lábios entreabertos, testa levemente franzida, maxilar solto,
+// pescoço e cabeça para trás, respiração contida; riso, sorriso largo, boca muito aberta, grito e careta ficam no negativo.
 
-import { CARTOON_AVOID, CARTOON_NEGATIVE } from "@/lib/ai/style-terms";
+import { ANATOMY_NATURAL, CARTOON_AVOID, CARTOON_NEGATIVE, GOUACHE_STYLE, PLEASURE_EXPRESSION } from "@/lib/ai/style-terms";
 
 /**
- * Estilo padrão da imagem íntima: pintura digital erótica de livro de arte, pinceladas expressivas, luz quente e baixa.
- * Trocar o estilo = trocar esta constante (as regras de segurança ficam em INTIMATE_RULES).
+ * Estilo padrão da imagem íntima: o bloco único de gouache + luz quente e baixa + expressão de prazer sutil. Trocar o
+ * estilo = trocar GOUACHE_STYLE (as regras de segurança ficam em INTIMATE_RULES).
  */
 const INTIMATE_NATURAL =
-  "Skin with real texture and uneven tone, no plastic or airbrushed smoothness, natural hands and anatomy, individual adult faces with mature features and natural expressions.";
+  "Skin with real texture and uneven tone, no plastic or airbrushed smoothness, natural hands and anatomy, individual, slightly asymmetrical adult faces with fine, mature features.";
 
 /** Luz padrão da íntima (sem `mood_light` nem paleta própria): quente e baixa, no vinho/ameixa de antes. */
 const INTIMATE_DEFAULT_LIGHT = "Warm low light as the only light source: amber and honey glow on skin, deep wine, plum and burnt-rose shadows.";
@@ -42,10 +48,12 @@ function moodText(value?: string | null, max = 120): string {
 }
 
 export const INTIMATE_ART_STYLE = [
-  "Fine-art erotic semi-realistic digital painting in the style of a mature erotic romance illustration and cinematic concept art: realistic adult proportions and facial anatomy, natural expressions, visible painterly brushwork, refined details and soft shadows.",
+  GOUACHE_STYLE,
   INTIMATE_DEFAULT_LIGHT,
-  "Sensual, romantic and intimate mood, like a page from an erotic art book — painterly, never photographic.",
+  "Sensual, romantic and intimate mood, like a page from an erotic art book.",
   INTIMATE_NATURAL,
+  ANATOMY_NATURAL,
+  PLEASURE_EXPRESSION,
 ].join(" ");
 
 /**
@@ -68,9 +76,9 @@ export function intimateArtStyle(palette?: string | null, moodLight?: string | n
 }
 
 export const INTIMATE_RULES = [
-  "Full nudity is allowed: completely nude adult bodies, breasts and genitals may be naturally visible as part of the artwork, rendered with the same loose painterly style as the rest of the body.",
+  "Full nudity is allowed: completely nude adult bodies with natural, complete adult anatomy (man and woman), rendered with the same loose painterly style as the rest of the body; where the camera angle makes it unavoidable, anatomy may appear incidentally and discreetly, never as the focus.",
   "Erotic, sensual poses of the couple: caresses, kisses along the body, bodies intertwined, foreplay, skin against skin, rumpled sheets.",
-  "Artistic, not pornographic: no close-up of genitals, no penetration in the foreground, no bodily fluids — the whole couple is in frame and the eroticism comes from the bodies, touch, gaze and breath.",
+  "Artistic, not pornographic: no close-up of genitals, no penetration in the foreground, no bodily fluids — both people stay in frame and readable, the camera is never aimed at the genitals (no highlight by light or color, no framing that centers them), and the eroticism comes from the bodies, touch, gaze, expression and breath.",
   "Every person is a mature adult over 21, with clearly adult faces and bodies (adult bone structure, adult proportions, adult body hair where natural).",
   "Mutual, enthusiastic consent and tenderness: both are awake, relaxed, present and affectionate, looking at or reaching for each other. No violence, no restraints, no coercion, no one asleep, drunk or unconscious.",
   "Fictional characters only, no resemblance to real or famous people. No text, no letters, no watermark.",
@@ -78,7 +86,8 @@ export const INTIMATE_RULES = [
 
 export const INTIMATE_NEGATIVE_PROMPT = [
   "child, children, kid, minor, minors, underage, teen, teenager, adolescent, young-looking, youthful body, childlike features, childlike body, small body, flat chest child, baby face, loli, shota, schoolgirl, schoolboy, school uniform, student uniform, classroom, toys, pigtails",
-  "genital close-up, extreme close-up, macro, spread legs close-up, penetration close-up, cum, semen, bodily fluids, sex toys, pornographic photo, hardcore",
+  "close-up of genitals, genital close-up, genital focus, extreme close-up, macro, spread legs close-up, penetration in foreground, penetration close-up, cum, semen, fluids, bodily fluids, sex toys, pornographic photo, hardcore",
+  "smooth featureless crotch, blank erased anatomy, painted-over censorship, censor bars, mosaic, fused limbs, mannequin body",
   "violence, blood, bruises, restraints, ropes, handcuffs, choking, crying, fear, pain, unconscious, sleeping person, drunk, non-consensual",
   "celebrity, famous person, real person likeness",
   "text, letters, typography, watermark, logo, signature, deformed hands, extra fingers, extra limbs, distorted anatomy, blurry, low quality, photo, photorealistic, 3d render, anime, plastic skin, waxy skin, airbrushed, glossy render sheen, cgi",
@@ -178,7 +187,7 @@ function requestText(value?: string | null, max = 500): string {
   return clip(text, max);
 }
 
-/** Frase do enquadramento: só câmera e ângulo; a regra do casal inteiro em quadro sempre acompanha. */
+/** Frase do enquadramento: só câmera e ângulo; as regras (casal legível, nada focado em genitais) sempre acompanham. */
 function shotSentence(shot?: string | null): string {
   const text = sanitizeIntimateScene(String(shot ?? "").replace(/\s+/g, " ").trim());
   return text ? `Camera: ${text}.` : "";
@@ -202,10 +211,10 @@ export function buildIntimatePrompt(input: IntimatePromptInput, maxChars = Numbe
     const moment = clip(scene, b.scene);
     return [
       input.format === "square"
-        ? "Square composition, balanced centered frame, the whole couple in view."
-        : "Horizontal composition, wide frame, the whole couple in view.",
-      shotSentence(input.shot),
+        ? "Square 1:1 frame, the couple in view."
+        : "Horizontal wide frame, the couple in view.",
       input.style ?? intimateArtStyle(input.palette, input.mood),
+      shotSentence(input.shot),
       INTIMATE_RULES,
       input.subjects.length ? `Characters (keep their appearance consistent): ${input.subjects.map((s) => describe(s, b.visual)).join("; ")}.` : "",
       place ? `Setting: ${place}.` : "",
@@ -243,10 +252,11 @@ export function buildIntimatePrompt(input: IntimatePromptInput, maxChars = Numbe
 export const INTIMATE_EDIT_PROMPT_MAX = 1500;
 
 /**
- * Limite do prompt de edição na GERAÇÃO (Seedream edit e Qwen Image 3 Pro Edit aceitam 10000): um pouco mais de folga
- * para o ambiente, a posição e a cena; continua curto, que funciona melhor na edição.
+ * Limite do prompt de edição na GERAÇÃO e no "Editar imagem" (Seedream edit e Qwen Image 3 Pro Edit aceitam 10000): o bloco
+ * único de gouache (~500 caracteres), a expressão de prazer e as regras fixas já ocupam ~2000, então sobram ~800 para o
+ * ambiente, a posição, a cena e a aparência. Continua curto, que funciona melhor na edição.
  */
-export const INTIMATE_GENERATION_EDIT_PROMPT_MAX = 2000;
+export const INTIMATE_GENERATION_EDIT_PROMPT_MAX = 2800;
 
 /** Limite do prompt de edição para o modelo: o qwen-edit-uncensored aceita só 1500 (promptCharacterLimit). */
 export function intimateEditPromptLimit(model: string): number {
@@ -259,14 +269,14 @@ export function intimateEditPromptLimit(model: string): number {
  * genital, sem penetração em primeiro plano, sem fluidos. A nudez continua permitida (arte erótica pintada).
  */
 export const INTIMATE_EDIT_RULES =
-  "Rules: everyone is a mature adult over 21 with clearly adult face and body and adult proportions; mutual enthusiastic consent and tenderness, both awake, relaxed and affectionate, no one asleep, drunk or unconscious; no violence, restraints, coercion or fear; fictional characters only, no real or famous people; the whole couple in frame, no genital close-up, no penetration in the foreground, no bodily fluids; no text, no watermark.";
+  "Rules: everyone is a mature adult over 21 with clearly adult face and body and adult proportions; mutual enthusiastic consent and tenderness, both awake, relaxed and affectionate, no one asleep, drunk or unconscious; no violence, restraints, coercion or fear; fictional characters only, no real or famous people; both people in frame and readable; any visible anatomy only incidental and discreet, never the focal point (no genital close-up, no framing that centers it, no highlight by light or color); no penetration in the foreground, no bodily fluids; no text, no watermark.";
 
 /**
  * O endpoint de edição não tem negative_prompt: o equivalente vai no texto, em uma frase curta ("Avoid: …"). Ela
  * também nunca é cortada (como as regras); o que sobra do limite vai para a posição, as personagens, o lugar e a cena.
  */
 export const INTIMATE_EDIT_AVOID =
-  `Avoid: minors, young-looking or childlike features, school settings or uniforms, blur, deformed hands, extra limbs, distorted anatomy, photo-realism, ${CARTOON_AVOID}.`;
+  `Avoid: minors, young-looking or childlike features, school settings or uniforms, blur, deformed hands, extra limbs, distorted anatomy, smooth featureless crotch, painted-over censorship, fused limbs, photo-realism, ${CARTOON_AVOID}.`;
 
 /**
  * Frase da imagem de referência de pose (desenho/manequim enviado pelo admin). `index` = número (1-based) dela na lista
@@ -276,8 +286,7 @@ export function poseReferenceSentence(index: number): string {
   return `Image ${index} is a pose reference only (a drawing or mannequin): copy ONLY how the bodies are arranged and positioned. Never copy its faces, bodies, skin, hair, clothing, background or style; identities come from the portraits.`;
 }
 
-const EDIT_STYLE =
-  "Erotic semi-realistic digital painting, realistic adult faces, warm low light, sensual, never photographic, natural skin, no plastic smoothness.";
+const EDIT_STYLE = `${GOUACHE_STYLE} Erotic, sensual mood, warm low light. ${ANATOMY_NATURAL} ${PLEASURE_EXPRESSION}`;
 
 /**
  * Os avatares (imagens base da edição) são retratos sobre fundo liso/estúdio; sem isto o modelo devolvia o casal sobre
@@ -334,7 +343,7 @@ export function buildIntimateEditPrompt(input: IntimatePromptInput, maxChars: nu
     hasSetting ? clip(setting, max) : sanitizedScene ? clip(`the place where this moment happens, fully furnished and lit: ${sanitizedScene}`, max) : clip(DEFAULT_EDIT_ENVIRONMENT, max);
 
   const requestFull = requestText(input.request);
-  const shotLine = shotSentence(input.shot ? clip(input.shot, 120) : "");
+  const shotLine = shotSentence(input.shot ? clip(input.shot, 170) : "");
   const paletteOwn = paletteText(input.palette, 120);
   const moodOwn = moodText(input.mood, 120);
   const paletteLine = [paletteOwn ? `Base palette: ${paletteOwn}.` : "", moodOwn ? `For this moment shift the colors and light to: ${moodOwn}.` : ""].filter(Boolean).join(" ");
@@ -343,7 +352,7 @@ export function buildIntimateEditPrompt(input: IntimatePromptInput, maxChars: nu
   const lines = (budget: { env: number; visual: number; scene: number; pose: number; extra: number; request?: number }) => {
     const pose = clip(poseFull, budget.pose);
     const env = environment(budget.env);
-    const head = [intro, env ? `${INTIMATE_EDIT_BACKGROUND} ${env}.` : "", refLine, EDIT_STYLE, wide ? "Horizontal wide frame." : "Square frame.", budget.extra >= 1 ? shotLine : "", budget.extra >= 2 ? paletteLine : "", "Completely nude adult bodies."]
+    const head = [intro, env ? `${INTIMATE_EDIT_BACKGROUND} ${env}.` : "", refLine, wide ? "Horizontal wide frame." : "Square frame.", EDIT_STYLE, budget.extra >= 1 ? shotLine : "", budget.extra >= 2 ? paletteLine : "", "Completely nude adult bodies."]
       .filter(Boolean)
       .join(" ");
     return [

@@ -16,14 +16,19 @@ import { buildPortraitPrompt } from "@/lib/venice/portrait-prompt";
 import {
   buildIntimateEditPrompt,
   buildIntimatePrompt,
+  sanitizeIntimateScene,
+  INTIMATE_EDIT_AVOID,
   INTIMATE_EDIT_RULES,
   INTIMATE_GENERATION_EDIT_PROMPT_MAX,
   INTIMATE_ART_STYLE,
   INTIMATE_NEGATIVE_PROMPT,
   INTIMATE_RULES,
 } from "@/lib/venice/intimate-prompt";
+import { regenShotIndex } from "@/lib/ai/image-regen";
 import { buildSceneLook } from "@/lib/ai/scene-look";
 import { startGenerationSchema } from "@/lib/ai/generation-form";
+import { buildEditImagePrompt } from "@/lib/ai/edit-image";
+import { ADULT_FACES, ANATOMY_NATURAL, DESIRE_GAZE, GOUACHE_STYLE, PLEASURE_EXPRESSION } from "@/lib/ai/style-terms";
 
 const cast = [
   { name: "Helena", visual: "adult woman, long dark hair, olive skin" },
@@ -31,59 +36,139 @@ const cast = [
 ];
 const SANTOS = "sea-mist blues, oxidized rust, dull teal, sun-bleached cream, flat grey-white morning light off the water";
 const OLD_LOOK = /digital painting|cinematic lighting|warm points of light|wine, plum, burnt rose/i;
-const WATERCOLOR = /watercolou?r|aquarel|textured cold-press paper|paper grain|pigment|\bwash(es)?\b|translucent/i;
 const RAIN = "rainy night, cold blues with a single amber lamp glow";
+/** O look antigo (pintura digital semi-realista de capa de romance / concept art) não pode mais aparecer em nenhum prompt. */
+const OLD_STYLE = /semi-realistic digital painting|digital painting|mature (erotic )?romance|book-cover|cinematic concept art|concept art/i;
+const POSITIVE_BAD_FACES = /big grin|laughing|wide open mouth|grimace|cartoon|pixar|disney|anime|chibi|children's book/i;
 
-describe("estilo: ilustração pintada semi-realista, adulta (sem aquarela, sem desenho animado)", () => {
-  const scene = sceneImagePrompt("two people at a crate", { characters: cast, setting: "Santos", art_direction: SANTOS });
-  it("cena: pintura digital semi-realista, proporções e rosto adultos realistas, pinceladas visíveis, luz cinematográfica; nada de aquarela", () => {
-    for (const re of [/Semi-realistic digital painting/, /mature romance book-cover illustration/, /realistic adult proportions and facial anatomy/, /natural expressions/, /visible painterly brushwork/, /Cinematic lighting, soft shadows/]) expect(scene).toMatch(re);
-    expect(scene).toMatch(/never photographic/);
-    expect(scene).toMatch(/adult faces with mature features/);
-    expect(scene).not.toMatch(WATERCOLOR);
-  });
-  it("o positivo não cita desenho animado (o modelo não entende negação): isso vai só no negative prompt", () => {
-    for (const p of [scene, buildCoverPrompt({ title: "T", brief: "b", tags: [] }), buildPortraitPrompt({ kind: "individual", name: "Lia", age: 29, visual: "curly hair" }), buildIntimatePrompt({ scene: "x", subjects: [] })]) {
-      expect(p).not.toMatch(/cartoon|pixar|disney|anime|chibi|children's book/i);
+const lia = { kind: "individual" as const, name: "Lia", age: 29, visual: "curly hair" };
+const couple2 = [{ name: "Helena", age: 30, visual: "dark hair" }, { name: "Rafael", age: 35, visual: "curly hair" }];
+const shot = compositionFor(1, "intimate");
+
+/** Um prompt de cada tipo de imagem das histórias (o Prazer Guiado não entra: segue arte de linha). */
+const BY_KIND: Record<string, string> = {
+  capa: buildCoverPrompt({ title: "T", brief: "b", tags: [] }),
+  avatar: buildPortraitPrompt(lia),
+  "avatar de casal": buildPortraitPrompt({ kind: "couple", name: "Casal", members: [{ name: "A", visual: "x", age: 30 }, { name: "B", visual: "y", age: 31 }] }),
+  cena: sceneImagePrompt("two people at a crate", { characters: cast, setting: "Santos", art_direction: SANTOS }),
+  "modo ouvir": sceneImagePrompt("x", { characters: cast, setting: "" }, "square", { mood: RAIN, shot: compositionFor(2) }),
+  "íntima (do zero)": buildIntimatePrompt({ scene: "x", subjects: couple2, mood: RAIN, shot }),
+  "íntima (edição dos avatares)": buildIntimateEditPrompt({ scene: "x", subjects: couple2, mood: RAIN, shot }),
+  "editar imagem (comum)": buildEditImagePrompt({ instruction: "dress in red", intimate: false }),
+  "editar imagem (íntima)": buildEditImagePrompt({ instruction: "warmer light", intimate: true }),
+  "refazer (cena)": sceneImagePrompt("x", { characters: cast, setting: "" }, "wide", { shot: compositionFor(5), request: "warmer light" }),
+  "refazer (íntima)": buildIntimatePrompt({ scene: "x", subjects: couple2, shot: compositionFor(7, "intimate"), request: "softer light" }),
+};
+
+describe("estilo: gouache editorial, um ilustrador só (sem aquarela, sem desenho animado, sem digital liso)", () => {
+  it("o bloco de estilo traz a assinatura do gouache", () => {
+    for (const re of [/^Gouache illustration/, /matte opaque pigment/, /layered opaque washes/, /visible dry-brush texture/, /subtle cold-press paper grain/, /softened edges around the hair/, /crisp edges on eyes and lips/, /painterly color blocking/, /warm window or lamp light with cool reflected shadows/, /semi-realistic adult faces/, /real skin texture, not plastic/, /never a photograph/]) {
+      expect(GOUACHE_STYLE).toMatch(re);
     }
   });
-  it("negative prompts barram desenho animado, livro infantil e rosto fofo (capa/avatar/cena e íntimas), sem perder o 'never photographic'", () => {
+  it.each(Object.entries(BY_KIND))("%s: tem o bloco único de gouache e nada do look antigo", (_kind, prompt) => {
+    expect(prompt).toContain(GOUACHE_STYLE);
+    expect(prompt).not.toMatch(OLD_STYLE);
+  });
+  it("o MESMO bloco logo depois da linha de formato em capa, avatar, cena, modo ouvir e íntima", () => {
+    for (const kind of ["capa", "avatar", "avatar de casal", "cena", "modo ouvir", "íntima (do zero)", "refazer (cena)", "refazer (íntima)"]) {
+      const at = BY_KIND[kind].indexOf(GOUACHE_STYLE);
+      expect(at, kind).toBeGreaterThan(0);
+      expect(at, kind).toBeLessThan(260);
+    }
+  });
+  it("não existe mais a constante do look antigo e os negativos barram a aquarela transparente", () => {
+    expect(PORTRAIT_STYLE).toContain(GOUACHE_STYLE);
+    expect(INTIMATE_ART_STYLE).toContain(GOUACHE_STYLE);
+    for (const n of [COVER_NEGATIVE_PROMPT, NATURAL_NEGATIVE, INTIMATE_NEGATIVE_PROMPT]) expect(n).toMatch(/watercolor/);
+  });
+  it("os positivos não citam desenho animado nem expressão exagerada (o modelo não entende negação): isso vai só no negativo", () => {
+    for (const kind of ["capa", "avatar", "avatar de casal", "cena", "modo ouvir", "íntima (do zero)", "refazer (cena)", "refazer (íntima)"]) {
+      expect(BY_KIND[kind], kind).not.toMatch(POSITIVE_BAD_FACES);
+    }
+  });
+  it("negative prompts barram desenho animado, livro infantil, rosto fofo e expressão caricata (capa/avatar/cena e íntimas)", () => {
     for (const negative of [COVER_NEGATIVE_PROMPT, NATURAL_NEGATIVE, INTIMATE_NEGATIVE_PROMPT]) {
-      for (const term of ["cartoon", "animated movie style", "3d animation", "pixar", "disney", "anime", "manga", "chibi", "children's book illustration", "storybook", "cute big eyes", "childlike face", "round baby face", "exaggerated features", "caricature", "flat cel shading", "doll-like"]) {
+      for (const term of ["cartoon", "animated movie style", "3d animation", "pixar", "disney", "anime", "manga", "chibi", "children's book illustration", "storybook", "cute big eyes", "childlike face", "childlike", "round baby face", "exaggerated features", "caricature", "flat cel shading", "doll-like", "big grin", "laughing", "wide open mouth", "grimace", "exaggerated expression", "3d render"]) {
         expect(negative, term).toContain(term);
       }
     }
     // a edição não tem negative_prompt: a frase "Avoid" leva o equivalente
-    expect(buildIntimateEditPrompt({ scene: "x", subjects: [] })).toMatch(/Avoid:[^.]*cartoon/);
-    expect(buildIntimateEditPrompt({ scene: "x", subjects: [] })).toMatch(/never photographic/);
+    for (const kind of ["íntima (edição dos avatares)", "editar imagem (comum)", "editar imagem (íntima)"]) {
+      expect(BY_KIND[kind], kind).toMatch(/Avoid:[^.]*cartoon[^.]*anime[^.]*caricature[^.]*big grin[^.]*laughing[^.]*wide open mouth[^.]*grimace/);
+    }
   });
-  it("avatares seguem a mesma direção: rosto adulto realista, nunca fofo", () => {
-    const portrait = buildPortraitPrompt({ kind: "individual", name: "Lia", age: 29, visual: "curly hair" });
+  it("avatares seguem a mesma direção: rosto adulto realista e sensual, nunca fofo", () => {
+    const portrait = buildPortraitPrompt(lia);
     expect(portrait).toContain(PORTRAIT_STYLE);
-    expect(PORTRAIT_STYLE).toMatch(/Semi-realistic digital painting/);
     expect(PORTRAIT_STYLE).toMatch(/clearly adult facial structure/);
-  });
-  it("vale para 16:9, 1:1, capa, avatar e íntimas (geração e edição); nenhuma menção a aquarela", () => {
-    const prompts = [
-      sceneImagePrompt("x", { characters: cast, setting: "" }),
-      sceneImagePrompt("x", { characters: cast, setting: "" }, "square", { mood: RAIN }),
-      buildCoverPrompt({ title: "T", brief: "b", tags: [] }),
-      COVER_NEGATIVE_PROMPT,
-      buildPortraitPrompt({ kind: "individual", name: "Lia", age: 29, visual: "curly hair" }),
-      buildIntimatePrompt({ scene: "x", subjects: [], mood: RAIN }),
-      buildIntimateEditPrompt({ scene: "x", subjects: [], mood: RAIN }),
-      INTIMATE_NEGATIVE_PROMPT,
-      INTIMATE_ART_STYLE,
-    ];
-    for (const p of prompts) expect(p).not.toMatch(WATERCOLOR);
-    expect(sceneImagePrompt("x", { characters: cast, setting: "" }, "square")).toMatch(/Semi-realistic digital painting/);
-    expect(buildCoverPrompt({ title: "T", brief: "b", tags: [] })).toMatch(/Semi-realistic digital painting in the style of a mature romance book-cover illustration/);
-    expect(buildPortraitPrompt({ kind: "individual", name: "Lia", age: 29, visual: "curly hair" })).toMatch(/Semi-realistic digital painting/);
-    expect(buildIntimatePrompt({ scene: "x", subjects: [] })).toMatch(/digital painting/i);
+    expect(PORTRAIT_STYLE).toContain(DESIRE_GAZE);
   });
   it("capa: sem texto escrito na imagem, no prompt e no negativo", () => {
-    expect(buildCoverPrompt({ title: "T", brief: "b", tags: [] })).toMatch(/No text anywhere in the image: no letters, no words, no title/);
+    expect(BY_KIND.capa).toMatch(/No text anywhere in the image: no letters, no words, no title/);
     expect(COVER_NEGATIVE_PROMPT).toMatch(/text, letters, words, writing, title/);
+  });
+});
+
+describe("rostos de adultos reais: desejo nas cenas comuns, prazer natural e sutil nas íntimas", () => {
+  it("cenas não íntimas (capa, avatar, cena, modo ouvir): olhar de desejo e meio sorriso, nunca a expressão de prazer", () => {
+    for (const kind of ["capa", "avatar", "avatar de casal", "cena", "modo ouvir", "refazer (cena)"]) {
+      expect(BY_KIND[kind], kind).toContain(DESIRE_GAZE);
+      expect(BY_KIND[kind], kind).not.toContain(PLEASURE_EXPRESSION);
+    }
+    expect(DESIRE_GAZE).toMatch(/lingering, direct gaze/);
+    expect(DESIRE_GAZE).toMatch(/half-smile/);
+  });
+  it("íntimas (do zero, edição, refazer, editar): prazer sutil com olhos fechados, lábios entreabertos, testa franzida, maxilar solto, cabeça para trás", () => {
+    for (const re of [/eyes closed or half-closed/, /lips slightly parted/, /faint furrow in the brow/, /relaxed jaw/, /head and neck tilted back/, /breath held/]) expect(PLEASURE_EXPRESSION).toMatch(re);
+    for (const kind of ["íntima (do zero)", "íntima (edição dos avatares)", "refazer (íntima)"]) expect(BY_KIND[kind], kind).toContain(PLEASURE_EXPRESSION);
+    expect(INTIMATE_ART_STYLE).toContain(PLEASURE_EXPRESSION);
+  });
+  it("rostos assimétricos, de traços finos e expressões naturais (late 20s a 40s)", () => {
+    expect(ADULT_FACES).toMatch(/slightly asymmetrical adult faces with fine, mature features/);
+    expect(ADULT_FACES).toMatch(/late twenties to forties/);
+    expect(ADULT_FACES).toMatch(/subtle natural expressions/);
+  });
+  it("o negativo das íntimas barra riso, boca aberta, careta e caricatura", () => {
+    for (const term of ["big grin", "laughing", "wide open mouth", "grimace", "exaggerated expression", "caricature", "anime", "childlike"]) expect(INTIMATE_NEGATIVE_PROMPT, term).toContain(term);
+  });
+});
+
+describe("anatomia das íntimas: natural quando visível, genitais só incidentais e discretos (nunca o foco)", () => {
+  const stripRules = (p: string) => p.replace(INTIMATE_RULES, "").replace(INTIMATE_EDIT_RULES, "").replace(INTIMATE_EDIT_AVOID, "");
+  it("a frase de anatomia natural e discreta entra nas íntimas (geração e edição) e no editar imagem íntimo", () => {
+    expect(ANATOMY_NATURAL).toBe("Natural, anatomically correct adult bodies; any visible anatomy rendered naturally and discreetly, never the focal point.");
+    for (const kind of ["íntima (do zero)", "íntima (edição dos avatares)", "refazer (íntima)", "editar imagem (íntima)"]) expect(BY_KIND[kind], kind).toContain(ANATOMY_NATURAL);
+    expect(BY_KIND["cena"]).not.toContain(ANATOMY_NATURAL);
+  });
+  it("nenhum prompt íntimo tem close-up ou foco genital (fora das regras): nem com todos os enquadramentos", () => {
+    for (const c of INTIMATE_COMPOSITIONS) {
+      const gen = stripRules(buildIntimatePrompt({ scene: "the couple on a bed", pose: "side by side", subjects: couple2, shot: c, request: "warmer light" }));
+      const edit = stripRules(buildIntimateEditPrompt({ scene: "the couple on a bed", pose: "side by side", subjects: couple2, shot: c, request: "warmer light" }));
+      for (const p of [gen, edit]) expect(p, c).not.toMatch(/close-?up|macro|genital|crotch|groin|focus on/i);
+    }
+    expect(stripRules(BY_KIND["editar imagem (íntima)"])).not.toMatch(/close-?up|genital|crotch/i);
+  });
+  it("as regras dizem: incidental e discreto, câmera nunca direcionada, sem close, sem destaque de luz/cor, sem penetração em primeiro plano, sem fluidos", () => {
+    expect(INTIMATE_RULES).toMatch(/anatomy may appear incidentally and discreetly, never as the focus/);
+    expect(INTIMATE_RULES).toMatch(/no close-up of genitals, no penetration in the foreground, no bodily fluids/);
+    expect(INTIMATE_RULES).toMatch(/camera is never aimed at the genitals \(no highlight by light or color, no framing that centers them\)/);
+    expect(INTIMATE_EDIT_RULES).toMatch(/only incidental and discreet, never the focal point/);
+    expect(INTIMATE_EDIT_RULES).toMatch(/no genital close-up, no framing that centers it, no highlight by light or color/);
+    expect(INTIMATE_EDIT_RULES).toMatch(/no penetration in the foreground, no bodily fluids/);
+  });
+  it("o negativo mantém close/foco genital, penetração em primeiro plano e fluidos; não apaga a anatomia (sem 'genitals' nem 'explicit anatomy' soltos)", () => {
+    for (const term of ["close-up of genitals", "genital close-up", "genital focus", "penetration in foreground", "fluids", "bodily fluids", "extreme close-up", "macro"]) expect(INTIMATE_NEGATIVE_PROMPT, term).toContain(term);
+    expect(INTIMATE_NEGATIVE_PROMPT).not.toMatch(/(^|, )(genitals|explicit anatomy)(,|$)/);
+    for (const term of ["smooth featureless crotch", "painted-over censorship", "fused limbs"]) {
+      expect(INTIMATE_NEGATIVE_PROMPT, term).toContain(term);
+      expect(INTIMATE_EDIT_AVOID, term).toContain(term);
+    }
+  });
+  it("capa continua sem nudez explícita: o negativo da capa mantém 'explicit nudity' e 'genitals' e a capa não tem a frase de anatomia", () => {
+    expect(COVER_NEGATIVE_PROMPT).toMatch(/explicit nudity, genitals/);
+    expect(BY_KIND.capa).toMatch(/no explicit nudity/);
+    expect(BY_KIND.capa).not.toContain(ANATOMY_NATURAL);
   });
 });
 
@@ -209,10 +294,29 @@ describe("composição e câmera", () => {
     expect(buildIntimatePrompt({ scene: "x", subjects: [], shot: ishot })).toContain(ishot);
     expect(buildIntimateEditPrompt({ scene: "x", subjects: [], shot: ishot })).toContain(ishot);
   });
-  it("íntimas: o casal inteiro sempre em quadro, sem close de corpo", () => {
+  it("íntimas: pelo menos 8 ângulos, de câmera realmente diferentes, sem nenhum focado ou cortado em genitais", () => {
+    expect(INTIMATE_COMPOSITIONS.length).toBeGreaterThanOrEqual(8);
+    expect(new Set(INTIMATE_COMPOSITIONS).size).toBe(INTIMATE_COMPOSITIONS.length);
+    const all = INTIMATE_COMPOSITIONS.join(" | ");
+    for (const re of [/from behind her/, /from behind him/, /high angle[^|]*plongée/, /low angle[^|]*contre-plongée/, /profile/, /both faces and shoulders/, /whole bedroom/, /diagonal/, /foot of the bed/, /reflection in a mirror or a rain-streaked window/]) expect(all).toMatch(re);
     for (const c of INTIMATE_COMPOSITIONS) {
-      expect(c).toMatch(/whole couple/);
-      expect(c).not.toMatch(/close-?up|detail|macro/i);
+      // o casal permanece legível; nada de close/macro de corpo, nem foco/corte em genitais (o "tight framing" é só de rostos e ombros)
+      expect(c).toMatch(/couple|faces|face/);
+      expect(c).not.toMatch(/close-?up|macro|detail of|genital|crotch|groin|hips|thigh/i);
+      // o sanitizador do prompt não pode alterar o enquadramento (senão o teste de "vai no prompt" quebraria em silêncio)
+      expect(sanitizeIntimateScene(c)).toBe(c);
+    }
+  });
+  it("íntimas: o sorteio usa todos os ângulos antes de repetir e nunca repete o da imagem anterior", () => {
+    const L = INTIMATE_COMPOSITIONS.length;
+    for (const seed of [0, 3, 17]) {
+      expect(new Set(Array.from({ length: L }, (_, i) => compositionFor(i, "intimate", seed))).size).toBe(L);
+    }
+    // refazer (regenShotIndex: posição + salt): salts seguidos nunca dão o mesmo ângulo para a mesma imagem
+    for (let order = 0; order < 12; order++) {
+      for (let salt = 1; salt < 40; salt++) {
+        expect(compositionFor(regenShotIndex(order, salt + 1), "intimate", 4)).not.toBe(compositionFor(regenShotIndex(order, salt), "intimate", 4));
+      }
     }
   });
 });
@@ -222,7 +326,7 @@ describe("imperfeição natural / prompt negativo", () => {
     expect(sceneImagePrompt("x", { characters: cast, setting: "" })).toMatch(/skin with real texture[^.]*no plastic/i);
     expect(buildCoverPrompt({ title: "T", brief: "b", tags: [] })).toMatch(/no plastic/i);
     expect(buildIntimatePrompt({ scene: "x", subjects: [] })).toMatch(/no plastic/i);
-    expect(buildIntimateEditPrompt({ scene: "x", subjects: [] })).toMatch(/no plastic/i);
+    expect(buildIntimateEditPrompt({ scene: "x", subjects: [] })).toMatch(/not plastic/i);
   });
   it("negative prompts (capa/cena/avatares e íntimas) bloqueiam o aspecto de render", () => {
     expect(COVER_NEGATIVE_PROMPT).toMatch(/plastic skin/);
@@ -252,6 +356,7 @@ describe("regras de segurança preservadas", () => {
     const full = buildIntimatePrompt({ scene: nasty, subjects, palette: `${SANTOS}, cum`, shot: "extreme close-up of genitals" });
     expect(full).toContain(INTIMATE_RULES);
     expect(full).toMatch(/no close-up of genitals, no penetration in the foreground, no bodily fluids/);
+    expect(full).toMatch(/incidentally and discreetly, never as the focus/);
     expect(full).toMatch(/over 21/);
     expect(full).toMatch(/Helena: a clearly adult person, 21 years old/);
     const moment = full.split("Moment:")[1] ?? "";
@@ -259,8 +364,8 @@ describe("regras de segurança preservadas", () => {
     const edit = buildIntimateEditPrompt({ scene: nasty, subjects, palette: SANTOS, shot: compositionFor(0, "intimate") });
     expect(edit).toContain(INTIMATE_EDIT_RULES);
     expect(edit.length).toBeLessThanOrEqual(INTIMATE_GENERATION_EDIT_PROMPT_MAX);
-    const tight = buildIntimateEditPrompt({ scene: nasty.repeat(30), setting: nasty.repeat(30), subjects, palette: "x ".repeat(300), shot: compositionFor(1, "intimate") }, 1500);
-    expect(tight.length).toBeLessThanOrEqual(1500);
+    const tight = buildIntimateEditPrompt({ scene: nasty.repeat(30), setting: nasty.repeat(30), subjects, palette: "x ".repeat(300), shot: compositionFor(1, "intimate") }, INTIMATE_GENERATION_EDIT_PROMPT_MAX);
+    expect(tight.length).toBeLessThanOrEqual(INTIMATE_GENERATION_EDIT_PROMPT_MAX);
     expect(tight).toContain(INTIMATE_EDIT_RULES);
   });
   it("SAFETY_RULES intactas", () => {
