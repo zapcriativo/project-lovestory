@@ -1,5 +1,6 @@
 import { sanitizeIntimateScene, sanitizeIntimateField, poseReferenceSentence, INTIMATE_EDIT_AVOID, INTIMATE_EDIT_PROMPT_MAX, INTIMATE_EDIT_RULES, INTIMATE_MIN_VISUAL_AGE } from "@/lib/venice/intimate-prompt";
 import { assetPositions, storyParagraphs } from "@/lib/story-text";
+import { CARTOON_AVOID } from "@/lib/ai/style-terms";
 
 // "Editar imagem" do modo ouvir (admin): monta o prompt de edição (imagem atual como base + instrução do admin +
 // contexto do trecho) e a lista das imagens do modo ouvir em ordem de aparição. Funções puras (testadas em
@@ -52,7 +53,7 @@ export function checkEditInstruction(raw: unknown): InstructionCheck {
 export const COMMON_EDIT_RULES =
   "Rules: everyone is a mature adult over 21 with clearly adult face and body; fictional characters only, no real or famous people; no nudity, no violence, no restraints, no coercion; no text, no watermark.";
 
-const COMMON_EDIT_AVOID = "Avoid: minors, young-looking or childlike features, school settings or uniforms, blur, deformed hands, extra limbs, distorted anatomy.";
+const COMMON_EDIT_AVOID = `Avoid: minors, young-looking or childlike features, school settings or uniforms, blur, deformed hands, extra limbs, distorted anatomy, ${CARTOON_AVOID}.`;
 
 function clip(text: string, max: number): string {
   if (text.length <= max) return text;
@@ -168,7 +169,7 @@ export function buildEditImagePrompt(input: EditPromptInput): string {
   const current = input.currentImage ?? true;
   const style = input.intimate
     ? "the same fine-art erotic digital painting style, square 1:1 frame"
-    : "the same illustration style, square 1:1 frame";
+    : "the same semi-realistic painted illustration style, square 1:1 frame";
   const tail = input.intimate ? [INTIMATE_EDIT_RULES, INTIMATE_EDIT_AVOID] : [COMMON_EDIT_RULES, COMMON_EDIT_AVOID];
 
   const headFor = (visual: number, lookMax: number): string => {
@@ -176,7 +177,7 @@ export function buildEditImagePrompt(input: EditPromptInput): string {
     if (!people.length) {
       const base = input.intimate
         ? "Edit the input image, keeping the same fine-art erotic digital painting style, square 1:1 frame, the same characters, faces, hair and body types, and the same overall scene."
-        : "Edit the input image, keeping the same illustration style, square 1:1 frame, the same characters, faces, hair and setting.";
+        : "Edit the input image, keeping the same semi-realistic painted illustration style, square 1:1 frame, the same characters, faces, hair and setting.";
       return [base, ...look, "Apply only this change:"].join(" ");
     }
     let n = 0;

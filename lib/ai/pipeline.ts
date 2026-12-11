@@ -113,7 +113,18 @@ import {
   type TtsRequest,
 } from "@/lib/ai/narration";
 import { ensureStoryVoices } from "@/lib/ai/voice-cast";
-import { ambientCostUsd, hasIntimateMedia, imageCostUsd, listenImagesCostUsd, ttsRequestsCostUsd } from "@/lib/ai/estimate";
+import { ambientCostUsd, hasIntimateMedia, imageCostUsd, listenImagesCostUsd, regenerateImagesCostUsd, regenerateImageUnitCostUsd, REGENERATE_DESCRIBE_USD, ttsRequestsCostUsd } from "@/lib/ai/estimate";
+import { layoutListenImages } from "@/lib/ai/edit-image";
+import {
+  applyDescribedMoments,
+  buildImageRecipes,
+  CONVERTED_SCENE_SUFFIX,
+  isRegenProgress,
+  regenFailureMessage,
+  regenShotIndex,
+  type ImageRecipe,
+  type RegenProgress,
+} from "@/lib/ai/image-regen";
 import { AMBIENT_MAX_SEGMENTS, AMBIENT_PARAGRAPH_CLIP, buildAmbientPrompt, normalizeAmbientPlan, type AmbientPlan, type AmbientSegment } from "@/lib/ai/ambient";
 import { sceneImageFraction, sceneImagePart } from "@/lib/ai/length";
 import { matchAvatarPaths, MAX_CAST_STORIES, nextFreeSlug, reconcileCast, slugify, type CastCharacter } from "@/lib/ai/cast";
@@ -2164,12 +2175,14 @@ export async function createListenImagesJob(input: { storyId: string; userId: st
   return db(async (tx) => {
     const [story] = await tx.select({ title: stories.title, target_minutes: stories.target_minutes }).from(stories).where(eq(stories.id, input.storyId)).limit(1);
     if (!story) throw new Error("História não encontrada.");
-    const running = await tx
-      .select({ id: generation_jobs.id, settings: generation_jobs.settings })
-      .from(generation_jobs)
-      .where(and(eq(generation_jobs.story_id, input.storyId), eq(generation_jobs.status, "running")));
-    const pending = running.find((j) => (j.settings as { listenImagesOnly?: boolean } | null)?.listenImagesOnly);
+    await lockListenImages(tx, input.storyId);
+    const open = await runningListenImagesJob(tx, input.storyId);
+    const pending = open ? { id: open.id, settings: open.regenerate ? { regenerateImages: {} } : {} } : undefined;
     const info = await listenImagesInfoTx(tx, input.storyId);
+    if (pending && (pending.settings as GenerationSettings | null)?.regenerateImages) {
+      // "Refazer todas" em andamento: não é "gerar mais" (misturar os dois pisaria nas imagens).
+      throw new Error("Já existe uma geração para refazer as imagens desta história. Espere terminar (ou cancele) antes de gerar mais imagens.");
+    }
     if (pending) return { jobId: pending.id, reused: true, info };
     if (!info.hasText) throw new Error("A história ainda não tem texto.");
     if (info.needed <= 0) {
@@ -2295,7 +2308,7 @@ export class ListenCommitError extends Error {
 }
 
 /** Índices dos momentos que já têm imagem pronta no Storage, em ordem. */
-export function generatedListenIndices(progress: Pick<ListenProgress, "moments" | "generated"> | null | undefined): number[] {
+export function generatedListenIndices(progress: (Pick<ListenProgress, "generated"> & { moments: readonly unknown[] }) | null | undefined): number[] {
   if (!progress?.moments || !progress.generated) return [];
   return progress.moments.map((_, i) => i).filter((i) => Boolean(progress.generated[String(i)]));
 }
@@ -2392,9 +2405,14 @@ export async function commitListenImages(
  * (commit parcial: mantém as antigas) e devolve o resultado do passo `{ count, failed, … }`. Sem nenhuma pronta, devolve
  * null (nada a salvar). Lança ListenCommitError se o banco falhar (as imagens continuam no passo; nada se perde).
  */
-export async function savePartialListenImages(db: DbRunner, storyId: string, progress: ListenProgress | null): Promise<{ count: number; failed: number; result: Record<string, unknown> } | null> {
+export async function savePartialListenImages(db: DbRunner, storyId: string, progress: ListenProgress | RegenProgress | null): Promise<{ count: number; failed: number; result: Record<string, unknown> } | null> {
   const ready = generatedListenIndices(progress);
   if (!progress || !ready.length) return null;
+  // "Refazer todas": cada imagem pronta JÁ trocou o arquivo antigo na hora, então não há nada a gravar: só resume.
+  if (isRegenProgress(progress)) {
+    const failed = progress.moments.length - ready.length;
+    return { count: ready.length, failed, result: { regenerated: true, partial: true, redone: ready.length, failed, total: progress.moments.length, intimate: ready.filter((i) => progress.moments[i].intimate).length } };
+  }
   const { plan, count, inText, listen } = await commitListenImages(db, storyId, progress, ready);
   const failed = progress.moments.length - ready.length;
   return {
@@ -2412,6 +2430,7 @@ export async function savePartialListenImages(db: DbRunner, storyId: string, pro
       intimate: plan.images.filter((i) => i.intimate).length,
       converted: progress.moments.filter((m) => m.converted).length,
       minutes: progress.minutes,
+      moments: ready.map((i) => progress.moments[i]),
       ...listenModelSummary(progress),
     },
   };
@@ -2466,6 +2485,8 @@ function listenFailureReason(e: unknown): string {
  * (saveAndContinueListenImages) ou pular (que também salva as prontas). Regerar troca as anteriores.
  */
 async function runListenImages(db: DbRunner, job: Job, bible: Bible | null, settings: GenerationSettings, storyId: string, step: Step): Promise<Executed> {
+  // "Refazer todas as imagens": outro caminho (troca o arquivo de cada imagem que já existe, não acrescenta).
+  if (settings.regenerateImages) return runRegenerateImages(db, bible, settings, storyId, step);
   let progress = step.result as unknown as ListenProgress | null;
   const media = storage(MEDIA_BUCKET);
 
@@ -2659,9 +2680,485 @@ async function runListenImages(db: DbRunner, job: Job, bible: Bible | null, sett
       intimate: plan.images.filter((i) => i.intimate).length,
       converted: progress.moments.filter((m) => m.converted).length,
       minutes: progress.minutes,
+      // Os momentos (descrição, roupa, lugar, cor/luz, pose) ficam no resultado: "Editar imagem" e "Refazer imagem" os leem depois.
+      moments: progress.moments,
       ...listenModelSummary(next),
     },
     costUsd,
+  };
+}
+
+// --- Refazer imagens do modo ouvir ("Refazer imagem" e "Refazer todas") -----------------------------------------------
+//
+// Refazer = gerar DE NOVO a imagem pelo mesmo caminho da geração original (mesma descrição do momento, personagens
+// presentes, roupa, lugar, paleta e `mood_light`, atos e pose nas íntimas, modelos e fallbacks: Seedream e, se borrar,
+// bloquear ou der erro, Qwen Image 3 Pro) e TROCAR só o arquivo do mesmo `story_assets` (o `assetId` e a posição no
+// texto/modo ouvir não mudam). O enquadramento muda a cada vez (`salt`). O arquivo antigo só é apagado depois de o novo
+// estar gravado: uma falha deixa a imagem como estava. Regras puras em lib/ai/image-regen.ts.
+
+/** Trava transacional por história para criar/gravar imagens do modo ouvir sem corrida (some no commit/rollback). */
+export async function lockListenImages(tx: Tx, storyId: string): Promise<void> {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${"listen-images:" + storyId}))`);
+}
+
+/**
+ * Há geração de imagens do modo ouvir EM ABERTO nesta história (gerar mais ou refazer todas)? Conta o job `running` e
+ * também o `failed` que ainda tem passo pendente/falho (dá para "Tentar de novo": refaria as pendentes). Quem encerra o
+ * job (Pular, Salvar as prontas e continuar, Cancelar) libera; job `failed` sem passo aberto não bloqueia.
+ */
+export async function runningListenImagesJob(tx: Tx, storyId: string): Promise<{ id: string; regenerate: boolean } | null> {
+  const jobs = await tx
+    .select({ id: generation_jobs.id, status: generation_jobs.status, settings: generation_jobs.settings })
+    .from(generation_jobs)
+    .where(and(eq(generation_jobs.story_id, storyId), inArray(generation_jobs.status, ["running", "failed"])))
+    .orderBy(desc(generation_jobs.created_at));
+  const candidates = jobs.filter((j) => (j.settings as { listenImagesOnly?: boolean } | null)?.listenImagesOnly);
+  const failedIds = candidates.filter((j) => j.status === "failed").map((j) => j.id);
+  const withOpenStep = new Set<string>();
+  if (failedIds.length) {
+    const open = await tx
+      .select({ job_id: generation_steps.job_id })
+      .from(generation_steps)
+      .where(and(inArray(generation_steps.job_id, failedIds), inArray(generation_steps.status, ["pending", "waiting", "running", "failed"])));
+    for (const o of open) withOpenStep.add(o.job_id);
+  }
+  const found = candidates.find((j) => j.status === "running" || withOpenStep.has(j.id));
+  return found ? { id: found.id, regenerate: Boolean((found.settings as GenerationSettings | null)?.regenerateImages) } : null;
+}
+
+type RegenBase = { paragraphs: string[]; layout: ReturnType<typeof layoutListenImages>; recipes: ImageRecipe[] };
+
+/** Imagens da história em ordem de aparição e a receita de cada uma, lidas dos passos da geração (só leitura, como o admin). */
+async function loadRegenBase(tx: Tx, storyId: string): Promise<RegenBase> {
+  const [content] = await tx.select({ body: story_contents.body, listen_plan: story_contents.listen_plan }).from(story_contents).where(eq(story_contents.story_id, storyId)).limit(1);
+  const body = content?.body ?? "";
+  const assets = await tx
+    .select({ id: story_assets.id, kind: story_assets.kind, path: story_assets.path })
+    .from(story_assets)
+    .where(and(eq(story_assets.story_id, storyId), inArray(story_assets.kind, ["image", "intimate_image", "listen_image"])));
+  const plan = parseListenPlan(content?.listen_plan);
+  const layout = layoutListenImages(body, assets, plan?.images ?? []);
+  const paragraphs = storyParagraphs(body);
+  if (!layout.length) return { paragraphs, layout, recipes: [] };
+  const jobs = await tx.select({ id: generation_jobs.id, bible: generation_jobs.bible, settings: generation_jobs.settings }).from(generation_jobs).where(eq(generation_jobs.story_id, storyId)).orderBy(asc(generation_jobs.created_at));
+  const steps = jobs.length
+    ? await tx
+        .select({ job_id: generation_steps.job_id, kind: generation_steps.kind, part_number: generation_steps.part_number, result: generation_steps.result })
+        .from(generation_steps)
+        .where(and(inArray(generation_steps.job_id, jobs.map((j) => j.id)), inArray(generation_steps.kind, ["part_text", "scene_image", "intimate_scene", "intimate_image", "listen_images"]), eq(generation_steps.status, "done")))
+    : [];
+  return { paragraphs, layout, recipes: buildImageRecipes(layout, jobs, steps, plan) };
+}
+
+export type RegenerateImagesInfo = {
+  /** Imagens que a história tem hoje (cena, íntimas e extras do modo ouvir). */
+  count: number;
+  sceneCount: number;
+  intimateCount: number;
+  /** Quantas não têm rastro da geração (precisam de uma chamada à IA de texto para descrever o momento). */
+  withoutTrace: number;
+  /** US$ por imagem de cena / íntima (referência; o Qwen, 2ª opção, só aparece no custo real). */
+  sceneUsd: number;
+  intimateUsd: number;
+  /** US$ da chamada de texto das imagens sem rastro (0 se todas têm). */
+  describeUsd: number;
+  /** US$ de refazer todas: o valor que a confirmação compara. */
+  totalUsd: number;
+  /** Cada imagem em ordem de aparição, com o custo de refazer só ela (inclui a descrição se faltar rastro). */
+  images: { assetId: string; kind: ImageRecipe["kind"]; intimate: boolean; paragraph: number; needsDescription: boolean; unitUsd: number }[];
+  /** Geração de imagens do modo ouvir em andamento nesta história (gerar mais ou refazer todas), se houver. */
+  running: { id: string; regenerate: boolean } | null;
+};
+
+const round4 = (n: number) => Math.round(n * 10000) / 10000;
+
+/** Quanto custa refazer as imagens da história (estimativa; não cria nada). */
+export async function regenerateImagesInfo(db: DbRunner, storyId: string): Promise<RegenerateImagesInfo> {
+  const { recipes, running } = await db(async (tx) => ({ recipes: (await loadRegenBase(tx, storyId)).recipes, running: await runningListenImagesJob(tx, storyId) }));
+  const models = { sceneImage: veniceModels.sceneImage(), intimateEdit: veniceModels.intimateEdit(), intimateImage: veniceModels.intimateImage() };
+  const intimateCount = recipes.filter((r) => r.intimate).length;
+  const sceneCount = recipes.length - intimateCount;
+  const withoutTrace = recipes.filter((r) => !r.description).length;
+  const sceneUsd = round4(regenerateImageUnitCostUsd(false, models));
+  const intimateUsd = round4(regenerateImageUnitCostUsd(true, models));
+  return {
+    count: recipes.length,
+    sceneCount,
+    intimateCount,
+    withoutTrace,
+    sceneUsd,
+    intimateUsd,
+    describeUsd: withoutTrace ? REGENERATE_DESCRIBE_USD : 0,
+    totalUsd: round4(regenerateImagesCostUsd({ scene: sceneCount, intimate: intimateCount, describe: withoutTrace > 0 }, models)),
+    images: recipes.map((r) => ({
+      assetId: r.assetId,
+      kind: r.kind,
+      intimate: r.intimate,
+      paragraph: r.paragraph,
+      needsDescription: !r.description,
+      unitUsd: round4(regenerateImageUnitCostUsd(r.intimate, models) + (r.description ? 0 : REGENERATE_DESCRIBE_USD)),
+    })),
+    running,
+  };
+}
+
+/** Já existe uma geração de imagens do modo ouvir em andamento e o pedido não pode seguir (gerar mais ou outra refeita). */
+export class ListenImagesBusyError extends Error {
+  constructor(readonly jobId: string) {
+    super("Já existe uma geração de imagens em andamento nesta história. Espere terminar (ou cancele) antes de refazer as imagens.");
+    this.name = "ListenImagesBusyError";
+  }
+}
+
+/**
+ * "Refazer todas as imagens": cria o job com UM passo `listen_images` em modo `regenerateImages` e devolve o `jobId`
+ * (a tela leva a /admin/gerar/<jobId>, que roda o passo em lotes). Já existe um job de refazer em andamento: devolve o
+ * mesmo (`reused`). Já existe um "gerar mais imagens" em andamento: lança ListenImagesBusyError (dois jobs de imagens na
+ * mesma história se pisariam). Sem imagens: lança Error. O custo é conferido por quem chama (confirmedCostUsd).
+ */
+export async function createRegenerateImagesJob(input: { storyId: string; userId: string; instruction: string }) {
+  const db = viewerDb(input.userId);
+  return db(async (tx) => {
+    const [story] = await tx.select({ title: stories.title, target_minutes: stories.target_minutes }).from(stories).where(eq(stories.id, input.storyId)).limit(1);
+    if (!story) throw new Error("História não encontrada.");
+    await lockListenImages(tx, input.storyId);
+    const running = await runningListenImagesJob(tx, input.storyId);
+    if (running?.regenerate) return { jobId: running.id, reused: true };
+    if (running) throw new ListenImagesBusyError(running.id);
+    const base = await loadRegenBase(tx, input.storyId);
+    if (!base.recipes.length) throw new Error("Esta história ainda não tem imagens para refazer.");
+
+    const { intensity, textModel } = await storyIntensity(tx, input.storyId);
+    const [withBible] = await tx
+      .select({ bible: generation_jobs.bible })
+      .from(generation_jobs)
+      .where(and(eq(generation_jobs.story_id, input.storyId), isNotNull(generation_jobs.bible)))
+      .orderBy(desc(generation_jobs.created_at))
+      .limit(1);
+    const settings: GenerationSettings = {
+      targetMinutes: story.target_minutes ?? 0,
+      parts: 0,
+      wordsPerPart: 0,
+      intensity,
+      images: true,
+      narration: false,
+      ambient: false,
+      listenImagesOnly: true,
+      regenerateImages: { instruction: input.instruction },
+      textModel: textModel || veniceModels.text(),
+      ...(await storyPovSettings(tx, input.storyId)),
+    };
+    const [job] = await tx
+      .insert(generation_jobs)
+      .values({
+        story_id: input.storyId,
+        created_by: input.userId,
+        theme: `Refazer imagens: ${story.title}`,
+        bible: withBible?.bible ?? null,
+        settings: {
+          ...settings,
+          models: { text: settings.textModel, image: veniceModels.image(), sceneImage: veniceModels.sceneImage(), intimateEdit: veniceModels.intimateEdit(), intimateImage: veniceModels.intimateImage() },
+        },
+      })
+      .returning({ id: generation_jobs.id });
+    await tx.insert(generation_steps).values({ job_id: job.id, position: 0, kind: "listen_images" });
+    return { jobId: job.id, reused: false };
+  });
+}
+
+/** O que a troca do arquivo e a geração precisam, lido uma vez por chamada (elenco, cenário, paleta, cena íntima, avatares). */
+export type RegenContext = {
+  storyId: string;
+  paragraphs: string[];
+  cast: { name: string; age: number; visual: string }[];
+  setting: string;
+  palette: string;
+  narrator?: string;
+  sceneRow: IntimateScene | null;
+  seed: number;
+  intensity: Intensity;
+  textModel?: string;
+  /** Referências de pose dos atos (uma sorteada por imagem). */
+  refPaths: Map<string, string[]>;
+  /** Avatares dos participantes (lidos uma vez por conjunto de nomes). */
+  avatars: (names: string[]) => Promise<string[] | null>;
+};
+
+async function loadRegenContext(db: DbRunner, storyId: string, bible: Bible | null, pov: Pick<GenerationSettings, "pointOfView" | "format">, textModel: string | undefined, base: Pick<RegenBase, "paragraphs" | "recipes">): Promise<RegenContext> {
+  const { cast, sceneRow, info } = await db(async (tx) => ({ cast: await listenCast(tx, bible, storyId), sceneRow: await latestIntimateScene(tx, storyId), info: await storyIntensity(tx, storyId) }));
+  const narrator = await narratorNameOf(db, storyId, pov, bible);
+  const refPaths = await loadActReferencePaths(db, [...(sceneRow?.acts ?? []), ...base.recipes.map((r) => r.act)]);
+  const cache = new Map<string, Promise<string[] | null>>();
+  return {
+    storyId,
+    paragraphs: base.paragraphs,
+    cast: cast.characters.map((c) => ({ name: c.name, age: c.age, visual: c.visual })),
+    setting: cast.setting,
+    palette: cast.palette,
+    narrator,
+    sceneRow,
+    seed: storySeed(storyId),
+    intensity: info.intensity,
+    textModel: textModel || info.textModel,
+    refPaths,
+    avatars: (names) => {
+      const key = names.join("|").toLowerCase();
+      if (!cache.has(key)) cache.set(key, loadIntimateAvatars(db, storyId, names));
+      return cache.get(key)!;
+    },
+  };
+}
+
+/**
+ * Descreve com a IA de texto o momento das imagens sem rastro da geração (as do modo ouvir de antes de dez/2026, enviadas
+ * à mão…): o mesmo prompt dos momentos do modo ouvir, com um parágrafo-alvo por imagem sem descrição. Sem nenhuma sem
+ * rastro: não chama nada (custo 0). Erro depois de a IA responder: SpentError com o custo.
+ */
+export async function describeRegenRecipes(ctx: RegenContext, recipes: ImageRecipe[]): Promise<{ recipes: ImageRecipe[]; costUsd: number }> {
+  const missing = recipes.filter((r) => !r.description);
+  if (!missing.length) return { recipes, costUsd: 0 };
+  const clip = (t: string) => (t.length > INTIMATE_PARAGRAPH_CLIP ? t.slice(0, INTIMATE_PARAGRAPH_CLIP) + "…" : t);
+  const targets = [...new Set(missing.map((r) => r.paragraph))].sort((a, b) => a - b);
+  const intimateAt = missing.filter((r) => r.intimate).map((r) => r.paragraph);
+  const usedPoses = [...(ctx.sceneRow ? sceneMoments(ctx.sceneRow).flatMap((m) => (m.pose ? [m.pose] : [])) : []), ...recipes.flatMap((r) => (r.pose ? [r.pose] : []))];
+  const { content, costUsd } = await chat(
+    listenMomentsPrompt({
+      narrator: ctx.narrator,
+      paragraphs: ctx.paragraphs.map(clip),
+      characters: ctx.cast,
+      setting: ctx.setting,
+      intensity: ctx.intensity === "leve" && intimateAt.length ? "media" : ctx.intensity,
+      targets,
+      scene: intimateAt.length ? { start: Math.min(...intimateAt), end: Math.max(...intimateAt) } : null,
+      existing: [],
+      sampleParagraphs: 0,
+      usedPoses,
+      acts: ctx.sceneRow?.acts,
+    }),
+    { jsonSchema: listenMomentsSchema, maxTokens: 800 + 190 * targets.length, temperature: 0.5, model: ctx.textModel, disableThinking: true },
+  );
+  try {
+    return {
+      recipes: applyDescribedMoments(recipes, parseJsonLoose(content), { usedPoses, people: ctx.sceneRow?.participants?.length || undefined, preferredPoses: posesForActs(ctx.sceneRow?.acts) }),
+      costUsd,
+    };
+  } catch (e) {
+    throw new SpentError(publicErrorMessage(e, "Resposta da IA inválida."), costUsd);
+  }
+}
+
+export type Rendered = { image: { base64: string; mime: string }; model: string; fallbackReason?: string; costUsd: number };
+
+/**
+ * Gera a imagem da receita pelo mesmo caminho da geração original (cena: generateSceneImage; íntima:
+ * generateIntimateImage, com avatares só se TODOS os participantes têm 21+ e a referência de pose do ato). Enquadramento
+ * novo (`salt`); a instrução do admin entra sanitizada no fim do prompt, abaixo das regras de segurança. Lança
+ * SceneImageError/IntimateImageError (com o custo gasto) se os dois modelos falharem.
+ */
+export async function renderRecipe(ctx: RegenContext, recipe: ImageRecipe, o: { instruction: string; salt: number }): Promise<Rendered> {
+  const shotNo = regenShotIndex(recipe.order, o.salt);
+  if (recipe.intimate) {
+    const participants = ctx.sceneRow?.participants ?? [];
+    const people = ctx.cast.filter((c) => !participants.length || participants.includes(c.name));
+    const subjects = (people.length ? people : ctx.cast).map((c) => ({ name: c.name, age: c.age, visual: c.visual }));
+    // Avatar só como base se todos têm idade conhecida >= 21; senão a imagem sai do zero (regra da geração).
+    const avatars = qwenAgeAllowed(subjects) ? await ctx.avatars(subjects.map((s) => s.name)) : null;
+    const act = recipe.act ?? actForPose(ctx.sceneRow?.acts, recipe.pose) ?? (recipe.kind === "intimate_image" ? ctx.sceneRow?.acts?.[0] : undefined);
+    const poseReference = avatars ? await drawActReferenceImage(ctx.refPaths, act) : null;
+    const r = await generateIntimateImage({
+      scene: recipe.description,
+      pose: poseDescription(recipe.pose),
+      setting: ctx.setting,
+      subjects,
+      avatars,
+      poseReference,
+      format: recipe.format,
+      palette: ctx.palette,
+      mood: recipe.mood,
+      shot: compositionFor(shotNo, "intimate", ctx.seed),
+      ...(o.instruction ? { request: o.instruction } : {}),
+    });
+    return { image: r.image, model: r.model, ...(r.fallbackReason ? { fallbackReason: r.fallbackReason } : {}), costUsd: r.costUsd };
+  }
+  // Quem aparece, a roupa e o lugar/hora vêm da passagem (a receita + o trecho ao redor).
+  const passage = ctx.paragraphs.slice(Math.max(0, recipe.paragraph - 1), recipe.paragraph + 2).join("\n");
+  const look = buildSceneLook({ characters: recipe.characters, outfit: recipe.outfit, place: recipe.place, props: recipe.props, mood_light: recipe.mood }, ctx.cast, passage, ctx.narrator);
+  const prompt = sceneImagePrompt(
+    `${sanitizeIntimateScene(recipe.description)}${recipe.converted ? CONVERTED_SCENE_SUFFIX : ""}`,
+    { characters: ctx.cast, setting: ctx.setting, art_direction: ctx.palette },
+    recipe.format,
+    { ...look, shot: compositionFor(shotNo, "scene", ctx.seed), ...(o.instruction ? { request: o.instruction } : {}) },
+  );
+  const r = await generateSceneImage(prompt, { aspect: recipe.format === "wide" ? "16:9" : "1:1" });
+  return { image: r.image, model: r.model, ...(r.fallbackReason ? { fallbackReason: r.fallbackReason } : {}), costUsd: r.costUsd };
+}
+
+/** Falha ao guardar a imagem nova (a antiga continua). */
+export class RegenFileError extends Error {}
+
+/**
+ * Sobe o arquivo novo, aponta o MESMO `story_assets` para ele e só então apaga o antigo: o `assetId` e a posição ficam,
+ * e qualquer falha deixa a imagem como estava (o arquivo novo recém-enviado é removido). Devolve o caminho novo.
+ */
+export async function swapAssetFile(db: DbRunner, storyId: string, recipe: ImageRecipe, image: { base64: string; mime: string }, opts: { exclusive?: boolean } = {}): Promise<string> {
+  const media = storage(MEDIA_BUCKET);
+  const prefix = recipe.kind === "listen_image" ? "ouvir-" : recipe.kind === "intimate_image" ? "intima-" : "";
+  const path = `${storyId}/${prefix}${randomUUID()}.${imageExt(image.mime)}`;
+  const { error } = await media.upload(path, Buffer.from(image.base64, "base64"), { contentType: image.mime });
+  if (error) throw new RegenFileError("Falha ao salvar a nova imagem.");
+  let previous: string | undefined;
+  let busy: string | null = null;
+  try {
+    previous = await db(async (tx) => {
+      if (opts.exclusive) {
+        // Imagem avulsa: serializa com a criação de jobs de imagens desta história (mesma trava) e confere de novo, já com
+        // a trava, que nenhum job de imagens abriu durante a geração. Se abriu, a nova imagem não entra.
+        await lockListenImages(tx, storyId);
+        const open = await runningListenImagesJob(tx, storyId);
+        if (open) {
+          busy = open.id;
+          return undefined;
+        }
+      }
+      const [row] = await tx.select({ path: story_assets.path }).from(story_assets).where(and(eq(story_assets.id, recipe.assetId), eq(story_assets.story_id, storyId))).limit(1);
+      if (!row) return undefined;
+      const updated = await tx.update(story_assets).set({ path }).where(and(eq(story_assets.id, recipe.assetId), eq(story_assets.story_id, storyId))).returning({ id: story_assets.id });
+      return updated.length ? row.path : undefined;
+    });
+  } catch (e) {
+    console.error("[regenerate-image] falha ao registrar a nova imagem:", pgErrorMessage(e));
+  }
+  if (previous === undefined) {
+    await removeQuietly(media, [path]);
+    if (busy) throw new ListenImagesBusyError(busy);
+    throw new RegenFileError("Falha ao registrar a nova imagem.");
+  }
+  if (previous !== path) await removeQuietly(media, [previous]);
+  return path;
+}
+
+/** Motivo da falha de uma imagem refeita em palavras simples (sem status, JSON nem nome de modelo). */
+function regenFailureReason(e: unknown): string {
+  return listenFailureReason(e) || (e instanceof RegenFileError ? e.message : "");
+}
+
+/** Cada imagem tem a própria linha de erro para o admin (pt-BR, segura). */
+export function regenerateErrorMessage(e: unknown): string {
+  if (e instanceof VeniceBlurredError || ((e instanceof IntimateImageError || e instanceof SceneImageError) && e.blurred)) return "A Venice devolveu a imagem borrada. Tente de novo ou reescreva a instrução.";
+  if ((e instanceof IntimateImageError || e instanceof SceneImageError) && e.kind === "blocked") return "A moderação da Venice bloqueou a imagem. Tente de novo ou reescreva a instrução.";
+  return publicErrorMessage(e instanceof SceneImageError || e instanceof IntimateImageError ? new Error(e.message) : e, "Não foi possível refazer a imagem.");
+}
+
+export type RegenerateOneResult = { ok: true; path: string; model: string; costUsd: number; described: boolean; fallbackReason?: string } | { ok: false; error: string; busyJobId?: string };
+
+/**
+ * Refaz UMA imagem (admin): o mesmo caminho da geração, enquadramento novo, instrução opcional (já validada). Troca o
+ * arquivo do mesmo `story_assets`. Sem rastro da geração, descreve o momento antes com uma chamada barata à IA de texto.
+ * Recusa se há uma geração de imagens do modo ouvir em andamento na história. Nenhuma transação fica aberta durante a
+ * Venice nem o S3. Erros em pt-BR.
+ */
+export async function regenerateOneImage(input: { storyId: string; assetId: string; userId: string; instruction: string }): Promise<RegenerateOneResult> {
+  const db = viewerDb(input.userId);
+  const found = await db(async (tx) => ({ base: await loadRegenBase(tx, input.storyId), running: await runningListenImagesJob(tx, input.storyId) }));
+  if (found.running) return { ok: false, error: new ListenImagesBusyError(found.running.id).message, busyJobId: found.running.id };
+  const recipe = found.base.recipes.find((r) => r.assetId.toLowerCase() === input.assetId.toLowerCase());
+  if (!recipe) return { ok: false, error: "Imagem não encontrada nesta história." };
+
+  try {
+    const [withBible] = await db((tx) =>
+      tx.select({ bible: generation_jobs.bible }).from(generation_jobs).where(and(eq(generation_jobs.story_id, input.storyId), isNotNull(generation_jobs.bible))).orderBy(desc(generation_jobs.created_at)).limit(1),
+    );
+    const pov = await db((tx) => storyPovSettings(tx, input.storyId));
+    const ctx = await loadRegenContext(db, input.storyId, (withBible?.bible as Bible | null) ?? null, pov, undefined, { paragraphs: found.base.paragraphs, recipes: [recipe] });
+    let spent = 0;
+    let ready = recipe;
+    if (!recipe.description) {
+      const described = await describeRegenRecipes(ctx, [recipe]);
+      spent += described.costUsd;
+      ready = described.recipes[0];
+    }
+    const salt = 1 + Math.floor(Math.random() * 997);
+    const rendered = await renderRecipe(ctx, ready, { instruction: input.instruction, salt });
+    const path = await swapAssetFile(db, input.storyId, ready, rendered.image, { exclusive: true });
+    return { ok: true, path, model: rendered.model, costUsd: spent + rendered.costUsd, described: !recipe.description, ...(rendered.fallbackReason ? { fallbackReason: rendered.fallbackReason } : {}) };
+  } catch (e) {
+    if (e instanceof ListenImagesBusyError) return { ok: false, error: e.message, busyJobId: e.jobId };
+    return { ok: false, error: regenerateErrorMessage(e) };
+  }
+}
+
+/**
+ * Passo `listen_images` de um job "refazer todas" (settings.regenerateImages). 1ª chamada: lê as imagens e as receitas e,
+ * se alguma não tem rastro da geração, descreve os momentos com a IA (uma chamada); grava o plano no passo. Chamadas
+ * seguintes: refaz as pendentes em lotes (LISTEN_BATCH, concorrência LISTEN_CONCURRENCY), trocando o arquivo de cada
+ * imagem assim que fica pronta (`generated[i]` = caminho novo). Falhou uma: o lote para, o progresso fica (as prontas já
+ * trocadas, as outras como estavam) e o custo gasto entra no job; "Tentar de novo" refaz só as pendentes, "Salvar as
+ * prontas e continuar"/"Pular" encerram o passo sem refazer o resto. Resultado final: `{ regenerated: true, redone, total,
+ * failed: 0, … }` (sem `count`: não são imagens novas).
+ */
+async function runRegenerateImages(db: DbRunner, bible: Bible | null, settings: GenerationSettings, storyId: string, step: Step): Promise<Executed> {
+  const instruction = settings.regenerateImages?.instruction ?? "";
+  const stored = isRegenProgress(step.result) ? step.result : null;
+
+  if (!stored) {
+    const base = await db((tx) => loadRegenBase(tx, storyId));
+    if (!base.recipes.length) throw new Error("Esta história ainda não tem imagens para refazer.");
+    const ctx = await loadRegenContext(db, storyId, bible, settings, settings.textModel, base);
+    const { recipes, costUsd } = await describeRegenRecipes(ctx, base.recipes);
+    const progress: RegenProgress = { regenerate: true, moments: recipes, generated: {}, generatedModels: {}, generatedFallbackReasons: {}, instruction, salt: 1 + Math.floor(Math.random() * 997) };
+    return { partial: true, result: progress, costUsd };
+  }
+
+  const progress = stored;
+  const base = await db((tx) => loadRegenBase(tx, storyId));
+  const ctx = await loadRegenContext(db, storyId, bible, settings, settings.textModel, { paragraphs: base.paragraphs, recipes: progress.moments });
+  const generated = { ...progress.generated };
+  const generatedModels = { ...progress.generatedModels };
+  const generatedFallbackReasons = { ...progress.generatedFallbackReasons };
+  const pending = progress.moments.map((_, i) => i).filter((i) => !generated[String(i)]);
+  const queue = pending.slice(0, LISTEN_BATCH);
+  let spentUsd = 0;
+  const failures: { index: number; error: unknown }[] = [];
+  const deadline = Date.now() + LISTEN_SOFT_BUDGET_MS;
+  const worker = async () => {
+    for (let i = queue.shift(); i !== undefined; i = queue.shift()) {
+      if (failures.length || Date.now() > deadline) return;
+      const recipe = progress.moments[i];
+      try {
+        const rendered = await renderRecipe(ctx, recipe, { instruction: progress.instruction, salt: progress.salt });
+        spentUsd += rendered.costUsd;
+        generated[String(i)] = await swapAssetFile(db, storyId, recipe, rendered.image);
+        generatedModels[String(i)] = rendered.model;
+        if (rendered.fallbackReason) generatedFallbackReasons[String(i)] = rendered.fallbackReason;
+      } catch (e) {
+        if (e instanceof IntimateImageError || e instanceof SceneImageError) spentUsd += e.costUsd;
+        failures.push({ index: i, error: e });
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(LISTEN_CONCURRENCY, queue.length) }, worker));
+
+  const next: RegenProgress = { ...progress, generated, generatedModels, generatedFallbackReasons };
+  if (failures.length) {
+    const first = failures[0].error;
+    console.error("[regenerate_images] falha ao refazer imagem:", first);
+    throw new SpentError(regenFailureMessage({ done: generatedListenIndices(next).length, total: progress.moments.length, failed: failures.length, reason: regenFailureReason(first) }), spentUsd, next);
+  }
+  if (progress.moments.some((_, i) => !generated[String(i)])) return { partial: true, result: next, costUsd: spentUsd };
+
+  const models = Object.values(generatedModels);
+  return {
+    result: {
+      regenerated: true,
+      redone: progress.moments.length,
+      total: progress.moments.length,
+      failed: 0,
+      intimate: progress.moments.filter((m) => m.intimate).length,
+      ...(progress.instruction ? { instruction: true } : {}),
+      models,
+      qwenFallbacks: Object.values(generatedFallbackReasons).filter((r) => r === "blurred" || r === "blocked" || r === "error").length,
+    },
+    costUsd: spentUsd,
   };
 }
 

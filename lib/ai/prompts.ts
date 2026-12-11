@@ -69,6 +69,12 @@ export type GenerationSettings = {
   musicOnly?: boolean;
   /** Geração só das imagens do modo ouvir de uma história existente (generateListenImages). */
   listenImagesOnly?: boolean;
+  /**
+   * Com `listenImagesOnly`: em vez de ACRESCENTAR imagens, REFAZ todas as imagens da história (modo ouvir, cena e íntimas)
+   * pelo mesmo caminho da geração, trocando o arquivo de cada `story_assets` (regenerateAllListenImages).
+   * `instruction` = pedido opcional do admin, comum a todas ("" = nenhum).
+   */
+  regenerateImages?: { instruction: string };
 };
 
 export type Bible = {
@@ -506,6 +512,11 @@ export type SceneLookInput = {
   mood?: string;
   /** Enquadramento/câmera desta imagem (compositionFor, lib/ai/art-direction.ts); vazio = sem direção de câmera. */
   shot?: string;
+  /**
+   * Pedido extra do admin ao refazer a imagem ("Refazer imagem"; já validado por checkEditInstruction). Entra sanitizado
+   * (nenhum termo explícito) no fim do prompt e nunca vale mais que as regras de segurança.
+   */
+  request?: string;
 };
 
 /**
@@ -528,6 +539,7 @@ export function sceneImagePrompt(
   const place = sanitizeIntimateScene(look.place ?? "");
   const props = sanitizeIntimateScene(look.props ?? "");
   const storySetting = sanitizeIntimateField(bible.setting ?? "");
+  const request = sanitizeIntimateScene((look.request ?? "").replace(/\s+/g, " ").trim()).slice(0, 500);
   return [
     format === "square"
       ? "Square editorial illustration for a romance story, 1:1 frame, the subject stays clear."
@@ -546,6 +558,7 @@ export function sceneImagePrompt(
     props ? `Concrete objects in the scene, painted with specific detail (from the story passage): ${props}.` : "",
     "Clothing, place and time of day follow the scene exactly; dress the characters as the place and occasion call for, never in generic casual clothes unless the scene says so.",
     `Scene: ${sanitizeIntimateScene(scene)}`,
+    request ? `Extra request from the editor for this image (apply it on top of the scene; the rules above always win): ${request}` : "",
   ]
     .filter(Boolean)
     .join("\n");

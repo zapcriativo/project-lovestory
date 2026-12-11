@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   INTIMATE_COMPOSITIONS,
   LEGACY_PALETTE,
+  NATURAL_NEGATIVE,
+  PORTRAIT_STYLE,
   SCENE_COMPOSITIONS,
   cleanMoodLight,
   cleanPalette,
@@ -32,11 +34,34 @@ const OLD_LOOK = /digital painting|cinematic lighting|warm points of light|wine,
 const WATERCOLOR = /watercolou?r|aquarel|textured cold-press paper|paper grain|pigment|\bwash(es)?\b|translucent/i;
 const RAIN = "rainy night, cold blues with a single amber lamp glow";
 
-describe("estilo de desenho (sem aquarela)", () => {
+describe("estilo: ilustração pintada semi-realista, adulta (sem aquarela, sem desenho animado)", () => {
   const scene = sceneImagePrompt("two people at a crate", { characters: cast, setting: "Santos", art_direction: SANTOS });
-  it("cena: pintura digital, pinceladas expressivas, luz cinematográfica; nada de aquarela", () => {
-    for (const re of [/Digital painting look/, /delicate expressive brushwork/, /refined details/, /Cinematic lighting, soft shadows/]) expect(scene).toMatch(re);
+  it("cena: pintura digital semi-realista, proporções e rosto adultos realistas, pinceladas visíveis, luz cinematográfica; nada de aquarela", () => {
+    for (const re of [/Semi-realistic digital painting/, /mature romance book-cover illustration/, /realistic adult proportions and facial anatomy/, /natural expressions/, /visible painterly brushwork/, /Cinematic lighting, soft shadows/]) expect(scene).toMatch(re);
+    expect(scene).toMatch(/never photographic/);
+    expect(scene).toMatch(/adult faces with mature features/);
     expect(scene).not.toMatch(WATERCOLOR);
+  });
+  it("o positivo não cita desenho animado (o modelo não entende negação): isso vai só no negative prompt", () => {
+    for (const p of [scene, buildCoverPrompt({ title: "T", brief: "b", tags: [] }), buildPortraitPrompt({ kind: "individual", name: "Lia", age: 29, visual: "curly hair" }), buildIntimatePrompt({ scene: "x", subjects: [] })]) {
+      expect(p).not.toMatch(/cartoon|pixar|disney|anime|chibi|children's book/i);
+    }
+  });
+  it("negative prompts barram desenho animado, livro infantil e rosto fofo (capa/avatar/cena e íntimas), sem perder o 'never photographic'", () => {
+    for (const negative of [COVER_NEGATIVE_PROMPT, NATURAL_NEGATIVE, INTIMATE_NEGATIVE_PROMPT]) {
+      for (const term of ["cartoon", "animated movie style", "3d animation", "pixar", "disney", "anime", "manga", "chibi", "children's book illustration", "storybook", "cute big eyes", "childlike face", "round baby face", "exaggerated features", "caricature", "flat cel shading", "doll-like"]) {
+        expect(negative, term).toContain(term);
+      }
+    }
+    // a edição não tem negative_prompt: a frase "Avoid" leva o equivalente
+    expect(buildIntimateEditPrompt({ scene: "x", subjects: [] })).toMatch(/Avoid:[^.]*cartoon/);
+    expect(buildIntimateEditPrompt({ scene: "x", subjects: [] })).toMatch(/never photographic/);
+  });
+  it("avatares seguem a mesma direção: rosto adulto realista, nunca fofo", () => {
+    const portrait = buildPortraitPrompt({ kind: "individual", name: "Lia", age: 29, visual: "curly hair" });
+    expect(portrait).toContain(PORTRAIT_STYLE);
+    expect(PORTRAIT_STYLE).toMatch(/Semi-realistic digital painting/);
+    expect(PORTRAIT_STYLE).toMatch(/clearly adult facial structure/);
   });
   it("vale para 16:9, 1:1, capa, avatar e íntimas (geração e edição); nenhuma menção a aquarela", () => {
     const prompts = [
@@ -51,9 +76,9 @@ describe("estilo de desenho (sem aquarela)", () => {
       INTIMATE_ART_STYLE,
     ];
     for (const p of prompts) expect(p).not.toMatch(WATERCOLOR);
-    expect(sceneImagePrompt("x", { characters: cast, setting: "" }, "square")).toMatch(/Digital painting look/);
-    expect(buildCoverPrompt({ title: "T", brief: "b", tags: [] })).toMatch(/Digital painting look, delicate expressive brushwork/);
-    expect(buildPortraitPrompt({ kind: "individual", name: "Lia", age: 29, visual: "curly hair" })).toMatch(/Digital painting look/);
+    expect(sceneImagePrompt("x", { characters: cast, setting: "" }, "square")).toMatch(/Semi-realistic digital painting/);
+    expect(buildCoverPrompt({ title: "T", brief: "b", tags: [] })).toMatch(/Semi-realistic digital painting in the style of a mature romance book-cover illustration/);
+    expect(buildPortraitPrompt({ kind: "individual", name: "Lia", age: 29, visual: "curly hair" })).toMatch(/Semi-realistic digital painting/);
     expect(buildIntimatePrompt({ scene: "x", subjects: [] })).toMatch(/digital painting/i);
   });
   it("capa: sem texto escrito na imagem, no prompt e no negativo", () => {

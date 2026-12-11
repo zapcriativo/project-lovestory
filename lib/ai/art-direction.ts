@@ -1,7 +1,9 @@
 // Direção de arte das ilustrações (capa, cena, modo ouvir, avatares e íntimas). Regras puras, sem servidor.
 //
-// Decisão de produto (dez/2026): o estilo é o de DESENHO de antes (ilustração digital, pinceladas expressivas, luz
-// cinematográfica). Pontos mantidos da última revisão de direção de arte:
+// Decisão de produto (dez/2026): o estilo é de ILUSTRAÇÃO PINTADA semi-realista, com gente adulta de rosto e proporções
+// realistas (capa de romance maduro / concept art cinematográfica: pinceladas visíveis, luz dramática, pele com textura).
+// Nunca foto, e nunca desenho animado / livro infantil (olhos grandes, rosto liso e fofo, proporções de cartoon): o
+// estilo anterior, de "desenho", saía caricato em parte das imagens e foi ajustado. Pontos mantidos da revisão anterior:
 //  - a PALETA-BASE da história (derivada do lugar e do clima na bíblia, gravada em `stories.art_direction` e
 //    reaproveitável nas partes de uma série); histórias antigas, sem paleta, caem na paleta antiga (LEGACY_PALETTE);
 //  - o AJUSTE DE COR E LUZ POR CENA (`mood_light`): cada imagem recebe a hora, a luz e a cor dominante do seu momento,
@@ -13,21 +15,19 @@
 // ficam em intimate-prompt.ts e em SAFETY_RULES, e nada daqui as enfraquece.
 
 import { sanitizeIntimateField, sanitizeIntimateScene } from "@/lib/venice/intimate-prompt";
+import { ADULT_FACES, CARTOON_NEGATIVE, SEMI_REALISTIC_LOOK } from "@/lib/ai/style-terms";
 
-/** Estilo: ilustração digital pintada, expressiva, nunca fotográfica. */
-export const DRAWN_STYLE =
-  "Digital painting look, delicate expressive brushwork, refined details, editorial painterly illustration, never photographic.";
+/** Estilo: ilustração pintada semi-realista, de adultos de aparência real, nunca fotográfica. */
+export const DRAWN_STYLE = `${SEMI_REALISTIC_LOOK}. A painted illustration, never photographic.`;
 
 /** Luz padrão das cenas (a cor e a hora vêm da paleta e do `mood_light`). */
 export const CINEMATIC_LIGHT = "Cinematic lighting, soft shadows.";
 
 /** Imperfeição natural: contra o aspecto plástico/liso de "render". */
-export const NATURAL_IMPERFECTION =
-  "Natural imperfection: skin with real texture and uneven tone, no plastic, waxy or airbrushed smoothness, natural hands and individual, slightly asymmetrical faces, no render-like sheen, no studio gloss.";
+export const NATURAL_IMPERFECTION = `Natural imperfection: skin with real texture and uneven tone, no plastic, waxy or airbrushed smoothness, ${ADULT_FACES}, no render-like sheen, no studio gloss.`;
 
-/** Termos para o negative prompt (capa, cena e modo ouvir; as íntimas usam INTIMATE_NEGATIVE_PROMPT, que também os leva). */
-export const NATURAL_NEGATIVE =
-  "plastic skin, waxy skin, airbrushed, overly smooth, glossy render, cgi, 3d render, oversaturated, generic stock illustration";
+/** Termos para o negative prompt (capa, avatares, cena e modo ouvir; as íntimas usam INTIMATE_NEGATIVE_PROMPT, que também barra o aspecto de desenho animado). */
+export const NATURAL_NEGATIVE = `plastic skin, waxy skin, airbrushed, overly smooth, glossy render, cgi, 3d render, oversaturated, generic stock illustration, ${CARTOON_NEGATIVE}`;
 
 /** Paleta antiga (vinho/ameixa/âmbar): só para histórias já publicadas, que não têm paleta própria. */
 export const LEGACY_PALETTE = "deep warm tones: wine, plum, burnt rose, amber and lilac";
@@ -116,5 +116,8 @@ export function compositionSentence(shot?: string | null): string {
   return text ? `Composition and camera for this image: ${text}. Do not default to a centered, symmetrical couple.` : "";
 }
 
-/** Direção de arte curta para o prompt dos avatares (mesma linguagem das cenas e das íntimas, fundo liso). */
-export const PORTRAIT_STYLE = `${DRAWN_STYLE} ${NATURAL_IMPERFECTION}`;
+/**
+ * Direção de arte curta para o prompt dos avatares (mesma linguagem das cenas e das íntimas, fundo liso). Os avatares
+ * alimentam as imagens íntimas por edição: o rosto precisa ser o de um adulto real (sem traço fofo/de desenho animado).
+ */
+export const PORTRAIT_STYLE = `${DRAWN_STYLE} ${NATURAL_IMPERFECTION} Realistic, clearly adult facial structure, never a cute or childlike face.`;

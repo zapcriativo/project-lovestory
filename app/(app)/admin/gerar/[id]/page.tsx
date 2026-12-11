@@ -72,6 +72,15 @@ function stepNote(kind: string, result: unknown, intensity: GenerationSettings["
   if (typeof r.skipped === "string" && r.skipped) return r.skipped;
   if (kind === "ambient_plan") return ambientPlanNote(result);
   if (kind === "ambient") return ambientDoneNote(result);
+  if (kind === "listen_images" && (r as { regenerated?: unknown }).regenerated === true) {
+    // "Refazer todas": o resultado não tem `count` (não são imagens novas), só redone/total/failed.
+    const g = result as { redone?: unknown; total?: unknown; failed?: unknown };
+    const redone = typeof g.redone === "number" ? g.redone : 0;
+    const total = typeof g.total === "number" ? g.total : redone;
+    const missing = typeof g.failed === "number" ? g.failed : 0;
+    const base = `${redone} ${redone === 1 ? "imagem refeita" : "imagens refeitas"}${total !== redone ? ` de ${total}` : ""}`;
+    return missing > 0 ? `${base}; ${missing === 1 ? "1 falhou e continua" : `${missing} falharam e continuam`} como estava${missing === 1 ? "" : "m"}.` : `${base}.`;
+  }
   if (kind === "listen_images" && typeof r.count === "number") {
     const missing = typeof r.failed === "number" ? r.failed : 0;
     // Total no modo ouvir (o mesmo número do painel da história): cena e íntimas do texto + extras. Resultado antigo não tem.

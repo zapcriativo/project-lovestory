@@ -18,4 +18,4 @@ export const CARTOON_NEGATIVE =
   "cartoon, animated movie style, 3d animation, pixar style, disney style, anime, manga, chibi, children's book illustration, storybook illustration, cute big eyes, childlike face, round baby face, exaggerated features, caricature, flat cel shading, doll-like";
 
 /** Frase "Avoid" curta para os endpoints de edição (sem negative_prompt). */
-export const CARTOON_AVOID = "cartoon, 3d animation, anime, children's book style, cute big eyes, caricature, doll-like faces";
+export const CARTOON_AVOID = "cartoon, anime, caricature";

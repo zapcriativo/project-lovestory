@@ -13,12 +13,16 @@
 // - cena consensual e afetuosa: nada de violência, amarras forçadas, coerção, inconsciência;
 // - foco artístico: sem close-up genital/pornográfico, sem penetração em primeiro plano, sem fluidos;
 // - nada de pessoas reais ou famosas.
+// Estilo (dez/2026): ilustração pintada semi-realista de adultos (nunca desenho animado/infantil nem foto): lib/ai/style-terms.ts.
+
+import { CARTOON_AVOID, CARTOON_NEGATIVE } from "@/lib/ai/style-terms";
 
 /**
  * Estilo padrão da imagem íntima: pintura digital erótica de livro de arte, pinceladas expressivas, luz quente e baixa.
  * Trocar o estilo = trocar esta constante (as regras de segurança ficam em INTIMATE_RULES).
  */
-const INTIMATE_NATURAL = "Skin with real texture and uneven tone, no plastic or airbrushed smoothness, natural hands and faces.";
+const INTIMATE_NATURAL =
+  "Skin with real texture and uneven tone, no plastic or airbrushed smoothness, natural hands and anatomy, individual adult faces with mature features and natural expressions.";
 
 /** Luz padrão da íntima (sem `mood_light` nem paleta própria): quente e baixa, no vinho/ameixa de antes. */
 const INTIMATE_DEFAULT_LIGHT = "Warm low light as the only light source: amber and honey glow on skin, deep wine, plum and burnt-rose shadows.";
@@ -38,7 +42,7 @@ function moodText(value?: string | null, max = 120): string {
 }
 
 export const INTIMATE_ART_STYLE = [
-  "Fine-art erotic digital painting, delicate expressive brushwork, refined details and soft shadows.",
+  "Fine-art erotic semi-realistic digital painting in the style of a mature erotic romance illustration and cinematic concept art: realistic adult proportions and facial anatomy, natural expressions, visible painterly brushwork, refined details and soft shadows.",
   INTIMATE_DEFAULT_LIGHT,
   "Sensual, romantic and intimate mood, like a page from an erotic art book — painterly, never photographic.",
   INTIMATE_NATURAL,
@@ -78,6 +82,7 @@ export const INTIMATE_NEGATIVE_PROMPT = [
   "violence, blood, bruises, restraints, ropes, handcuffs, choking, crying, fear, pain, unconscious, sleeping person, drunk, non-consensual",
   "celebrity, famous person, real person likeness",
   "text, letters, typography, watermark, logo, signature, deformed hands, extra fingers, extra limbs, distorted anatomy, blurry, low quality, photo, photorealistic, 3d render, anime, plastic skin, waxy skin, airbrushed, glossy render sheen, cgi",
+  CARTOON_NEGATIVE,
 ].join(", ");
 
 export type IntimateSubject = {
@@ -159,7 +164,19 @@ export type IntimatePromptInput = {
   mood?: string | null;
   /** Enquadramento desta imagem (compositionFor(i, "intimate")): só câmera/ângulo; o casal inteiro continua em quadro. */
   shot?: string | null;
+  /**
+   * Pedido extra do admin ao refazer a imagem (já validado por checkEditInstruction). Passa pelo sanitizador da cena e
+   * entra DEPOIS das regras: nunca vale mais que elas (21+, consentimento, sem close genital, sem fluidos).
+   */
+  request?: string | null;
 };
+
+/** Pedido do admin limpo (uma linha, até `max` caracteres, nenhum termo proibido). */
+function requestText(value?: string | null, max = 500): string {
+  if (!value) return "";
+  const text = sanitizeIntimateScene(String(value).replace(/\s+/g, " ").trim());
+  return clip(text, max);
+}
 
 /** Frase do enquadramento: só câmera e ângulo; a regra do casal inteiro em quadro sempre acompanha. */
 function shotSentence(shot?: string | null): string {
@@ -175,6 +192,7 @@ function shotSentence(shot?: string | null): string {
 export function buildIntimatePrompt(input: IntimatePromptInput, maxChars = Number.POSITIVE_INFINITY): string {
   const setting = input.setting ? sanitizeIntimateField(input.setting) : "";
   const poseFull = input.pose ? sanitizeIntimateScene(input.pose) : "";
+  const request = requestText(input.request);
   const scene =
     sanitizeIntimateScene(input.scene) ||
     "the nude couple entwined in bed by candlelight, foreheads touching, a hand resting on a bare hip, fingers in the other's hair, sheets around them";
@@ -193,6 +211,7 @@ export function buildIntimatePrompt(input: IntimatePromptInput, maxChars = Numbe
       place ? `Setting: ${place}.` : "",
       pose ? `Pose of the couple: ${pose}.` : "",
       moment ? `Moment: ${moment}` : "",
+      request ? `Extra request from the editor (adults only; the rules above always win): ${request}` : "",
     ]
       .filter(Boolean)
       .join("\n");
@@ -247,7 +266,7 @@ export const INTIMATE_EDIT_RULES =
  * também nunca é cortada (como as regras); o que sobra do limite vai para a posição, as personagens, o lugar e a cena.
  */
 export const INTIMATE_EDIT_AVOID =
-  "Avoid: minors, young-looking or childlike features, school settings or uniforms, blur, deformed hands, extra limbs, distorted anatomy, photo-realism, anime.";
+  `Avoid: minors, young-looking or childlike features, school settings or uniforms, blur, deformed hands, extra limbs, distorted anatomy, photo-realism, ${CARTOON_AVOID}.`;
 
 /**
  * Frase da imagem de referência de pose (desenho/manequim enviado pelo admin). `index` = número (1-based) dela na lista
@@ -257,7 +276,8 @@ export function poseReferenceSentence(index: number): string {
   return `Image ${index} is a pose reference only (a drawing or mannequin): copy ONLY how the bodies are arranged and positioned. Never copy its faces, bodies, skin, hair, clothing, background or style; identities come from the portraits.`;
 }
 
-const EDIT_STYLE = "Erotic fine-art digital painting, expressive brushwork, warm low light, sensual, painterly, never photographic, natural skin texture, no plastic smoothness.";
+const EDIT_STYLE =
+  "Erotic semi-realistic digital painting, realistic adult faces, warm low light, sensual, never photographic, natural skin, no plastic smoothness.";
 
 /**
  * Os avatares (imagens base da edição) são retratos sobre fundo liso/estúdio; sem isto o modelo devolvia o casal sobre
@@ -313,13 +333,14 @@ export function buildIntimateEditPrompt(input: IntimatePromptInput, maxChars: nu
   const environment = (max: number) =>
     hasSetting ? clip(setting, max) : sanitizedScene ? clip(`the place where this moment happens, fully furnished and lit: ${sanitizedScene}`, max) : clip(DEFAULT_EDIT_ENVIRONMENT, max);
 
+  const requestFull = requestText(input.request);
   const shotLine = shotSentence(input.shot ? clip(input.shot, 120) : "");
   const paletteOwn = paletteText(input.palette, 120);
   const moodOwn = moodText(input.mood, 120);
   const paletteLine = [paletteOwn ? `Base palette: ${paletteOwn}.` : "", moodOwn ? `For this moment shift the colors and light to: ${moodOwn}.` : ""].filter(Boolean).join(" ");
 
   // `extra`: 2 = enquadramento e paleta, 1 = só o enquadramento, 0 = nenhum (saem antes do que é essencial, no aperto do limite).
-  const lines = (budget: { env: number; visual: number; scene: number; pose: number; extra: number }) => {
+  const lines = (budget: { env: number; visual: number; scene: number; pose: number; extra: number; request?: number }) => {
     const pose = clip(poseFull, budget.pose);
     const env = environment(budget.env);
     const head = [intro, env ? `${INTIMATE_EDIT_BACKGROUND} ${env}.` : "", refLine, EDIT_STYLE, wide ? "Horizontal wide frame." : "Square frame.", budget.extra >= 1 ? shotLine : "", budget.extra >= 2 ? paletteLine : "", "Completely nude adult bodies."]
@@ -330,6 +351,7 @@ export function buildIntimateEditPrompt(input: IntimatePromptInput, maxChars: nu
       pose ? `Pose: ${pose}.` : "",
       subjects.length ? `${subjects.map((s) => `${s.name}: ${describeShort(s, budget.visual)}`).join("; ")}.` : "",
       budget.scene > 0 ? `Moment: ${clip(scene, budget.scene)}` : "",
+      requestFull && (budget.request ?? 0) > 0 ? `Extra request from the editor (adults only; the rules below always win): ${clip(requestFull, budget.request!)}` : "",
       tail,
     ]
       .filter(Boolean)
@@ -338,12 +360,12 @@ export function buildIntimateEditPrompt(input: IntimatePromptInput, maxChars: nu
 
   // Vai apertando o que é flexível (aparência, cena; a posição por último) até caber; o ambiente só encurta, e as regras ficam.
   for (const b of [
-    { env: 260, visual: 140, scene: 380, pose: 260, extra: 2 },
-    { env: 220, visual: 100, scene: 260, pose: 260, extra: 2 },
-    { env: 180, visual: 70, scene: 160, pose: 260, extra: 1 },
-    { env: 160, visual: 40, scene: 90, pose: 260, extra: 1 },
-    { env: 140, visual: 0, scene: 40, pose: 260, extra: 0 },
-    { env: 120, visual: 0, scene: 0, pose: 260, extra: 0 },
+    { env: 260, visual: 140, scene: 380, pose: 260, extra: 2, request: 240 },
+    { env: 220, visual: 100, scene: 260, pose: 260, extra: 2, request: 200 },
+    { env: 180, visual: 70, scene: 160, pose: 260, extra: 1, request: 160 },
+    { env: 160, visual: 40, scene: 90, pose: 260, extra: 1, request: 120 },
+    { env: 140, visual: 0, scene: 40, pose: 260, extra: 0, request: 80 },
+    { env: 120, visual: 0, scene: 0, pose: 260, extra: 0, request: 60 },
     { env: 120, visual: 0, scene: 0, pose: 160, extra: 0 },
     { env: 100, visual: 0, scene: 0, pose: 120, extra: 0 },
     { env: 70, visual: 0, scene: 0, pose: 80, extra: 0 },

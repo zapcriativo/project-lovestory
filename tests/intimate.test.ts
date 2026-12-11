@@ -297,7 +297,8 @@ describe("prompt da imagem íntima", () => {
 
   it("estilo padrão: pintura digital, pinceladas expressivas, luz quente e baixa; configurável", () => {
     expect(INTIMATE_ART_STYLE).toMatch(/digital painting/);
-    expect(INTIMATE_ART_STYLE).toMatch(/expressive brushwork/);
+    expect(INTIMATE_ART_STYLE).toMatch(/visible painterly brushwork/);
+    expect(INTIMATE_ART_STYLE).toMatch(/semi-realistic/);
     expect(INTIMATE_ART_STYLE).toMatch(/Warm low light/);
     const base = { scene: "the couple embraced", subjects: [] };
     expect(buildIntimatePrompt(base)).toContain(INTIMATE_ART_STYLE);

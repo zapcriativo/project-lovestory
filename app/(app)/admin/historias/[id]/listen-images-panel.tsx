@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, useTransition } from "react";
 import { generateListenImages, type ListenImagesEstimate } from "@/lib/actions/listen";
 import { listenTotalsText } from "@/lib/ai/listen";
 import { editListenImage } from "@/lib/actions/listen-image-edit";
+import { regenerateAllListenImages, regenerateListenImage, type RegenerateImagesEstimate } from "@/lib/actions/listen-regenerate";
 import type { AdminListenImage } from "@/lib/ai/edit-image";
 import type { ImageEditModel } from "@/lib/ai/edit-models";
 import { buttonStyles, cx, FormMessage, Icon, inputStyles } from "@/components/ui";
@@ -60,6 +61,7 @@ export function ListenImagesPanel({
   storyId,
   images,
   estimate,
+  regenEstimate,
   veniceEnabled,
   editModels,
 }: {
@@ -67,6 +69,8 @@ export function ListenImagesPanel({
   images: AdminListenImage[];
   editModels: ImageEditModel[];
   estimate: ListenImagesEstimate;
+  /** Estimativa de "Regenerar imagem" / "Regenerar todas" (custo por imagem, total e geração em andamento). */
+  regenEstimate: RegenerateImagesEstimate;
   /** Não usado (o total vem de `estimate`); mantido para não mudar quem chama. */
   generated?: number;
   veniceEnabled: boolean;
@@ -77,6 +81,8 @@ export function ListenImagesPanel({
   const [pending, start] = useTransition();
   const [viewing, setViewing] = useState<number | null>(null);
   const [editing, setEditing] = useState<AdminListenImage | null>(null);
+  const [regenAssetId, setRegenAssetId] = useState<string | null>(null);
+  const [regenAll, setRegenAll] = useState(false);
   const [overrides, setOverrides] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [modelId, setModelId] = useState(editModels[0]?.id ?? "");
@@ -95,6 +101,15 @@ export function ListenImagesPanel({
     } catch {}
   };
   const shown = images.map((img) => ({ ...img, url: overrides[img.assetId] ?? img.url }));
+  const regenRunningJobId = regenEstimate.ok ? regenEstimate.runningJobId : null;
+  const regenRunningAll = regenEstimate.ok && regenEstimate.runningRegenerate;
+  const unitById = new Map(regenEstimate.ok ? regenEstimate.images.map((i) => [i.assetId, i]) : []);
+  const regenImage = regenAssetId ? shown.find((i) => i.assetId === regenAssetId) : undefined;
+  const regenBlockedReason = !veniceEnabled
+    ? "A geração com IA está desativada (falta VENICE_API_KEY)."
+    : regenRunningJobId
+      ? "Há uma geração de imagens em andamento; aguarde terminar."
+      : null;
 
   const onConfirm = () =>
     start(async () => {
@@ -209,6 +224,42 @@ export function ListenImagesPanel({
           </label>
           <ModelSelect id="edit-model" models={editModels} value={modelId} onChange={chooseModel} />
         </div>
+        {shown.length > 0 && (
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setNotice(null);
+                  setRegenAll(true);
+                }}
+                disabled={!regenEstimate.ok || regenEstimate.count === 0 || !!regenBlockedReason}
+                title={regenBlockedReason ?? undefined}
+                className={cx(buttonStyles.outline, "max-md:min-h-11")}
+              >
+                <Icon name="refresh" className="size-4" /> Regenerar todas as imagens
+              </button>
+              {regenEstimate.ok && regenEstimate.count > 0 && (
+                <span className="text-xs text-muted">
+                  Custo estimado: <strong className="text-cream">~US$ {usd(regenEstimate.totalUsd)}</strong> para {regenEstimate.count}{" "}
+                  {regenEstimate.count === 1 ? "imagem" : "imagens"}
+                </span>
+              )}
+            </div>
+            {regenRunningJobId ? (
+              <p className="flex flex-wrap items-center gap-2 text-sm text-amber">
+                <Icon name="clock" className="size-4" />
+                {regenRunningAll ? "Já existe uma regeneração de imagens em andamento." : "Já existe uma geração de imagens em andamento."}
+                <Link href={`/admin/gerar/${regenRunningJobId}`} className="font-semibold underline-offset-2 hover:underline">
+                  Acompanhar
+                </Link>
+              </p>
+            ) : !veniceEnabled ? (
+              <p className="text-xs text-amber">Configure VENICE_API_KEY no .env.local para regenerar imagens com IA.</p>
+            ) : null}
+            {!regenEstimate.ok && <FormMessage error={regenEstimate.error} />}
+          </div>
+        )}
         <div aria-live="polite">{notice && <FormMessage success={notice} />}</div>
         {shown.length === 0 ? (
           <p className="text-sm text-muted">Nenhuma imagem gerada ainda.</p>
@@ -235,9 +286,21 @@ export function ListenImagesPanel({
                     setEditing(img);
                   }}
                   disabled={editModels.length === 0}
-                  className={cx(buttonStyles.outline, "w-full !px-3 !py-1.5 text-sm")}
+                  className={cx(buttonStyles.outline, "w-full !px-3 !py-1.5 text-sm max-md:min-h-11")}
                 >
                   Editar imagem
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNotice(null);
+                    setRegenAssetId(img.assetId);
+                  }}
+                  disabled={!!regenBlockedReason}
+                  title={regenBlockedReason ?? undefined}
+                  className={cx(buttonStyles.ghost, "w-full !px-2 !py-1.5 text-sm ring-1 ring-line/60 max-md:min-h-11")}
+                >
+                  Regenerar imagem
                 </button>
               </li>
             ))}
@@ -260,6 +323,29 @@ export function ListenImagesPanel({
             setEditing(null);
             router.refresh();
           }}
+        />
+      )}
+      {regenImage && (
+        <RegenerateImageDialog
+          storyId={storyId}
+          image={regenImage}
+          unit={unitById.get(regenImage.assetId)}
+          onClose={() => setRegenAssetId(null)}
+          onDone={(url, described) => {
+            setOverrides((o) => ({ ...o, [regenImage.assetId]: url }));
+            setNotice(`Imagem regenerada. A anterior foi substituída.${described ? " A IA descreveu o momento antes de gerar." : ""}`);
+            setRegenAssetId(null);
+            router.refresh();
+          }}
+        />
+      )}
+      {regenAll && regenEstimate.ok && (
+        <RegenerateAllDialog
+          storyId={storyId}
+          estimate={regenEstimate}
+          onClose={() => setRegenAll(false)}
+          onStarted={(jobId) => router.push(`/admin/gerar/${jobId}`)}
+          onStale={() => router.refresh()}
         />
       )}
     </section>
@@ -493,6 +579,294 @@ function EditImageDialog({
           </button>
           <button type="submit" disabled={pending || blocked || trimmed.length < 1} aria-busy={pending} className={buttonStyles.primary}>
             {pending ? "Gerando…" : "Editar imagem"}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
+const dialogClass =
+  "m-auto max-h-dvh w-[min(94vw,36rem)] max-w-none overflow-y-auto rounded-2xl border border-line/60 bg-night p-0 text-cream shadow-2xl shadow-black/70 backdrop:bg-black/80 max-md:m-0 max-md:h-dvh max-md:w-dvw max-md:rounded-none max-md:border-0";
+
+const MAX_INSTRUCTION = 500;
+
+/** Campo opcional de instruções (até 500 caracteres, com contador). */
+function InstructionField({
+  id,
+  label,
+  placeholder,
+  value,
+  onChange,
+  disabled,
+}: {
+  id: string;
+  label: string;
+  placeholder: string;
+  value: string;
+  onChange: (v: string) => void;
+  disabled: boolean;
+}) {
+  return (
+    <div className="space-y-1.5">
+      <label htmlFor={id} className="text-sm font-medium text-cream">
+        {label}
+      </label>
+      <textarea
+        id={id}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        maxLength={MAX_INSTRUCTION}
+        rows={3}
+        disabled={disabled}
+        placeholder={placeholder}
+        className={inputStyles}
+      />
+      <span className="block text-right text-xs text-muted" aria-live="off">
+        {value.length}/{MAX_INSTRUCTION}
+      </span>
+    </div>
+  );
+}
+
+/** Modal "Regenerar imagem": refaz UMA imagem do zero (a atual é substituída). Não fecha enquanto gera. */
+function RegenerateImageDialog({
+  storyId,
+  image,
+  unit,
+  onClose,
+  onDone,
+}: {
+  storyId: string;
+  image: AdminListenImage;
+  unit: { unitUsd: number; needsDescription: boolean } | undefined;
+  onClose: () => void;
+  onDone: (url: string, described: boolean) => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [runningJobId, setRunningJobId] = useState<string | null>(null);
+  const [pending, start] = useTransition();
+
+  useEffect(() => {
+    ref.current?.showModal();
+  }, []);
+
+  const submit = () =>
+    start(async () => {
+      setError(null);
+      setRunningJobId(null);
+      try {
+        const result = await regenerateListenImage(storyId, image.assetId, text.trim() || undefined);
+        if (result.ok) onDone(result.url, result.described);
+        else {
+          setError(result.error);
+          setRunningJobId(result.runningJobId ?? null);
+        }
+      } catch {
+        setError("Não foi possível regenerar agora. Tente de novo.");
+      }
+    });
+
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby="regen-image-title"
+      onClose={onClose}
+      // Esc (cancel) e clique no fundo não fecham durante a geração.
+      onCancel={(e) => pending && e.preventDefault()}
+      onClick={(e) => e.target === e.currentTarget && !pending && ref.current?.close()}
+      className={dialogClass}
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!pending) submit();
+        }}
+        className="space-y-4 p-5"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <h3 id="regen-image-title" className="font-serif text-xl text-cream">
+            Regenerar imagem
+          </h3>
+          <button type="button" onClick={() => ref.current?.close()} disabled={pending} aria-label="Fechar" className={iconBtn}>
+            <Icon name="x" className="size-5" />
+          </button>
+        </div>
+
+        <p className="text-sm text-muted">A IA gera esta imagem de novo, do zero, a partir do trecho abaixo. A imagem atual será substituída.</p>
+
+        <blockquote className="max-h-32 overflow-y-auto rounded-lg border-l-2 border-rose/60 bg-plum/70 px-3 py-2 text-sm italic text-cream/90">
+          {image.contextText || "(sem trecho)"}
+        </blockquote>
+
+        <div className="mx-auto aspect-square w-full max-w-40 overflow-hidden rounded-lg bg-wine ring-1 ring-line/60">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={image.url} alt="Imagem atual" className="size-full object-cover" />
+        </div>
+
+        <InstructionField
+          id="regen-image-instruction"
+          label="Instruções (opcional)"
+          placeholder="Ex.: mais realista, luz mais quente"
+          value={text}
+          onChange={setText}
+          disabled={pending}
+        />
+
+        {image.intimate && <p className="text-xs text-muted">Imagem íntima: valem as mesmas regras de segurança da geração (só adultos).</p>}
+        {unit?.needsDescription && (
+          <p className="text-xs text-amber">Esta imagem não tem o registro da geração; a IA vai descrever o momento antes (custo um pouco maior).</p>
+        )}
+
+        <p className="text-sm text-cream">
+          {unit ? (
+            <>
+              Custo estimado: <strong className="whitespace-nowrap">~US$ {usd(unit.unitUsd)}</strong> na Venice.
+            </>
+          ) : (
+            "Custo conforme o modelo da imagem."
+          )}
+        </p>
+
+        <div aria-live="polite">
+          {error && (
+            <div className="space-y-1.5">
+              <FormMessage error={error} />
+              {runningJobId && (
+                <Link href={`/admin/gerar/${runningJobId}`} className="text-sm font-semibold text-amber underline-offset-2 hover:underline">
+                  Acompanhar a geração em andamento
+                </Link>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap justify-end gap-2">
+          <button type="button" onClick={() => ref.current?.close()} disabled={pending} className={buttonStyles.ghost}>
+            Cancelar
+          </button>
+          <button type="submit" disabled={pending} aria-busy={pending} className={buttonStyles.primary}>
+            {pending ? "Gerando…" : "Confirmar e regenerar"}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
+/** Modal "Regenerar todas": instruções comuns + confirmação do custo; ao confirmar, segue para o acompanhamento do job. */
+function RegenerateAllDialog({
+  storyId,
+  estimate,
+  onClose,
+  onStarted,
+  onStale,
+}: {
+  storyId: string;
+  estimate: Extract<RegenerateImagesEstimate, { ok: true }>;
+  onClose: () => void;
+  onStarted: (jobId: string) => void;
+  /** O custo mudou: recarrega a estimativa (o valor novo aparece aqui e pede nova confirmação). */
+  onStale: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [runningJobId, setRunningJobId] = useState<string | null>(null);
+  const [pending, start] = useTransition();
+  const n = estimate.count;
+
+  useEffect(() => {
+    ref.current?.showModal();
+  }, []);
+
+  const submit = () =>
+    start(async () => {
+      setError(null);
+      setRunningJobId(null);
+      try {
+        const result = await regenerateAllListenImages(storyId, text.trim(), estimate.totalUsd);
+        if (result.ok) {
+          onStarted(result.jobId);
+          return;
+        }
+        setRunningJobId(result.runningJobId ?? null);
+        if (result.error.startsWith("O custo mudou")) {
+          setError(`${result.error} O valor foi atualizado acima.`);
+          onStale();
+        } else setError(result.error);
+      } catch {
+        setError("Não foi possível iniciar agora. Tente de novo.");
+      }
+    });
+
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby="regen-all-title"
+      onClose={onClose}
+      onCancel={(e) => pending && e.preventDefault()}
+      onClick={(e) => e.target === e.currentTarget && !pending && ref.current?.close()}
+      className={dialogClass}
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!pending && n > 0) submit();
+        }}
+        className="space-y-4 p-5"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <h3 id="regen-all-title" className="font-serif text-xl text-cream">
+            Regenerar todas as imagens
+          </h3>
+          <button type="button" onClick={() => ref.current?.close()} disabled={pending} aria-label="Fechar" className={iconBtn}>
+            <Icon name="x" className="size-5" />
+          </button>
+        </div>
+
+        <InstructionField
+          id="regen-all-instruction"
+          label="Instruções para todas as imagens (opcional)"
+          placeholder="Ex.: mais realista, rostos adultos, luz mais quente"
+          value={text}
+          onChange={setText}
+          disabled={pending}
+        />
+
+        <div role="group" aria-labelledby="regen-all-confirm" className="space-y-2 rounded-lg border border-amber/40 bg-wine/60 p-4">
+          <p id="regen-all-confirm" className="text-sm text-cream">
+            Regenerar {n} {n === 1 ? "imagem" : "imagens"} por <strong className="whitespace-nowrap">~US$ {usd(estimate.totalUsd)}</strong>?
+          </p>
+          <p className="text-xs text-muted">
+            O valor é uma estimativa: pode ser maior se alguma imagem usar o modelo de reserva.
+            {estimate.withoutTrace > 0 &&
+              ` ${estimate.withoutTrace === 1 ? "1 imagem não tem" : `${estimate.withoutTrace} imagens não têm`} o registro da geração; a IA descreve o momento antes (já incluído no valor).`}{" "}
+            As imagens atuais são substituídas conforme ficam prontas; as que falharem continuam como estavam. Você acompanha o andamento na tela seguinte.
+          </p>
+        </div>
+
+        <div aria-live="polite">
+          {error && (
+            <div className="space-y-1.5">
+              <FormMessage error={error} />
+              {runningJobId && (
+                <Link href={`/admin/gerar/${runningJobId}`} className="text-sm font-semibold text-amber underline-offset-2 hover:underline">
+                  Acompanhar a geração em andamento
+                </Link>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap justify-end gap-2">
+          <button type="button" onClick={() => ref.current?.close()} disabled={pending} className={buttonStyles.ghost}>
+            Cancelar
+          </button>
+          <button type="submit" disabled={pending || n === 0} aria-busy={pending} className={buttonStyles.primary}>
+            {pending ? "Iniciando…" : "Confirmar e regenerar"}
           </button>
         </div>
       </form>

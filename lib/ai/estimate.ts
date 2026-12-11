@@ -263,6 +263,28 @@ export function listenImagesCostUsd(o: { count: number; intimateCount?: number }
 }
 
 /**
+ * US$ de refazer UMA imagem do modo ouvir (gerar de novo pelo mesmo caminho): a de cena (1 geração no Seedream mais barato)
+ * ou a íntima (edição a partir dos avatares, ~US$ 0,05). O Qwen (2ª opção) só entra no custo real. Só referência.
+ */
+export function regenerateImageUnitCostUsd(intimate: boolean, models: EstimateModels = {}) {
+  return intimate ? intimateUnitCost(models, 1) : imageCostUsd(models.sceneImage ?? DEFAULT_SCENE_IMAGE_MODEL, 1);
+}
+
+/** US$ da chamada de texto que descreve as imagens sem rastro da geração (uma só, para todas). */
+export const REGENERATE_DESCRIBE_USD = PRICES.listenMoments;
+
+/**
+ * Custo de refazer `scene` imagens de cena e `intimate` íntimas; `describe` = alguma imagem não tem rastro da geração e
+ * precisa de uma chamada à IA de texto para descrever o momento. 0 imagens = 0.
+ */
+export function regenerateImagesCostUsd(o: { scene: number; intimate: number; describe?: boolean }, models: EstimateModels = {}) {
+  const scene = Math.max(0, o.scene);
+  const intimate = Math.max(0, o.intimate);
+  if (!(scene + intimate > 0)) return 0;
+  return (o.describe ? REGENERATE_DESCRIBE_USD : 0) + imageCostUsd(models.sceneImage ?? DEFAULT_SCENE_IMAGE_MODEL, scene) + intimateUnitCost(models, intimate);
+}
+
+/**
  * Todas as intensidades (leve, média, intensa) ganham imagem íntima do casal e efeitos na narração dos
  * trechos íntimos (desde dez/2026 a leve também). Intensidade desconhecida: não.
  */

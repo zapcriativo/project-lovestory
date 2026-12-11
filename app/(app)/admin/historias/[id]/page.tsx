@@ -13,6 +13,7 @@ import { musicCostUsd } from "@/lib/ai/music";
 import { voiceLabel } from "@/lib/ai/voices";
 import { estimateRenarration, getStoryVoices } from "@/lib/actions/voices";
 import { estimateListenImages } from "@/lib/actions/listen";
+import { estimateRegenerateListenImages } from "@/lib/actions/listen-regenerate";
 import { estimateAmbient } from "@/lib/actions/ambient";
 import { StoryCover } from "@/components/story-cover";
 import { buttonStyles, FormMessage, Icon } from "@/components/ui";
@@ -53,7 +54,7 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
   const [{ id }, sp] = await Promise.all([params, searchParams]);
   if (!z.uuid().safeParse(id).success) notFound();
 
-  const [data, tags, characters, categories, allSeries, allWindows, voices, renarration, listenEstimate, listenImages, editModels, ambient, ambientEstimate, allLanguages] = await Promise.all([
+  const [data, tags, characters, categories, allSeries, allWindows, voices, renarration, listenEstimate, regenEstimate, listenImages, editModels, ambient, ambientEstimate, allLanguages] = await Promise.all([
     getAdminStory(id),
     getTags(),
     getAdminCharacters(),
@@ -63,6 +64,7 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
     getStoryVoices(id),
     estimateRenarration(id),
     estimateListenImages(id),
+    estimateRegenerateListenImages(id),
     getListenImagesForAdmin(id),
     getImageEditModelsForAdmin(),
     getAmbientForAdmin(id),
@@ -219,7 +221,7 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
         veniceEnabled={veniceEnabled()}
       />
 
-      <ListenImagesPanel storyId={story.id} images={listenImages} editModels={editModels} estimate={listenEstimate} generated={data.assets.filter((a) => a.kind === "listen_image").length} veniceEnabled={veniceEnabled()} />
+      <ListenImagesPanel storyId={story.id} images={listenImages} editModels={editModels} estimate={listenEstimate} regenEstimate={regenEstimate} generated={data.assets.filter((a) => a.kind === "listen_image").length} veniceEnabled={veniceEnabled()} />
 
       <section aria-labelledby="details-title" className="space-y-5">
         <h2 id="details-title" className="font-serif text-2xl text-cream">
