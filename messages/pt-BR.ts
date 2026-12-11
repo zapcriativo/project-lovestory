@@ -245,6 +245,18 @@ const ptBR = {
     emptyFree: "Nenhuma história grátis agora. Volte em breve.",
     emptyFilters: "Nada encontrado. Tente tirar algum filtro.",
     emptyNone: "Ainda não há histórias publicadas. Volte em breve.",
+    ages: "IDADE MÉDIA DAS PERSONAGENS",
+    ageMin: "De (anos)",
+    ageMax: "Até (anos)",
+    ageApply: "Aplicar",
+    ageClear: "Limpar idade",
+    ageHint: "Entre {min} e {max} anos.",
+    audience: "PÚBLICO",
+    audienceOption: "{age}+",
+    audienceTitle: "Voltada para quem tem {age} anos ou mais",
+    audienceNote: "Uma escolha; toque de novo para tirar.",
+    eras: "ÉPOCA",
+    clearEras: "Limpar épocas",
   },
 
   category: {
@@ -418,6 +430,26 @@ const ptBR = {
     resumeNote: "Você retoma cada história de onde parou.",
   },
 
+  eras: {
+    contemporary: "Hoje",
+    twentieth: "Séc. XX",
+    nineteenth: "Séc. XIX",
+    eighteenth: "Séc. XVIII",
+    renaissance: "Renascimento",
+    medieval: "Medieval",
+    ancient: "Antiguidade",
+  },
+
+  eraHints: {
+    contemporary: "Hoje",
+    twentieth: "1900–1970",
+    nineteenth: "Vitoriana, regência",
+    eighteenth: "Cerca de 300 anos atrás: rococó, cortes, revolução",
+    renaissance: "Séc. XV–XVII",
+    medieval: "Idade Média",
+    ancient: "Roma, Grécia, Egito…",
+  },
+
   storyMeta: {
     narratedSr: "com narração",
     freeUntil: "Grátis do mês até {date}",
@@ -426,6 +458,13 @@ const ptBR = {
     intensityMedia: "Média",
     intensityIntensa: "Intensa",
     freeWhole: "Grátis, inteira",
+    audience: "Para quem tem {age}+",
+    formatAnonymous: "Conto anônimo",
+    formatStory: "História",
+    povFirst: "1ª pessoa",
+    povThird: "3ª pessoa",
+    povFirstNote: "Contada em 1ª pessoa",
+    avgAge: "Idade média das personagens: {age}",
   },
 
   freeMonth: {

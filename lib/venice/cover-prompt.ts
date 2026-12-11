@@ -1,3 +1,4 @@
+import { eraImageClause } from "@/lib/eras";
 import { DESIRE_GAZE, GOUACHE_STYLE, NATURAL_IMPERFECTION, NATURAL_NEGATIVE, SCENE_LIGHT, paletteSentence } from "@/lib/ai/art-direction";
 
 // Direção de arte das capas do Entrelinhas (definida pela equipe de produto): o MESMO gouache editorial das cenas (GOUACHE_STYLE,
@@ -7,7 +8,7 @@ export function coverArtDirection(palette?: string | null): string {
   return [
     "Vertical book cover illustration, portrait composition.",
     GOUACHE_STYLE,
-    "Characters with emotion and personality, in a suggestive, narrative scene that conveys intimacy and closeness — never a generic pose; vary the framing, characters may be off-center, in profile or from behind.",
+    "Compose the cover from the specific concept below (a symbolic object, a place, a detail, a silhouette or a moment of the story), with a clear focal point and an unusual, memorable composition that conveys desire and atmosphere. Do NOT default to a couple embracing or kissing face to face: that pose only appears if the concept explicitly asks for it. If characters appear, give them emotion and personality, off-center, in profile, from behind or partly in frame.",
     DESIRE_GAZE,
     SCENE_LIGHT,
     paletteSentence(palette),
@@ -23,12 +24,13 @@ export const COVER_ART_DIRECTION = coverArtDirection();
 
 export const COVER_NEGATIVE_PROMPT = `text, letters, words, writing, title, typography, caption, signature, watermark, logo, explicit nudity, genitals, minors, childlike features, deformed hands, extra fingers, blurry, low contrast, photo, ${NATURAL_NEGATIVE}`;
 
-export function buildCoverPrompt(story: { title: string; brief: string; tags: string[]; palette?: string | null }) {
+export function buildCoverPrompt(story: { title: string; brief: string; tags: string[]; palette?: string | null; era?: string | null }) {
   return [
     coverArtDirection(story.palette),
     `Story: "${story.title}".`,
     story.tags.length ? `Themes: ${story.tags.join(", ")}.` : "",
-    `Scene: ${story.brief}`,
+    eraImageClause(story.era),
+    `Cover concept: ${story.brief}`,
   ]
     .filter(Boolean)
     .join("\n");

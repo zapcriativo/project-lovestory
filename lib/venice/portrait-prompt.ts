@@ -1,4 +1,5 @@
 import { PORTRAIT_STYLE } from "@/lib/ai/art-direction";
+import { eraImageClause } from "@/lib/eras";
 
 // Retrato de perfil (círculo 1:1) das personagens. Mesma direção de arte das capas,
 // mas em busto, sem cenas sugestivas: só adultos, vestidos, sem nudez.
@@ -10,9 +11,12 @@ export type PortraitSubject = {
   age?: number | null;
 };
 
+/** Época da história (lib/eras.ts): só para personagens criadas numa história de época (vestuário e retrato coerentes com ela). */
+type PortraitEra = { era?: string | null };
+
 export type PortraitInput =
-  | ({ kind: "individual" } & PortraitSubject)
-  | { kind: "couple"; name: string; members: PortraitSubject[] };
+  | ({ kind: "individual" } & PortraitSubject & PortraitEra)
+  | ({ kind: "couple"; name: string; members: PortraitSubject[] } & PortraitEra);
 
 // Mesma linguagem das cenas e das íntimas (o bloco único de gouache, pele com textura natural), em busto 1:1 sobre fundo
 // liso. A paleta do avatar é fixa: o avatar é da PERSONAGEM, que aparece em várias histórias, e é base das imagens
@@ -44,6 +48,7 @@ export function buildPortraitPrompt(input: PortraitInput): string {
     framing,
     ART_STYLE,
     "Simple dark plum or wine matte painted background with soft rim light, shallow depth. Fully clothed, no nudity, tasteful. Only adults.",
+    eraImageClause(input.era),
     subject,
   ].join("\n");
 }

@@ -244,6 +244,8 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
               featured: story.featured,
               publish_at: isoToBrtInput(story.publish_at),
               target_minutes: story.target_minutes,
+              era: data.era,
+              audienceMinAge: data.audienceMinAge,
               tagIds,
               categoryIds,
               cast,

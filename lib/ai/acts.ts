@@ -16,7 +16,7 @@
 
 import { INTENSA_ARC } from "@/lib/ai/length";
 
-export type ActGroup = "oral" | "posicao";
+export type ActGroup = "oral" | "posicao" | "trio";
 
 export type ActIntensity = "leve" | "media" | "intensa";
 
@@ -31,7 +31,7 @@ export type Act = {
   poses: readonly string[];
 };
 
-export const ACT_GROUP_LABELS: Record<ActGroup, string> = { oral: "Sexo oral", posicao: "Posições" };
+export const ACT_GROUP_LABELS: Record<ActGroup, string> = { oral: "Sexo oral", posicao: "Posições", trio: "Ménage (a três)" };
 
 export const ACTS: readonly Act[] = [
   {
@@ -228,7 +228,94 @@ export const ACTS: readonly Act[] = [
   },
 ];
 
-const BY_ID = new Map(ACTS.map((a) => [a.id, a]));
+/**
+ * Atos do MÉNAGE (a três): só valem quando a tag `menage` está na geração (normalizeActs/defaultActs com
+ * `{ menage: true }`). Ficam FORA de `ACTS`/`ACT_OPTIONS` (o seletor atual e os atos de casal não mudam); o seletor do
+ * formulário deve listar `TRIO_ACT_OPTIONS` quando a tag `menage` estiver marcada. Texto sem gênero fixo ("uma das três
+ * pessoas"): o roteiro adapta aos nomes e corpos do elenco. TODOS: os três adultos, consentimento explícito e contínuo
+ * de cada um, ninguém de fora. O texto explícito nunca vai ao prompt de imagem; as poses (trio_*) são só carícias e
+ * corpos entrelaçados.
+ */
+export const TRIO_ACTS: readonly Act[] = [
+  {
+    id: "trio_oral",
+    group: "oral",
+    label: "Sexo oral a três",
+    text: {
+      leve: "Os três se beijam e as bocas descem pelo corpo de uma das pessoas, que se entrega entre carícias das outras duas; o que vem depois é só insinuado (corte de cena ou elipse), sem descrever o ato.",
+      media: "Uma das três pessoas recebe prazer com a boca de uma das outras enquanto a terceira a beija e acaricia; depois trocam de lugar, e cada um é cuidado por turno. Descreva com sensualidade e clareza, vocabulário polido, mostrando que os três estão presentes e combinados.",
+      intensa:
+        "Uma das três pessoas fica no meio e é chupada por uma das outras enquanto beija a terceira; depois invertem, revezando quem dá e quem recebe, com os gemidos, as mãos no cabelo, o ritmo, todos pedindo mais e se checando com o olhar. Linguagem direta e coloquial.",
+    },
+    poses: ["trio_entwined", "trio_bed_center"],
+  },
+  {
+    id: "trio_beijos_carinhos",
+    group: "posicao",
+    label: "Beijos e carícias a três",
+    text: {
+      leve: "Os três na cama, beijando-se aos pares e depois todos juntos, mãos pelo corpo de cada um; o resto é só insinuado, com elipse.",
+      media: "Os três deitados juntos, os beijos passando de boca em boca, as mãos explorando o corpo de cada um, tirando a roupa uns dos outros devagar; descreva com sensualidade e clareza, vocabulário polido.",
+      intensa:
+        "Os três nus na cama, as bocas e as mãos por toda parte: um beija o outro enquanto o terceiro lambe e morde o pescoço e as costas, trocam de beijo, de lugar e de toque, sempre perguntando e aprovando o que fazem. Linguagem direta e coloquial.",
+    },
+    poses: ["trio_kiss_circle", "trio_entwined"],
+  },
+  {
+    id: "trio_revezando",
+    group: "posicao",
+    label: "Revezando entre os três",
+    text: {
+      leve: "Os três se revezam em carícias e beijos, cada um com o seu momento de atenção; o que vem depois é só insinuado, com elipse.",
+      media: "Os três se revezam: enquanto uma das pessoas faz amor com outra, a terceira beija, acaricia e participa, e então os papéis trocam; ninguém fica de fora. Descreva com sensualidade e clareza, vocabulário polido.",
+      intensa:
+        "Os três se revezam: uma das pessoas transa com outra enquanto a terceira beija, toca e provoca; depois trocam os pares e as posições, sem ninguém de fora, todos gemendo, pedindo mais e dizendo o que querem. Linguagem direta e coloquial.",
+    },
+    poses: ["trio_bed_center", "trio_entwined", "trio_sofa"],
+  },
+  {
+    id: "trio_por_cima_beijando",
+    group: "posicao",
+    label: "Uma por cima, beijando a terceira",
+    text: {
+      leve: "Uma das pessoas se deita e outra sobe sobre ela, enquanto a terceira se junta aos beijos; o resto é só insinuado, com elipse.",
+      media: "Uma das pessoas deitada e outra por cima, num ritmo lento, enquanto a terceira se ajoelha ao lado e beija e acaricia as duas; descreva com sensualidade e clareza, vocabulário polido.",
+      intensa:
+        "Uma das pessoas deitada, outra sentando nela no ritmo que quer, enquanto a terceira, de joelhos ao lado, beija uma e depois a outra e se toca ou é tocada, os três gemendo juntos, se olhando. Linguagem direta e coloquial.",
+    },
+    poses: ["trio_bed_center", "trio_kiss_circle"],
+  },
+  {
+    id: "trio_lado_a_lado",
+    group: "posicao",
+    label: "Lado a lado, todos juntos",
+    text: {
+      leve: "Os três deitados lado a lado, pernas e braços entrelaçados, trocando beijos e olhares; o resto é só insinuado, com elipse.",
+      media: "Os três lado a lado, as mãos descendo pelos corpos, cada um dando e recebendo carícia ao mesmo tempo, num ritmo lento e cúmplice; descreva com sensualidade e clareza, vocabulário polido.",
+      intensa:
+        "Os três lado a lado, uma das pessoas no meio, as outras duas dos lados tocando-a e se beijando por cima dela, mãos entre as pernas, bocas no pescoço e nos seios, a do meio pedindo mais, os três ofegantes. Linguagem direta e coloquial.",
+    },
+    poses: ["trio_entwined", "trio_sofa"],
+  },
+  {
+    id: "trio_chuveiro",
+    group: "posicao",
+    label: "No chuveiro, a três",
+    text: {
+      leve: "Os três sob a água quente do chuveiro, ensaboando-se entre beijos; o resto é só insinuado, com elipse.",
+      media: "Os três no chuveiro, a água escorrendo pela pele, as mãos ensaboadas passando de corpo em corpo, os beijos se alternando; descreva com sensualidade e clareza, vocabulário polido.",
+      intensa:
+        "Os três no chuveiro, a água quente escorrendo, uma das pessoas contra o azulejo, as outras duas ajoelhadas e coladas nela, trocando de lugar, as mãos escorregando pelos corpos molhados, os gemidos abafados pelo barulho da água. Linguagem direta e coloquial.",
+    },
+    poses: ["trio_shower", "trio_standing"],
+  },
+];
+
+const BY_ID = new Map([...ACTS, ...TRIO_ACTS].map((a) => [a.id, a]));
+const TRIO_IDS = new Set(TRIO_ACTS.map((a) => a.id));
+
+/** O ato só existe no ménage (tag `menage`). */
+export const isTrioAct = (id: string | null | undefined): boolean => TRIO_IDS.has(String(id ?? "").trim());
 
 /** Teto de atos por história (cena íntima com mais que isso fica corrida demais). */
 export const MAX_ACTS = 6;
@@ -244,6 +331,8 @@ export function getAct(id: string | null | undefined): Act | undefined {
 /** Opções para o formulário (módulo importável por componente cliente): id, rótulo em pt-BR e grupo. */
 export type ActOption = { id: string; label: string; group: ActGroup };
 export const ACT_OPTIONS: readonly ActOption[] = ACTS.map((a) => ({ id: a.id, label: a.label, group: a.group }));
+/** Atos do ménage para o formulário (listar só com a tag `menage` marcada). */
+export const TRIO_ACT_OPTIONS: readonly ActOption[] = TRIO_ACTS.map((a) => ({ id: a.id, label: a.label, group: a.group }));
 
 const ORAL_IDS = ACTS.filter((a) => a.group === "oral").map((a) => a.id);
 
@@ -252,10 +341,11 @@ const ORAL_IDS = ACTS.filter((a) => a.group === "oral").map((a) => a.id);
  * item oral; os outros 3 saem sorteados do resto do catálogo, sem repetir). `rand` devolve um número em [0, 1)
  * (padrão: Math.random; injete um para testar).
  */
-export function defaultActs(rand: () => number = Math.random): string[] {
+export function defaultActs(rand: () => number = Math.random, opts: { menage?: boolean } = {}): string[] {
   const pick = <T>(list: readonly T[]): T => list[Math.min(list.length - 1, Math.floor(rand() * list.length))];
-  const first = pick(ORAL_IDS);
-  const rest = ACTS.map((a) => a.id).filter((id) => id !== first);
+  // Ménage: só atos a três (o 1º é o sexo oral a três), sem repetir.
+  const first = opts.menage ? "trio_oral" : pick(ORAL_IDS);
+  const rest = (opts.menage ? TRIO_ACTS : ACTS).map((a) => a.id).filter((id) => id !== first);
   const out = [first];
   while (out.length < DEFAULT_ACTS_COUNT && rest.length) {
     const next = pick(rest);
@@ -269,18 +359,20 @@ export function defaultActs(rand: () => number = Math.random): string[] {
  * Valida a lista de atos escolhida (FormData, JSON antigo, qualquer coisa): só ids do catálogo, sem repetir, na
  * ordem recebida, no máximo MAX_ACTS. Nunca devolve lista vazia: sem nenhum id válido, vale o padrão (defaultActs).
  */
-export function normalizeActs(input: unknown, rand: () => number = Math.random): string[] {
+export function normalizeActs(input: unknown, rand: () => number = Math.random, opts: { menage?: boolean } = {}): string[] {
   const list = Array.isArray(input) ? input : typeof input === "string" ? [input] : [];
   const seen = new Set<string>();
   const out: string[] = [];
   for (const raw of list) {
     const id = typeof raw === "string" ? raw.trim() : "";
     if (!BY_ID.has(id) || seen.has(id)) continue;
+    // Atos a três só valem no ménage (com a tag).
+    if (TRIO_IDS.has(id) && !opts.menage) continue;
     seen.add(id);
     out.push(id);
     if (out.length >= MAX_ACTS) break;
   }
-  return out.length ? out : defaultActs(rand);
+  return out.length ? out : defaultActs(rand, opts);
 }
 
 // --- Atos por parte do texto -------------------------------------------------------------------

@@ -5,6 +5,7 @@ import { useActionState, useState } from "react";
 import { saveStory } from "@/lib/actions/admin";
 import { buttonStyles, Field, FormMessage, inputStyles } from "@/components/ui";
 import type { TagRow } from "@/lib/data";
+import { AUDIENCE_MIN_AGES, DEFAULT_ERA, ERA_HINT_PT, ERA_ORDER, type AudienceMinAge, type Era } from "@/lib/eras";
 
 const kindLabels = { representation: "Representação", style: "Estilo", intensity: "Intensidade" } as const;
 
@@ -20,6 +21,9 @@ export type StoryFormValues = {
   /** datetime-local em Brasília; editado no painel de publicação. */
   publish_at: string;
   target_minutes: number | null;
+  /** Época do cenário e público-alvo mínimo (null = todos os adultos); opcionais para quem não os conhece (padrão: hoje, todos). */
+  era?: Era;
+  audienceMinAge?: AudienceMinAge | null;
   tagIds: string[];
   categoryIds: string[];
   cast: { characterId: string; role: "protagonist" | "supporting" }[];
@@ -122,6 +126,30 @@ export function StoryForm({
           defaultValue={values.target_minutes ?? ""}
           hint="Mostrada às leitoras enquanto não há narração."
         />
+      </div>
+
+      <div className="grid gap-4 md:grid-cols-2">
+        <label className="block space-y-1.5">
+          <span className="text-sm font-medium text-cream">Época</span>
+          <select name="era" defaultValue={values.era ?? DEFAULT_ERA} className={inputStyles}>
+            {ERA_ORDER.map((e) => (
+              <option key={e} value={e}>
+                {ERA_HINT_PT[e]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="block space-y-1.5">
+          <span className="text-sm font-medium text-cream">Público-alvo</span>
+          <select name="audience_min_age" defaultValue={values.audienceMinAge ? String(values.audienceMinAge) : ""} className={inputStyles}>
+            <option value="">Todos os adultos</option>
+            {AUDIENCE_MIN_AGES.map((a) => (
+              <option key={a} value={a}>
+                Voltada para quem tem {a}+
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
 
       <label className="flex items-center gap-3 text-sm text-cream">

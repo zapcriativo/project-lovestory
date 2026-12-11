@@ -374,3 +374,31 @@ describe("regras de segurança preservadas", () => {
     expect(SAFETY_RULES).toMatch(/pessoas reais/);
   });
 });
+
+describe("conceito da capa (variedade)", () => {
+  it("sorteia o tipo de forma determinística e respeita o tipo a evitar", async () => {
+    const { coverKindFor, COVER_KINDS, coverConceptRule } = await import("@/lib/ai/prompts");
+    expect(coverKindFor("a|b").id).toBe(coverKindFor("a|b").id);
+    const ids = new Set(Array.from({ length: 60 }, (_, i) => coverKindFor(`tema ${i}`).id));
+    expect(ids.size).toBeGreaterThanOrEqual(4);
+    for (const k of COVER_KINDS) expect(coverKindFor("x", k.id).id).not.toBe(k.id);
+    expect(coverConceptRule("x")).toMatch(/Tipo de composição da capa/);
+  });
+
+  it("a bíblia pede conceito específico e proíbe casal abraçado como padrão", async () => {
+    const { biblePrompt } = await import("@/lib/ai/prompts");
+    const msgs = biblePrompt("Tema", "Contexto", { parts: 2, wordsPerPart: 800, targetMinutes: 10, intensity: "leve" } as never, ["leve"]);
+    const user = msgs[1].content;
+    expect(user).toMatch(/CONCEITO da capa/);
+    expect(user).toMatch(/PROIBIDO como padrão: "casal abraçado"/);
+  });
+
+  it("o prompt da capa usa o conceito, mantém as regras e não manda abraço por padrão", () => {
+    const p = buildCoverPrompt({ title: "T", brief: "a brass key on a nightstand, Lisbon dusk", tags: [], palette: SANTOS });
+    expect(p).toContain("Cover concept: a brass key on a nightstand");
+    expect(p).toMatch(/Do NOT default to a couple embracing/);
+    expect(p).toMatch(/No text anywhere in the image/);
+    expect(p).toContain(SANTOS);
+    expect(p).not.toMatch(/conveys intimacy and closeness/);
+  });
+});

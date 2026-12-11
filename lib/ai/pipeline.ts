@@ -42,6 +42,7 @@ import { buildCoverPrompt } from "@/lib/venice/cover-prompt";
 import { cleanMoodLight, cleanPalette, compositionFor } from "@/lib/ai/art-direction";
 import { buildPortraitPrompt } from "@/lib/venice/portrait-prompt";
 import { sanitizeIntimateScene } from "@/lib/venice/intimate-prompt";
+import { isMenage, MENAGE_PEOPLE, MENAGE_TAG } from "@/lib/ai/menage";
 import { generateIntimateImage, IntimateImageError, INTIMATE_EDIT_MAX_IMAGES, qwenAgeAllowed } from "@/lib/ai/intimate-image";
 import { generateSceneImage, SceneImageError } from "@/lib/ai/scene-image";
 import {
@@ -148,10 +149,12 @@ import {
   speakerPrompt,
   speakerSchema,
   type Bible,
+  coverKindFor,
   type Intensity,
   type PartDraft,
   type GenerationSettings,
 } from "@/lib/ai/prompts";
+import { isPeriodEra, normalizeEra, parseAudienceMinAge, settingWithEra, type Era } from "@/lib/eras";
 
 // Pipeline de geração de uma história completa: primeiro o texto — bíblia (roteiro em partes) → texto em partes
 // internas (juntas num texto único a cada passo) → análise da cena íntima —, depois as imagens — avatares das
@@ -218,21 +221,40 @@ export function translationStepKinds(languages: readonly string[], o: { text: bo
 }
 
 /**
- * Ponto de vista da história (colunas de `stories`), para os jobs derivados (renarrar, traduzir, ambiente, música, mais
- * imagens) não o perderem. 3ª pessoa/história: nada a acrescentar (os settings ficam como sempre foram).
+ * Ponto de vista, época e público-alvo da história (colunas de `stories`), para os jobs derivados (renarrar, traduzir,
+ * ambiente, música, mais imagens, gerar novo texto) não os perderem. 3ª pessoa/história/contemporânea/todos os adultos:
+ * nada a acrescentar (os settings ficam como sempre foram).
  */
-async function storyPovSettings(tx: Tx, storyId: string): Promise<Pick<GenerationSettings, "pointOfView" | "format" | "narratorId">> {
+async function storyPovSettings(tx: Tx, storyId: string): Promise<Pick<GenerationSettings, "pointOfView" | "format" | "narratorId" | "era" | "audienceMinAge" | "tagSlugs">> {
   const [row] = await tx
-    .select({ point_of_view: stories.point_of_view, format: stories.format, narrator_character_id: stories.narrator_character_id })
+    .select({ point_of_view: stories.point_of_view, format: stories.format, narrator_character_id: stories.narrator_character_id, era: stories.era, audience_min_age: stories.audience_min_age })
     .from(stories)
     .where(eq(stories.id, storyId))
     .limit(1);
-  if (!row || (row.point_of_view !== "first" && row.format !== "anonymous")) return {};
+  if (!row) return {};
+  const period = isPeriodEra(row.era) ? { era: row.era } : {};
+  const audience = parseAudienceMinAge(row.audience_min_age);
+  // Ménage: a tag da história volta aos settings dos jobs derivados (texto novo, análise da cena, imagens).
+  const [menageTag] = await tx
+    .select({ slug: tags.slug })
+    .from(story_tags)
+    .innerJoin(tags, eq(tags.id, story_tags.tag_id))
+    .where(and(eq(story_tags.story_id, storyId), eq(tags.slug, MENAGE_TAG)))
+    .limit(1);
+  const eraSettings = { ...period, ...(audience ? { audienceMinAge: audience } : {}), ...(menageTag ? { tagSlugs: [MENAGE_TAG] } : {}) };
+  if (row.point_of_view !== "first" && row.format !== "anonymous") return eraSettings;
   return {
+    ...eraSettings,
     pointOfView: "first",
     ...(row.format === "anonymous" ? { format: "anonymous" as const } : {}),
     ...(row.narrator_character_id ? { narratorId: row.narrator_character_id } : {}),
   };
+}
+
+/** Época da história gravada no banco (padrão "contemporary"): para os prompts de imagem dos passos. */
+async function storyEra(tx: Tx, storyId: string): Promise<Era> {
+  const [row] = await tx.select({ era: stories.era }).from(stories).where(eq(stories.id, storyId)).limit(1);
+  return normalizeEra(row?.era);
 }
 
 /** Nome de quem narra em 1ª pessoa (a personagem gravada na história; senão a da bíblia), ou undefined em 3ª pessoa. */
@@ -250,12 +272,16 @@ export async function createGenerationJob(input: { theme: string; context: strin
   // Geração completa (não só de mídia): os atos/posições da cena íntima entram no job. Sem escolha: padrão sorteado
   // (4 atos, o 1º sempre sexo oral); a lista fica gravada para a retomada e a página do job mostrarem os mesmos atos.
   const fullGeneration = !settings0.narrationOnly && !settings0.ambientOnly && !settings0.musicOnly && !settings0.listenImagesOnly;
-  const settings1: GenerationSettings = fullGeneration ? { ...settings0, acts: settings0.acts?.length ? normalizeActs(settings0.acts) : defaultActs() } : settings0;
+  const settings1: GenerationSettings = fullGeneration ? { ...settings0, acts: settings0.acts?.length ? normalizeActs(settings0.acts, undefined, { menage: isMenage(settings0) }) : defaultActs(undefined, { menage: isMenage(settings0) }) } : settings0;
   // Conto anônimo é sempre em 1ª pessoa; "quem narra" só vale em 1ª pessoa.
   const first = settings1.format === "anonymous" || settings1.pointOfView === "first";
-  const { narratorId: narratorId0, ...settingsRest } = settings1;
+  const { narratorId: narratorId0, era: era0, audienceMinAge: audience0, ...settingsRest } = settings1;
+  const audience = parseAudienceMinAge(audience0);
   const settings: GenerationSettings = {
     ...settingsRest,
+    // Época e público-alvo só entram nos settings quando fogem do padrão (jobs de sempre não mudam).
+    ...(isPeriodEra(era0) ? { era: era0 } : {}),
+    ...(audience ? { audienceMinAge: audience } : {}),
     pointOfView: first ? "first" : "third",
     format: settings1.format === "anonymous" ? "anonymous" : "story",
     ...(first && narratorId0 ? { narratorId: narratorId0 } : {}),
@@ -276,6 +302,8 @@ export async function createGenerationJob(input: { theme: string; context: strin
         point_of_view: settings.pointOfView ?? "third",
         format: settings.format ?? "story",
         narrator_character_id: settings.narratorId ?? null,
+        era: normalizeEra(settings.era),
+        audience_min_age: parseAudienceMinAge(settings.audienceMinAge),
       })
       .returning({ id: stories.id });
 
@@ -1020,10 +1048,11 @@ async function runAvatars(db: DbRunner, userId: string, job: Job, storyId: strin
   if (!pending.length) return { result: { generated: [] } };
 
   let spentUsd = 0;
+  const era = await db((tx) => storyEra(tx, storyId));
   const outcomes = await mapLimited(pending, AVATAR_CONCURRENCY, async (c) => {
     try {
       if (!c.visual.trim()) return { name: c.name, error: "sem aparência (visual)" };
-      const prompt = buildPortraitPrompt({ kind: "individual", name: c.name, age: c.age, visual: c.visual });
+      const prompt = buildPortraitPrompt({ kind: "individual", name: c.name, age: c.age, visual: c.visual, era });
       // Seedream (o mesmo da cena e da capa); borrada, bloqueada ou erro: Qwen Image 3 Pro. Falhou nos dois, a foto falha com aviso claro.
       const generated = await generateSceneImage(prompt, { aspect: "1:1", model: veniceModels.image() });
       spentUsd += generated.costUsd;
@@ -1049,7 +1078,9 @@ async function runAvatars(db: DbRunner, userId: string, job: Job, storyId: strin
 }
 
 async function runCover(db: DbRunner, bible: Bible, storyId: string): Promise<Executed> {
-  const prompt = buildCoverPrompt({ title: bible.title, brief: `${bible.cover_brief}\nCharacters: ${bible.characters.map((c) => c.visual).join("; ")}`, tags: bible.tags, palette: bible.art_direction });
+  // Bíblias antigas (sem conceito) caem num tipo de composição sorteado pelo título, nunca no casal abraçado.
+  const concept = bible.cover_brief?.trim() || `${coverKindFor(bible.title).hint}, in ${bible.setting ?? "the story's city"}`;
+  const prompt = buildCoverPrompt({ title: bible.title, brief: `${concept}\nCharacters (only if they appear in the composition): ${bible.characters.map((c) => c.visual).join("; ")}`, tags: bible.tags, palette: bible.art_direction, era: await db((tx) => storyEra(tx, storyId)) });
   // Seedream 3:4 (o mesmo da cena); borrada, bloqueada ou erro: Qwen Image 3 Pro (lib/ai/scene-image.ts).
   let generated: Awaited<ReturnType<typeof generateSceneImage>>;
   try {
@@ -1189,7 +1220,8 @@ async function runSceneImage(db: DbRunner, job: Job, bible: Bible, settings: Gen
     const narrator = await narratorNameOf(db, storyId, settings, bible);
     const look = buildSceneLook({ characters: draft?.image_cast, outfit: draft?.image_outfit, place: draft?.image_place, props: draft?.image_props, mood_light: draft?.image_mood_light }, bible.characters, draft?.body ?? "", narrator);
     // Imagem de cena nº 0 da história: enquadramento sorteado (as do modo ouvir seguem a partir do 1).
-    generated = await generateSceneImage(sceneImagePrompt(scene, bible, "wide", { ...look, shot: compositionFor(0, "scene", storySeed(storyId)) }), { aspect: "16:9" });
+    const era = await db((tx) => storyEra(tx, storyId));
+    generated = await generateSceneImage(sceneImagePrompt(scene, { ...bible, era }, "wide", { ...look, shot: compositionFor(0, "scene", storySeed(storyId)) }), { aspect: "16:9" });
   } catch (e) {
     throw sceneImageFailure(e);
   }
@@ -1255,6 +1287,7 @@ async function runIntimateScene(db: DbRunner, bible: Bible, settings: Generation
       maxEffects: maxEffects(settings.intensity),
       imageCount: imageCount(settings.intensity, settings.acts ?? []),
       acts: settings.acts,
+      menage: isMenage(settings),
     }),
     { jsonSchema: intimateSceneSchema, maxTokens: 4000, temperature: 0.2, model: settings.textModel, disableThinking: true },
   );
@@ -1265,6 +1298,7 @@ async function runIntimateScene(db: DbRunner, bible: Bible, settings: Generation
     settings.intensity,
     settings.acts ?? [],
     narrator,
+    isMenage(settings),
   );
   return { result: scene, costUsd };
 }
@@ -1419,6 +1453,7 @@ async function runIntimateImage(db: DbRunner, job: Job, bible: Bible, storyId: s
     const avatars = qwenAgeAllowed(subjects) ? await loadIntimateAvatars(db, storyId, subjects.map((s) => s.name)) : null;
     // Referências de pose dos atos desta cena (uma sorteada por imagem; ato sem referência = como antes).
     const refPaths = await loadActReferencePaths(db, plan.map((p) => p.act));
+    const era = await db((tx) => storyEra(tx, storyId));
     const queue = [...pending];
     const deadline = Date.now() + INTIMATE_SOFT_BUDGET_MS;
     const failures: { index: number; error: unknown }[] = [];
@@ -1429,7 +1464,7 @@ async function runIntimateImage(db: DbRunner, job: Job, bible: Bible, storyId: s
         try {
           // Seedream a partir dos avatares (sem avatar/idade: do zero); borrada/bloqueada/erro → Qwen Image 3 Pro.
           const poseReference = avatars ? await drawActReferenceImage(refPaths, item.act) : null;
-          const generated = await generateIntimateImage({ scene: item.prompt, pose: poseDescription(item.pose), setting: bible.setting, subjects, avatars, format: "wide", poseReference, palette: bible.art_direction, mood: item.mood, shot: compositionFor(i, "intimate", storySeed(storyId)) });
+          const generated = await generateIntimateImage({ scene: item.prompt, pose: poseDescription(item.pose), setting: settingWithEra(bible.setting, era), subjects, avatars, format: "wide", poseReference, palette: bible.art_direction, mood: item.mood, shot: compositionFor(i, "intimate", storySeed(storyId)) });
           spentUsd += generated.costUsd;
           const path = `${storyId}/intima-${randomUUID()}.${imageExt(generated.image.mime)}`;
           const { error } = await media.upload(path, Buffer.from(generated.image.base64, "base64"), { contentType: generated.image.mime });
@@ -2325,7 +2360,7 @@ export async function createListenImagesJob(input: { storyId: string; userId: st
 /** Elenco (nome, idade e aparência) para as imagens: bíblia da geração; senão, as personagens ligadas à história. */
 async function listenCast(tx: Tx, bible: Bible | null, storyId: string) {
   if (bible?.characters?.length) {
-    return { characters: bible.characters.map((c) => ({ name: c.name, age: c.age, visual: c.visual })), setting: bible.setting ?? "", palette: await storyPalette(tx, storyId, bible.art_direction) };
+    return { characters: bible.characters.map((c) => ({ name: c.name, age: c.age, visual: c.visual })), setting: bible.setting ?? "", palette: await storyPalette(tx, storyId, bible.art_direction), era: await storyEra(tx, storyId) };
   }
   const people = await tx
     .select({ name: characters.name, age: characters.age, visual: characters.visual, kind: characters.kind })
@@ -2334,7 +2369,7 @@ async function listenCast(tx: Tx, bible: Bible | null, storyId: string) {
     .where(eq(story_characters.story_id, storyId));
   const cast = people.filter((c) => c.kind === "individual").map((c) => ({ name: c.name, age: c.age ?? 30, visual: c.visual }));
   const context = await storySoundContext(tx, storyId);
-  return { characters: cast, setting: context.setting || context.synopsis || "", palette: await storyPalette(tx, storyId) };
+  return { characters: cast, setting: context.setting || context.synopsis || "", palette: await storyPalette(tx, storyId), era: await storyEra(tx, storyId) };
 }
 
 /** Paleta da história: a da bíblia; senão a gravada em `stories.art_direction`; história antiga: vazia (paleta antiga). */
@@ -2607,6 +2642,7 @@ async function runListenImages(db: DbRunner, job: Job, bible: Bible | null, sett
         sampleParagraphs: info.sampleParagraphs,
         usedPoses,
         acts: sceneRow?.acts,
+        menage: participants >= MENAGE_PEOPLE,
       }),
       { jsonSchema: listenMomentsSchema, maxTokens: 800 + 190 * info.needed, temperature: 0.5, model: settings.textModel, disableThinking: true },
     );
@@ -2642,7 +2678,9 @@ async function runListenImages(db: DbRunner, job: Job, bible: Bible | null, sett
   }
 
   const { cast, sceneRow } = await db(async (tx) => ({ cast: await listenCast(tx, bible, storyId), sceneRow: await latestIntimateScene(tx, storyId) }));
-  const { characters: castPeople, setting, palette } = cast;
+  const { characters: castPeople, setting: placeOnly, palette, era } = cast;
+  // Época na frente do cenário: vale para a cena (storySetting) e para as íntimas.
+  const setting = settingWithEra(placeOnly, era);
   const narrator = await narratorNameOf(db, storyId, settings, bible);
   const people = castPeople.filter((c) => !sceneRow?.participants?.length || sceneRow.participants.includes(c.name));
   const subjects = (people.length ? people : castPeople).map((c) => ({ name: c.name, age: c.age, visual: c.visual }));
@@ -2700,7 +2738,7 @@ async function runListenImages(db: DbRunner, job: Job, bible: Bible | null, sett
             const look = buildSceneLook({ characters: moment.characters, outfit: moment.outfit, place: moment.place, props: moment.props, mood_light: moment.mood }, castPeople, passage, narrator);
             const prompt = sceneImagePrompt(
               `${sanitizeIntimateScene(moment.prompt)}${moment.converted ? ", both fully clothed in outfits that fit the place and time, tender and romantic, no nudity" : ""}`,
-              { characters: castPeople, setting, art_direction: palette },
+              { characters: castPeople, setting, art_direction: palette, era },
               "square",
               { ...look, shot: compositionFor(i + 1, "scene", storySeed(storyId)) },
             );
@@ -3103,6 +3141,8 @@ export async function regenerateTextInfo(tx: Tx, storyId: string, o: { instructi
   delete restPrev.narratorId;
   delete restPrev.pointOfView;
   delete restPrev.format;
+  delete restPrev.era;
+  delete restPrev.audienceMinAge;
   const settings: GenerationSettings = {
     ...restPrev,
     targetMinutes: prev.targetMinutes || plan.minutes,
@@ -3119,10 +3159,13 @@ export async function regenerateTextInfo(tx: Tx, storyId: string, o: { instructi
     pointOfView: first ? "first" : "third",
     format: story.format === "anonymous" ? "anonymous" : "story",
     ...(first && story.narrator_character_id ? { narratorId: story.narrator_character_id } : {}),
+    // Época e público-alvo atuais da história (o admin pode ter mudado depois da geração).
+    ...(pov.era ? { era: pov.era } : {}),
+    ...(pov.audienceMinAge ? { audienceMinAge: pov.audienceMinAge } : {}),
     regenerateText: { instruction: o.instruction },
     castChanged,
   } as GenerationSettings;
-  if (!settings.acts?.length && hasIntimateMedia(intensity)) settings.acts = defaultActs();
+  if (!settings.acts?.length && hasIntimateMedia(intensity)) settings.acts = defaultActs(undefined, { menage: isMenage(settings) });
 
   const [backup] = await tx.select({ story_id: story_text_backups.story_id }).from(story_text_backups).where(eq(story_text_backups.story_id, storyId)).limit(1);
   return {
@@ -3220,6 +3263,8 @@ export type RegenContext = {
   cast: { name: string; age: number; visual: string }[];
   setting: string;
   palette: string;
+  /** Época da história (lib/eras.ts); já entra em `setting`. Ausente = contemporânea. */
+  era?: Era;
   narrator?: string;
   sceneRow: IntimateScene | null;
   seed: number;
@@ -3240,8 +3285,9 @@ async function loadRegenContext(db: DbRunner, storyId: string, bible: Bible | nu
     storyId,
     paragraphs: base.paragraphs,
     cast: cast.characters.map((c) => ({ name: c.name, age: c.age, visual: c.visual })),
-    setting: cast.setting,
+    setting: settingWithEra(cast.setting, cast.era),
     palette: cast.palette,
+    era: cast.era,
     narrator,
     sceneRow,
     seed: storySeed(storyId),
@@ -3281,6 +3327,7 @@ export async function describeRegenRecipes(ctx: RegenContext, recipes: ImageReci
       sampleParagraphs: 0,
       usedPoses,
       acts: ctx.sceneRow?.acts,
+      menage: (ctx.sceneRow?.participants?.length ?? 0) >= MENAGE_PEOPLE,
     }),
     { jsonSchema: listenMomentsSchema, maxTokens: 800 + 190 * targets.length, temperature: 0.5, model: ctx.textModel, disableThinking: true },
   );
@@ -3332,7 +3379,7 @@ export async function renderRecipe(ctx: RegenContext, recipe: ImageRecipe, o: { 
   const look = buildSceneLook({ characters: recipe.characters, outfit: recipe.outfit, place: recipe.place, props: recipe.props, mood_light: recipe.mood }, ctx.cast, passage, ctx.narrator);
   const prompt = sceneImagePrompt(
     `${sanitizeIntimateScene(recipe.description)}${recipe.converted ? CONVERTED_SCENE_SUFFIX : ""}`,
-    { characters: ctx.cast, setting: ctx.setting, art_direction: ctx.palette },
+    { characters: ctx.cast, setting: ctx.setting, art_direction: ctx.palette, era: ctx.era },
     recipe.format,
     { ...look, shot: compositionFor(shotNo, "scene", ctx.seed), ...(o.instruction ? { request: o.instruction } : {}) },
   );

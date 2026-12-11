@@ -6,9 +6,11 @@ import { formatCountry, formatLanguageName, upper } from "@/lib/i18n/format";
 import { DEFAULT_LANGUAGE } from "@/lib/constants";
 import { LanguageSwitcherSlot } from "@/components/language-switcher-slot";
 import { getT } from "@/lib/i18n/server";
+import type { MessageKey } from "@/lib/i18n/translate";
 import { CharacterCircle } from "@/components/character-avatar";
 import { StoryCard, StoryGrid } from "@/components/story-card";
 import { buttonStyles, Chip, Icon } from "@/components/ui";
+import { AGE_FILTER_MAX, AGE_FILTER_MIN, AUDIENCE_MIN_AGES, CATALOG_FILTER_PARAMS, ERA_MESSAGE_KEYS, ERA_ORDER, parsePeriodFilters, setPeriodFilterParams, type AudienceMinAge, type Era, type PeriodFilters } from "@/lib/eras";
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())("meta.search") };
@@ -33,7 +35,10 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
   const freeNow = sp.gratis === "1" ? "1" : undefined;
   // Idioma do site: só entram histórias (e temas, tags, personagens) que existem nele.
   const lang = t.locale;
-  const base = { q, tags: selected, characters: selectedChars, origin, categories: selectedCats, lang };
+  // Filtros novos (idade média, público-alvo, época): só o que é válido.
+  const period = parsePeriodFilters(sp);
+  const periodEras = period.eras ?? [];
+  const base = { q, tags: selected, characters: selectedChars, origin, categories: selectedCats, lang, ...period };
 
   const [tags, characters, origins, categories, stories] = await Promise.all([
     getTags(lang),
@@ -49,8 +54,8 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
       : getCatalog(base),
   ]);
 
-  const href = (patch: { tags?: string[]; personagens?: string[]; categorias?: string[]; origem?: string | null; gratis?: string }) => {
-    const next = { tags: selected, personagens: selectedChars, categorias: selectedCats, origem: origin ?? null, gratis: freeNow, ...patch };
+  const href = (patch: { tags?: string[]; personagens?: string[]; categorias?: string[]; origem?: string | null; gratis?: string; period?: PeriodFilters }) => {
+    const next = { tags: selected, personagens: selectedChars, categorias: selectedCats, origem: origin ?? null, gratis: freeNow, period, ...patch };
     const p = new URLSearchParams();
     if (q) p.set("q", q);
     if (next.personagens?.length) p.set("personagens", next.personagens.join(","));
@@ -58,12 +63,15 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
     if (next.categorias?.length) p.set("categorias", next.categorias.join(","));
     if (next.tags?.length) p.set("tags", next.tags.join(","));
     if (next.gratis) p.set("gratis", next.gratis);
+    setPeriodFilterParams(p, next.period);
     const s = p.toString();
     return s ? `/buscar?${s}` : "/buscar";
   };
-  const hasFilters = Boolean(q || selected.length || selectedChars.length || selectedCats.length || origin || freeNow);
+  const hasPeriod = period.ageMin !== undefined || period.ageMax !== undefined || !!period.audience || periodEras.length > 0;
+  const hasFilters = Boolean(q || selected.length || selectedChars.length || selectedCats.length || origin || freeNow || hasPeriod);
   const toggleChar = (slug: string) => (selectedChars.includes(slug) ? selectedChars.filter((s) => s !== slug) : [...selectedChars, slug]);
   const toggleCat = (slug: string) => (selectedCats.includes(slug) ? selectedCats.filter((s) => s !== slug) : [...selectedCats, slug]);
+  const toggleEra = (era: Era): Era[] => (periodEras.includes(era) ? periodEras.filter((e) => e !== era) : ERA_ORDER.filter((e) => e === era || periodEras.includes(e)));
   const toggleTag = (slug: string) => (selected.includes(slug) ? selected.filter((s) => s !== slug) : [...selected, slug]);
 
   return (
@@ -76,6 +84,7 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
         {selectedCats.length > 0 && <input type="hidden" name="categorias" value={selectedCats.join(",")} />}
         {origin && <input type="hidden" name="origem" value={origin} />}
         {freeNow && <input type="hidden" name="gratis" value={freeNow} />}
+        <PeriodHidden period={period} only={["audience", "eras", "ages"]} />
         <Icon name="search" className="pointer-events-none absolute left-4 top-1/2 size-5 -translate-y-1/2 text-muted" />
         <input
           type="search"
@@ -137,6 +146,90 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
             </div>
           </div>
         )}
+        <div className="space-y-2">
+          <p className="text-xs font-semibold tracking-widest text-muted">{t("search.ages")}</p>
+          <form action="/buscar" className="flex flex-wrap items-end gap-3">
+            {q && <input type="hidden" name="q" value={q} />}
+            {selectedChars.length > 0 && <input type="hidden" name="personagens" value={selectedChars.join(",")} />}
+            {origin && <input type="hidden" name="origem" value={origin} />}
+            {selectedCats.length > 0 && <input type="hidden" name="categorias" value={selectedCats.join(",")} />}
+            {selected.length > 0 && <input type="hidden" name="tags" value={selected.join(",")} />}
+            {freeNow && <input type="hidden" name="gratis" value={freeNow} />}
+            <PeriodHidden period={period} only={["audience", "eras"]} />
+            {(["ageMin", "ageMax"] as const).map((key) => (
+              <label key={key} className="block space-y-1">
+                <span className="text-xs text-muted">{t(key === "ageMin" ? "search.ageMin" : "search.ageMax")}</span>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  name={CATALOG_FILTER_PARAMS[key]}
+                  min={AGE_FILTER_MIN}
+                  max={AGE_FILTER_MAX}
+                  step={1}
+                  defaultValue={period[key] ?? ""}
+                  className="w-24 rounded-lg border border-line bg-plum px-3 py-2 text-cream focus:border-rose focus:outline-none focus:ring-2 focus:ring-rose/30"
+                />
+              </label>
+            ))}
+            <button type="submit" className={buttonStyles.outline}>
+              {t("search.ageApply")}
+            </button>
+            {(period.ageMin !== undefined || period.ageMax !== undefined) && (
+              <Link
+                href={href({ period: { ...period, ageMin: undefined, ageMax: undefined } })}
+                scroll={false}
+                className="pb-2 text-xs text-rose hover:underline focus-visible:outline-2 focus-visible:outline-rose"
+              >
+                {t("search.ageClear")}
+              </Link>
+            )}
+          </form>
+          <p className="text-xs text-muted">{t("search.ageHint", { min: AGE_FILTER_MIN, max: AGE_FILTER_MAX })}</p>
+        </div>
+        <div className="space-y-2">
+          <p className="text-xs font-semibold tracking-widest text-muted">{t("search.audience")}</p>
+          <div className="flex flex-wrap gap-2">
+            {AUDIENCE_MIN_AGES.map((age: AudienceMinAge) => (
+              <Chip
+                key={age}
+                href={href({ period: { ...period, audience: period.audience === age ? undefined : age } })}
+                active={period.audience === age}
+                title={t("search.audienceTitle", { age })}
+              >
+                {t("search.audienceOption", { age })}
+              </Chip>
+            ))}
+          </div>
+          <p className="text-xs text-muted">{t("search.audienceNote")}</p>
+        </div>
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-xs font-semibold tracking-widest text-muted" id="filter-eras">
+              {t("search.eras")}
+            </p>
+            {periodEras.length > 0 && (
+              <Link
+                href={href({ period: { ...period, eras: undefined } })}
+                scroll={false}
+                className="text-xs text-rose hover:underline focus-visible:outline-2 focus-visible:outline-rose"
+              >
+                {t("search.clearEras")}
+              </Link>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2" role="group" aria-labelledby="filter-eras">
+            {ERA_ORDER.map((era) => (
+              <Chip
+                key={era}
+                href={href({ period: { ...period, eras: toggleEra(era) } })}
+                active={periodEras.includes(era)}
+                title={t(`eraHints.${era}` as MessageKey)}
+              >
+                {t(ERA_MESSAGE_KEYS[era] as MessageKey)}
+              </Chip>
+            ))}
+          </div>
+        </div>
         {(Object.keys(kindKeys) as (keyof typeof kindKeys)[]).map((kind) => (
           <div key={kind} className="space-y-2">
             <p className="text-xs font-semibold tracking-widest text-muted">{upper(t(kindKeys[kind]), t.locale)}</p>
@@ -176,7 +269,7 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
       ) : (
         <div className="space-y-4 rounded-xl border border-line/60 bg-plum px-5 py-8 text-center">
           <p className="text-muted">
-            {freeNow && !q && !selected.length && !selectedChars.length && !selectedCats.length && !origin
+            {freeNow && !q && !selected.length && !selectedChars.length && !selectedCats.length && !origin && !hasPeriod
               ? t("search.emptyFree")
               : hasFilters
                 ? t("search.emptyFilters")
@@ -197,5 +290,17 @@ export default async function SearchPage({ searchParams }: PageProps<"/buscar">)
         </div>
       )}
     </div>
+  );
+}
+
+/** Campos escondidos dos filtros novos, para os formulários (busca por texto e idade) não perderem o que já está ativo. */
+function PeriodHidden({ period, only }: { period: PeriodFilters; only: ("ages" | "audience" | "eras")[] }) {
+  return (
+    <>
+      {only.includes("ages") && period.ageMin !== undefined && <input type="hidden" name={CATALOG_FILTER_PARAMS.ageMin} value={period.ageMin} />}
+      {only.includes("ages") && period.ageMax !== undefined && <input type="hidden" name={CATALOG_FILTER_PARAMS.ageMax} value={period.ageMax} />}
+      {only.includes("audience") && period.audience && <input type="hidden" name={CATALOG_FILTER_PARAMS.audience} value={period.audience} />}
+      {only.includes("eras") && period.eras?.length ? <input type="hidden" name={CATALOG_FILTER_PARAMS.eras} value={period.eras.join(",")} /> : null}
+    </>
   );
 }

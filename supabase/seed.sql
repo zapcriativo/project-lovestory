@@ -14,6 +14,7 @@ insert into public.tags (slug, name, kind, sort_order) values
   ('reencontro', 'Reencontro', 'style', 22),
   ('desconhecidos', 'Desconhecidos', 'style', 23),
   ('poliamor', 'Poliamor', 'style', 24),
+  ('menage', 'Ménage', 'style', 25),
   ('leve', 'Leve', 'intensity', 30),
   ('media', 'Média', 'intensity', 31),
   ('intensa', 'Intensa', 'intensity', 32);

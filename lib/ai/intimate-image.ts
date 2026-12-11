@@ -9,9 +9,9 @@ import { buildIntimateEditPrompt, buildIntimatePrompt, intimateEditPromptLimit, 
 // Imagem de cena de sexo (cena principal da geração e imagens íntimas do modo ouvir): UMA função para os dois.
 // Ordem decidida em dez/2026 (tudo em 1K, safe_mode desligado, UMA tentativa por modelo):
 //  1. Seedream, o mais barato para o número de imagens base (pickCheapestSeedream):
-//     - com avatar de todos os participantes (máx. 2) e TODOS com idade conhecida ≥ 21: EDIÇÃO a partir dos avatares
+//     - com avatar de todos os participantes (máx. 3: casal ou ménage) e TODOS com idade conhecida ≥ 21: EDIÇÃO a partir dos avatares
 //       (+ referência de pose do ato, se houver), prompt curto (buildIntimateEditPrompt). 1 imagem base: seedream-v5-5-edit;
-//       2 avatares (com ou sem referência de pose): seedream-v4-edit (preços de 11/12/2026, ver pickCheapestSeedream).
+//       2 ou 3 avatares (com ou sem referência de pose): seedream-v4-edit (preços de 11/12/2026, ver pickCheapestSeedream).
 //       Regra de idade (decisão do PO, mais segura): a edição parte do ROSTO do avatar, e o "21 anos" do prompt é só
 //       texto. Se QUALQUER participante tiver menos de 21 anos, ou idade desconhecida/nula, o avatar NÃO é usado.
 //     - sem avatar ou pela idade: GERA DO ZERO (seedream-v5-5) com o prompt completo (idade mínima 21 no texto).
@@ -25,10 +25,10 @@ export type IntimateImageRequest = {
   /** Descrição em inglês da posição (poseDescription); vazia = só a cena. */
   pose?: string;
   setting?: string;
-  /** Participantes da cena (aparência e idade). A edição usa os 2 primeiros; o prompt do zero, todos. */
+  /** Participantes da cena (aparência e idade). A edição usa os 3 primeiros; o prompt do zero, todos. */
   subjects: IntimateSubject[];
   /**
-   * Avatares (base64) dos participantes, na mesma ordem de `subjects`, só dos 2 primeiros. null/menos que o
+   * Avatares (base64) dos participantes, na mesma ordem de `subjects`, só dos 3 primeiros. null/menos que o
    * necessário = gera do zero.
    */
   avatars: string[] | null;
@@ -36,7 +36,7 @@ export type IntimateImageRequest = {
   format: "wide" | "square";
   /**
    * Imagem de referência de pose do ato (base64), já sorteada. Só vai na edição, depois dos avatares (2 avatares +
-   * 1 referência = 3, o limite do qwen-image-3-pro-edit); gerando do zero ela é ignorada.
+   * 1 referência = 3, o limite do qwen-image-3-pro-edit; com 3 avatares ela não cabe e é ignorada); gerando do zero ela é ignorada.
    */
   poseReference?: string | null;
   /** Paleta da história (art_direction) e enquadramento desta imagem (compositionFor "intimate"); só estilo/câmera. */
@@ -97,8 +97,12 @@ export class IntimateImageError extends Error {
   }
 }
 
-/** Quantos avatares a edição recebe: os 2 primeiros participantes. */
-export const INTIMATE_EDIT_MAX_IMAGES = 2;
+/**
+ * Quantos avatares a edição recebe: até 3 participantes (casal = 2; ménage = 3). Com 3 avatares não sobra lugar para
+ * a referência de pose (limite de 3 do Qwen Image 3 Pro Edit, EDIT_MODEL_MAX_INPUT_IMAGES): ela fica de fora
+ * (withPoseReference) e a pose vai só no texto. O Seedream de edição aceita mais (v5-5-edit 10, v4-edit 14).
+ */
+export const INTIMATE_EDIT_MAX_IMAGES = 3;
 
 /**
  * O avatar só pode ser a base da cena quando TODOS os participantes têm idade conhecida e ≥ 21 (INTIMATE_MIN_VISUAL_AGE):

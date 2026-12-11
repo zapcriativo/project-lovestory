@@ -10,6 +10,7 @@ import {
   desc,
   eq,
   gt,
+  gte,
   inArray,
   lte,
   or,
@@ -22,6 +23,7 @@ import {
 import { SIGNED_URL_TTL_SECONDS, signStoryMediaFor } from "@/lib/story-media";
 import { getSession, getSessionUserId, hasSessionCookie, userIdFromSession } from "@/lib/auth-session";
 import { stripControlChars } from "@/lib/sanitize";
+import { normalizeAgeRange, normalizeEra, parseAudienceMinAge, parseEras } from "@/lib/eras";
 import { PATH_HEADER } from "@/lib/constants";
 import { storyAccess, type StoryAccess } from "@/lib/access";
 import { ACTS, type ActGroup } from "@/lib/ai/acts";
@@ -549,6 +551,18 @@ export type CatalogFilters = {
   /** Slugs de categorias (/buscar, /categoria): basta uma delas (OU dentro do grupo); E com os demais filtros. */
   categories?: string[];
   /**
+   * Idade média das personagens (`story_catalog.avg_age`: média inteira das idades das personagens individuais do elenco, casal
+   * pelos membros, idades nulas ignoradas): "entre `ageMin` e `ageMax` anos", limites 18–99, inclusivos. Com qualquer um dos
+   * dois ativo, história sem nenhuma idade conhecida fica de fora. Valores fora de 18–99 ou não inteiros são ignorados; min > max troca os dois.
+   * Na URL: `idade_min` / `idade_max` (ver `parsePeriodFilters` em lib/eras.ts).
+   */
+  ageMin?: number;
+  ageMax?: number;
+  /** Público-alvo da história (`stories.audience_min_age`): igualdade com 30, 40 ou 50 ("voltada para quem tem X+"). Outro valor é ignorado. URL: `publico`. */
+  audience?: number;
+  /** Épocas (códigos de lib/eras.ts): basta uma (OU dentro do grupo); E com os demais filtros. Código desconhecido é ignorado. URL: `epocas` (vírgulas). */
+  eras?: string[];
+  /**
    * Idioma (código de `languages`): só histórias com texto nele (original nele ou tradução pronta); título, sinopse,
    * tags e elenco vêm no idioma; a busca (`q`) olha o texto do idioma, sem acento. Sem `lang`: tudo, no original.
    */
@@ -630,6 +644,14 @@ async function loadCatalog(tx: Tx, viewer: Viewer | null, filters: CatalogFilter
   if (filters.freeNow) conditions.push(eq(story_catalog.is_free_now, true));
   if (filters.alwaysFree) conditions.push(eq(story_catalog.always_free, true));
   conditions.push(inLanguage(filters.lang));
+  // Idade média, público-alvo e época (valores inválidos são ignorados, nunca viram erro nem filtro vazio).
+  const { ageMin, ageMax } = normalizeAgeRange(filters.ageMin, filters.ageMax);
+  if (ageMin !== undefined) conditions.push(gte(story_catalog.avg_age, ageMin));
+  if (ageMax !== undefined) conditions.push(lte(story_catalog.avg_age, ageMax));
+  const audience = parseAudienceMinAge(filters.audience);
+  if (audience) conditions.push(eq(story_catalog.audience_min_age, audience));
+  const eras = parseEras(filters.eras);
+  if (eras.length) conditions.push(inArray(story_catalog.era, eras));
   if (filters.q) {
     const term = stripControlChars(filters.q).replace(/[%_,()\\]/g, " ").trim();
     if (term) {
@@ -736,6 +758,12 @@ export const getStoryBySlug = cache(async (rawSlug: string, lang?: string) => {
       format: story.format as "story" | "anonymous",
       /** Pessoa do texto: "third" ou "first" (contada por uma personagem). */
       pointOfView: story.point_of_view as "third" | "first",
+      /** Época do cenário (códigos de lib/eras.ts). */
+      era: normalizeEra(story.era),
+      /** Público-alvo 30 | 40 | 50 (voltada para quem tem X+); null = todos os adultos. */
+      audienceMinAge: parseAudienceMinAge(story.audience_min_age),
+      /** Idade média (inteira) das personagens do elenco; null sem idades conhecidas. */
+      avgAge: story.avg_age ?? null,
       /** Assinatura do conto anônimo ("Sidney - Nova York"): só quando format = anonymous e há nome; senão null. A assinatura não está no texto. */
       signature: storySignature(story),
       /** Idioma em que o texto veio (o pedido, se há texto nele; senão o original). */
@@ -1798,6 +1826,9 @@ export async function getAdminStory(id: string) {
     /** "story" ou "anonymous"; pessoa do texto; assinatura (só no anônimo) e a personagem que narra (para o formulário do admin). */
     format: story.format as "story" | "anonymous",
     pointOfView: story.point_of_view as "third" | "first",
+    /** Época do cenário (lib/eras.ts) e público-alvo (30 | 40 | 50 | null) para o formulário do admin (campos `era` e `audience_min_age`). */
+    era: normalizeEra(story.era),
+    audienceMinAge: parseAudienceMinAge(story.audience_min_age),
     signature: storySignature(story),
     narratorCharacterId: story.narrator_character_id,
     tagIds: tagLinks.map((t) => t.tag_id),

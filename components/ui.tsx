@@ -33,10 +33,11 @@ export function Logo({ className }: { className?: string }) {
   );
 }
 
-export function Chip({ active, href, children }: { active?: boolean; href: string; children: ReactNode }) {
+export function Chip({ active, href, title, children }: { active?: boolean; href: string; title?: string; children: ReactNode }) {
   return (
     <Link
       href={href}
+      title={title}
       scroll={false}
       aria-current={active ? "true" : undefined}
       className={cx(

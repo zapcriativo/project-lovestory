@@ -17,6 +17,7 @@ import {
   INTIMATE_EDIT_PROMPT_MAX,
   INTIMATE_GENERATION_EDIT_PROMPT_MAX,
   INTIMATE_EDIT_RULES,
+  INTIMATE_EDIT_RULES_TRIO,
   sanitizeIntimateScene,
 } from "@/lib/venice/intimate-prompt";
 import { imageCostUsd, imageUnitCostUsd, pickCheapestSeedream } from "@/lib/ai/estimate";
@@ -57,8 +58,12 @@ describe("catálogo de posições", () => {
     expect(poseDescription("spooning")).toBe(INTIMATE_POSES.find((p) => p.id === "spooning")!.description);
     expect(poseDescription("inventada")).toBe("");
     expect(poseDescription(undefined)).toBe("");
-    expect(posesFor(2).length).toBe(INTIMATE_POSES.length);
-    expect(posesFor(3).length).toBe(INTIMATE_POSES.length); // nenhuma combina com 3: o catálogo todo
+    // Casal (padrão): só as posições a dois; ménage (3 ou mais): só as a três (trio_*).
+    expect(posesFor(2).every((p) => p.people === 2)).toBe(true);
+    expect(posesFor(undefined)).toEqual(posesFor(2));
+    expect(posesFor(3).length).toBeGreaterThanOrEqual(5);
+    expect(posesFor(3).every((p) => p.people === 3 && p.id.startsWith("trio_"))).toBe(true);
+    expect(posesFor(2).length + posesFor(3).length).toBe(INTIMATE_POSES.length);
     expect(poseCatalogText()).toContain("- spooning:");
   });
 
@@ -73,11 +78,12 @@ describe("catálogo de posições", () => {
     const out = choosePoses({ count: 2, requested: ["spooning", "spooning"], used: [] });
     expect(out[0]).toBe("spooning");
     expect(out[1]).not.toBe("spooning");
-    const many = choosePoses({ count: INTIMATE_POSES.length, requested: [], used: ["spooning"] });
-    // as livres saem primeiro; só no fim (catálogo esgotado) volta a única usada
-    expect(many.slice(0, INTIMATE_POSES.length - 1)).not.toContain("spooning");
+    const couplePoses = posesFor(2).length;
+    const many = choosePoses({ count: couplePoses, requested: [], used: ["spooning"] });
+    // as livres saem primeiro; só no fim (catálogo do casal esgotado) volta a única usada
+    expect(many.slice(0, couplePoses - 1)).not.toContain("spooning");
     expect(many.at(-1)).toBe("spooning");
-    expect(new Set(many).size).toBe(INTIMATE_POSES.length);
+    expect(new Set(many).size).toBe(couplePoses);
   });
 
   it("catálogo esgotado: reutiliza a menos recente", () => {
@@ -128,7 +134,8 @@ describe("poses na análise da cena (normalizeIntimateAnalysis)", () => {
     const input = { paragraphs: ["a", "b"], characters: couple, setting: "Paraty", intensity: "intensa" as const, maxEffects: 16, imageCount: 2 };
     const [system, user] = intimateScenePrompt(input);
     expect(system.content).toContain(SAFETY_RULES);
-    for (const p of INTIMATE_POSES) expect(user.content).toContain(`- ${p.id}:`);
+    for (const p of posesFor(2)) expect(user.content).toContain(`- ${p.id}:`);
+    expect(user.content).not.toContain("- trio_entwined:");
     expect(user.content).toMatch(/"pose"/);
     expect(user.content).toMatch(/posições DIFERENTES/);
     expect(user.content).toMatch(/SEM close-up dos genitais, sem penetração em primeiro plano e sem fluidos/);
@@ -240,7 +247,7 @@ describe("buildIntimateEditPrompt no limite da edição (2800 caracteres: bloco 
     for (const rule of RULES) expect(huge).toMatch(rule);
   });
 
-  it("usa os mesmos sanitizadores: menores/violência/penetração saem; idade mínima 21; só 2 imagens base", () => {
+  it("usa os mesmos sanitizadores: menores/violência/penetração saem; idade mínima 21; até 3 imagens base (ménage)", () => {
     const prompt = buildLimit({
       scene: "a young teen schoolgirl tied up, thrusting, cum, close-up, crying",
       pose: "penetration close-up, forced",
@@ -252,12 +259,13 @@ describe("buildIntimateEditPrompt no limite da edição (2800 caracteres: bloco 
       ],
     });
     // Tudo o que sobra da cena/pose/lugar/aparência passou pelo sanitizador (as regras, em si, citam as proibições).
-    const body = prompt.replace(INTIMATE_EDIT_RULES, "");
+    const body = prompt.replace(INTIMATE_EDIT_RULES_TRIO, "");
     expect(body).not.toMatch(/\b(teen|schoolgirl|tied|thrust\w*|cum|crying|petite|girlish|forced|classroom|close-up|penetration)\b/i);
     expect(prompt).toMatch(/Ana: a clearly adult person, 21 years old/);
     expect(prompt).toMatch(/Bia: a clearly adult person, 21 years old/);
-    expect(prompt).not.toContain("Caio");
-    expect(prompt).not.toMatch(/image 3/);
+    expect(prompt).toMatch(/Caio: a clearly adult person, 40 years old/);
+    expect(prompt).toMatch(/image 3: Caio/);
+    expect(prompt).not.toMatch(/image 4/);
   });
 
   it("1 participante usa 'the input image'; sem ninguém, só o casal genérico", () => {

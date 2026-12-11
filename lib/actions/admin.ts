@@ -10,9 +10,11 @@ import { requireAdmin } from "@/lib/data";
 import { pgErrorCode, withViewer, type Tx } from "@/lib/db/client";
 import { monthly_free_stories, stories, story_assets, story_categories, story_characters, story_contents, story_tags, tags as tagsTable } from "@/lib/db/schema";
 import { storage } from "@/lib/storage";
+import { DEFAULT_ERA, ERAS } from "@/lib/eras";
 import { brtInputToIso } from "@/lib/datetime";
 import { clampFreeWindow, freeMonthClashMessage, monthWindow, monthWindowFor } from "@/lib/schedule";
 import { countWords, sampleCut } from "@/lib/story-text";
+import { planStatusChange, type BulkSkip } from "@/lib/story-status";
 import { mp3DurationSeconds } from "@/lib/mp3";
 import { buildCoverPrompt } from "@/lib/venice/cover-prompt";
 import { veniceEnabled, veniceModels } from "@/lib/venice/client";
@@ -42,6 +44,10 @@ const storySchema = z.object({
   /** Assinatura do conto anônimo (só em stories.format = 'anonymous'): nome fictício e cidade. Vazio = limpar. */
   signature_name: z.string().trim().max(60, "Assinatura (nome): no máximo 60 caracteres.").optional(),
   signature_city: z.string().trim().max(60, "Assinatura (cidade): no máximo 60 caracteres.").optional(),
+  /** Época do cenário (lib/eras.ts). Vazio = "contemporary". Ausente (formulário antigo) = não mexe. */
+  era: z.union([z.literal(""), z.enum(ERAS, { error: "Época inválida." })]).optional(),
+  /** Público-alvo: "30" | "40" | "50"; vazio = todos os adultos (nulo). Ausente = não mexe. */
+  audience_min_age: z.union([z.literal(""), z.enum(["30", "40", "50"], { error: "Público-alvo inválido (30, 40 ou 50)." })]).optional(),
 });
 
 const castEntrySchema = z
@@ -70,6 +76,9 @@ async function canPublish(tx: Tx, storyId: string | null, publishAt: string | nu
  * `signature_name` e `signature_city` (opcionais, trim, até 60 caracteres, vazio = limpar): assinatura do conto anônimo
  * ("Sidney - Nova York"); só mexe nelas se o formulário mandou algum dos dois campos, e só em história com
  * format = 'anonymous' (em outra, valor preenchido dá erro "Só o conto anônimo tem assinatura.").
+ * `era` (um de lib/eras.ts: contemporary | twentieth | nineteenth | eighteenth | renaissance | medieval | ancient; vazio =
+ * contemporary) e `audience_min_age` ("30" | "40" | "50"; vazio = todos os adultos): só mexem se o formulário mandou o campo.
+ * Valor fora da lista = erro ("Época inválida." / "Público-alvo inválido (30, 40 ou 50).").
  * Publicar exige texto e publish_at. O texto é salvo por saveStoryText.
  */
 export async function saveStory(_prev: FormState, formData: FormData): Promise<FormState> {
@@ -77,7 +86,7 @@ export async function saveStory(_prev: FormState, formData: FormData): Promise<F
   const raw = Object.fromEntries([...formData.entries()].filter(([k]) => k !== "tags" && k !== "cast" && k !== "categories"));
   const parsed = storySchema.safeParse(raw);
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Confira os campos." };
-  const { id, featured, publish_at, target_minutes, signature_name, signature_city, ...fields } = parsed.data;
+  const { id, featured, publish_at, target_minutes, signature_name, signature_city, era, audience_min_age, ...fields } = parsed.data;
   const tags = formData.getAll("tags").map(String);
   // Elenco: campo `cast` repetido, cada um "<characterId>:<protagonist|supporting>". Sem nenhum `cast` nem
   // `cast_edited`, o elenco atual fica como está (formulários antigos não apagam vínculos).
@@ -104,6 +113,9 @@ export async function saveStory(_prev: FormState, formData: FormData): Promise<F
     featured: featured === "on",
     publish_at: publishAt,
     target_minutes: typeof target_minutes === "number" ? target_minutes : null,
+    // Época e público-alvo: só mexe se o formulário mandou o campo (vazio = padrão/nulo).
+    ...(era !== undefined ? { era: era === "" ? DEFAULT_ERA : era } : {}),
+    ...(audience_min_age !== undefined ? { audience_min_age: audience_min_age === "" ? null : Number(audience_min_age) } : {}),
   };
 
   // Assinatura do conto anônimo: só quando o formulário mandou os campos e a história é anônima.
@@ -252,6 +264,48 @@ export async function scheduleStory(input: { storyId: string; publishAt?: string
   }
   revalidatePath("/", "layout");
   return { ok: true, publishAt };
+}
+
+const bulkStatusSchema = z.object({
+  ids: z.array(z.uuid()).min(1).max(200),
+  status: z.enum(["published", "draft"]),
+});
+
+/**
+ * Muda o status de várias histórias de uma vez (transação única, só admin). `ids`: 1 a 200 uuids; `status`:
+ * "published" | "draft". Publicar exige texto salvo; com publish_at a data é mantida (agendada futura continua só
+ * visível quando publish_at <= agora) e sem publish_at ele vira agora (publicação imediata, só no lote).
+ * Voltar a rascunho mantém publish_at. Quem já está no status pedido, não tem texto ou não existe fica em `skipped` (com motivo) e não derruba o lote.
+ * Retorno: { ok, changed, skipped: {id,title,reason}[], error? }.
+ */
+export async function setStoriesStatus(input: {
+  ids: string[];
+  status: "published" | "draft";
+}): Promise<{ ok: boolean; changed: number; skipped: BulkSkip[]; error?: string }> {
+  const viewer = await requireAdmin();
+  const parsed = bulkStatusSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, changed: 0, skipped: [], error: "Seleção inválida: escolha de 1 a 200 histórias." };
+  const ids = [...new Set(parsed.data.ids)];
+  const { status } = parsed.data;
+  try {
+    const result = await withViewer(viewer.id, async (tx) => {
+      const found = await tx
+        .select({ id: stories.id, title: stories.title, status: stories.status, publish_at: stories.publish_at, body: story_contents.body })
+        .from(stories)
+        .leftJoin(story_contents, eq(story_contents.story_id, stories.id))
+        .where(inArray(stories.id, ids));
+      const plan = planStatusChange(ids, found.map((r) => ({ ...r, publish_at: r.publish_at ? String(r.publish_at) : null })), status);
+      const keepDate = plan.changeIds.filter((id) => !plan.setNowIds.includes(id));
+      if (keepDate.length) await tx.update(stories).set({ status }).where(inArray(stories.id, keepDate));
+      // Publicação em lote sem data de lançamento: imediata.
+      if (plan.setNowIds.length) await tx.update(stories).set({ status, publish_at: new Date().toISOString() }).where(inArray(stories.id, plan.setNowIds));
+      return plan;
+    });
+    if (result.changeIds.length) revalidatePath("/", "layout");
+    return { ok: true, changed: result.changeIds.length, skipped: result.skipped };
+  } catch {
+    return { ok: false, changed: 0, skipped: [], error: "Não foi possível mudar o status. Nada foi alterado." };
+  }
 }
 
 const freeMonthSchema = z.object({
@@ -511,7 +565,7 @@ export async function generateCovers(storyId: string, brief: string): Promise<Ge
   if (!sceneBrief.success) return { error: sceneBrief.error.issues[0].message };
 
   const loaded = await withViewer(viewer.id, async (tx) => {
-    const [story] = await tx.select({ title: stories.title, art: stories.art_direction }).from(stories).where(eq(stories.id, id)).limit(1);
+    const [story] = await tx.select({ title: stories.title, art: stories.art_direction, era: stories.era }).from(stories).where(eq(stories.id, id)).limit(1);
     if (!story) return null;
     await tx.update(stories).set({ cover_brief: sceneBrief.data }).where(eq(stories.id, id));
     const tagNames = await tx
@@ -524,7 +578,7 @@ export async function generateCovers(storyId: string, brief: string): Promise<Ge
   if (!loaded) return { error: "História não encontrada." };
   const { story, tags } = loaded;
 
-  const prompt = buildCoverPrompt({ title: story.title, brief: sceneBrief.data, tags, palette: story.art });
+  const prompt = buildCoverPrompt({ title: story.title, brief: sceneBrief.data, tags, palette: story.art, era: story.era });
   try {
     // 2 opções de capa 3:4 no Seedream (o mesmo da cena); cada uma cai no Qwen Image 3 Pro se o Seedream borrar/bloquear/falhar.
     const { images } = await generateImageVariants(prompt, { aspect: "3:4", variants: 2, model: veniceModels.image() });

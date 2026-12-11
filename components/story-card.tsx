@@ -2,9 +2,10 @@ import Link from "next/link";
 import type { StoryRow } from "@/lib/data";
 import { StoryCover } from "@/components/story-cover";
 import { freeKind, freeRing } from "@/components/story-meta";
-import { DurationPill, FreeBadge, IntensityFlames } from "@/components/story-badges";
+import { AudienceBadge, DurationPill, EraBadge, FormatBadge, FreeBadge, IntensityFlames } from "@/components/story-badges";
 import { getT } from "@/lib/i18n/server";
 import { Icon } from "@/components/ui";
+import { isPeriodEra } from "@/lib/eras";
 
 export type StoryCardStory = Pick<
   StoryRow,
@@ -12,6 +13,11 @@ export type StoryCardStory = Pick<
 > & {
   /** Tags da história; só a de intensidade é usada aqui (corações em chamas). Sem tags, eles não aparecem. */
   tags?: { slug: string; name: string; kind: string }[];
+  /** Época do cenário e público-alvo (só aparecem se não for contemporânea / se houver). */
+  era?: string | null;
+  audience_min_age?: number | null;
+  /** "anonymous" = conto anônimo (ganha selo); "story" ou ausente = história comum, sem selo. */
+  format?: string | null;
 };
 
 /**
@@ -48,6 +54,13 @@ export async function StoryCard({ story, locked, footer }: { story: StoryCardSto
         </span>
         {locked && !free && <span className="text-[11px] text-muted">{t("common.sample")}</span>}
       </div>
+      {(story.format === "anonymous" || isPeriodEra(story.era) || story.audience_min_age) && (
+        <div className="flex flex-wrap items-center gap-1 px-0.5">
+          <FormatBadge format={story.format} />
+          <EraBadge era={story.era} />
+          <AudienceBadge minAge={story.audience_min_age} />
+        </div>
+      )}
       {footer && <div className="flex">{footer}</div>}
     </Link>
   );

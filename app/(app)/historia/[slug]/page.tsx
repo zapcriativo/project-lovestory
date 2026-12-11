@@ -8,7 +8,8 @@ import { StoryCover } from "@/components/story-cover";
 import { CharacterAvatar } from "@/components/character-avatar";
 import { FollowButton } from "@/components/follow-button";
 import { durationLabel, freeKind, freeRing, freeUntilLabel, intensityOf, needsAudioNotice } from "@/components/story-meta";
-import { FreeBadge, IntensityFlames } from "@/components/story-badges";
+import { isPeriodEra } from "@/lib/eras";
+import { AudienceBadge, EraBadge, FormatBadge, FreeBadge, IntensityFlames } from "@/components/story-badges";
 import { Badge, buttonStyles, Icon } from "@/components/ui";
 import { LoginButton } from "@/components/login-button";
 import { getEnabledLanguages, getT } from "@/lib/i18n/server";
@@ -32,7 +33,7 @@ export default async function StoryPage({ params }: PageProps<"/historia/[slug]"
   // Sem texto no idioma do site, a história vem no original (`isFallback`): a página não some.
   const data = await getStoryBySlug(slug, lang);
   if (!data) notFound();
-  const { story, tags, cast, access, sampleRatio, isFallback, signature } = data;
+  const { story, tags, cast, access, sampleRatio, isFallback, signature, era, audienceMinAge, avgAge, format, pointOfView } = data;
 
   const [saved, progress, seriesInfo, enabledLanguages] = await Promise.all([
     // Visitante não tem biblioteca nem progresso (nada é salvo sem conta).
@@ -164,7 +165,26 @@ export default async function StoryPage({ params }: PageProps<"/historia/[slug]"
                 <FreeBadge story={story} withUntil />
               </li>
             )}
+            {format === "anonymous" && (
+              <li>
+                <FormatBadge format={format} />
+              </li>
+            )}
+            {format !== "anonymous" && pointOfView === "first" && (
+              <li className="text-muted">{t("storyMeta.povFirstNote")}</li>
+            )}
+            {isPeriodEra(era) && (
+              <li>
+                <EraBadge era={era} />
+              </li>
+            )}
+            {audienceMinAge && (
+              <li>
+                <AudienceBadge minAge={audienceMinAge} />
+              </li>
+            )}
           </ul>
+          {avgAge ? <p className="-mt-3 text-xs text-muted">{t("storyMeta.avgAge", { age: avgAge })}</p> : null}
 
           {story.synopsis && <p lang={story.language} className="max-w-2xl whitespace-pre-line leading-relaxed text-muted">{story.synopsis}</p>}
 

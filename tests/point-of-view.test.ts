@@ -70,6 +70,24 @@ describe("povBlock e prompts", () => {
     expect(text(biblePrompt("Tema qualquer longo", "", { ...first, narratorId: "n1" }, ["media"], cast))).toContain('exatamente "Ana"');
   });
 
+  it("voz de gente comum: forte no anônimo, leve na 1ª pessoa, ausente na 3ª, em todos os idiomas", () => {
+    const a = povBlock(anon, "Ana");
+    expect(a).toMatch(/PESSOA COMUM/);
+    expect(a).toMatch(/aí/);
+    expect(a).toMatch(/meu coração disparou/);
+    expect(a).toMatch(/sem moral da história/);
+    const f = povBlock(first, "Ana");
+    expect(f).toMatch(/Voz: na 1ª pessoa/);
+    expect(f).not.toMatch(/PESSOA COMUM/);
+    expect(f).toMatch(/PROIBIDO/);
+    expect(povBlock(base, "Ana")).toBe("");
+    for (const [language, marker] of [["en", "my heart raced"], ["es", "mi corazón se aceleró"], ["fr", "mon cœur s'est emballé"]] as const) {
+      expect(povBlock({ ...anon, language, languageName: language }, "Ana")).toContain(marker);
+    }
+    expect(text(partPrompt(bible, anon, 2, ["x"], ""))).toMatch(/PESSOA COMUM/);
+    expect(text(partPrompt(bible, anon, 2, ["x"], ""))).toContain(SAFETY_RULES);
+  });
+
   it("conto anônimo: confessional, ficção rotulada, assinatura fora do texto, abertura e fecho nas partes certas", () => {
     const b = text(biblePrompt("Tema qualquer longo", "", anon, ["media"]));
     expect(b).toMatch(/CONTO ANÔNIMO ENVIADO/);

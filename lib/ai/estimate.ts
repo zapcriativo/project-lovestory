@@ -120,8 +120,9 @@ export function pickCheapestSeedream(inputImages: number): string {
 }
 
 /**
- * Imagens base que a estimativa assume na imagem íntima: 2 avatares + 1 referência de pose (o pior caso; sem
- * referência sai mais barato).
+ * Imagens base que a estimativa assume na imagem íntima: 2 avatares + 1 referência de pose (o pior caso do casal; sem
+ * referência sai mais barato) = 3. No ménage são 3 avatares e a referência não vai (não cabe no limite de 3 do Qwen):
+ * também 3 imagens base, então a mesma estimativa (seedream-v4-edit, US$ 0,05) vale para casal e ménage.
  */
 export const ESTIMATE_INTIMATE_INPUT_IMAGES = 3;
 

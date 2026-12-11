@@ -23,6 +23,8 @@ import type { FormState } from "@/lib/actions/auth";
  * category_ids (repetido; ids de categorias: a história rascunho nasce ligada a elas; só ligam, os prompts não mudam),
  * acts (repetido, NA ORDEM da cena íntima; ids de ACT_OPTIONS em lib/ai/acts.ts, no máximo MAX_ACTS; omitido = a action
  * sorteia o padrão: 4 atos, o 1º sempre sexo oral; id desconhecido = erro "Ato ou posição inválido."),
+ * era (lib/eras.ts: contemporary padrão | twentieth | nineteenth | eighteenth | renaissance | medieval | ancient; vazio = padrão),
+ * audience_min_age ("30" | "40" | "50"; vazio = todos os adultos),
  * point_of_view ("third" padrão | "first"), format ("story" padrão | "anonymous": conto anônimo enviado, força
  * 1ª pessoa e ganha assinatura "Nome - Cidade" criada pela IA), narrator_id (uuid de uma personagem de cast_ids que narra
  * em 1ª pessoa; vazio = a IA escolhe entre as personagens da bíblia; só vale em 1ª pessoa),
@@ -96,6 +98,9 @@ export async function startGeneration(_prev: FormState, formData: FormData): Pro
         // Ponto de vista e formato (conto anônimo = sempre 1ª pessoa; já normalizado pelo schema).
         pointOfView: d.point_of_view,
         format: d.format,
+        // Época (padrão contemporânea) e público-alvo (30/40/50): gravados em stories.era / stories.audience_min_age.
+        era: d.era,
+        ...(d.audience_min_age ? { audienceMinAge: d.audience_min_age } : {}),
         ...(d.narrator_id ? { narratorId: d.narrator_id } : {}),
         // Sem escolha: padrão sorteado (o 1º é sempre sexo oral). A lista fica gravada no job (settings.acts).
         acts: normalizeActs(d.acts),

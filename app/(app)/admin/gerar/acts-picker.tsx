@@ -1,13 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ACT_GROUP_LABELS, ACT_OPTIONS, DEFAULT_ACTS_COUNT, defaultActs, MAX_ACTS, type ActGroup } from "@/lib/ai/acts";
+import { ACT_GROUP_LABELS, ACT_OPTIONS, DEFAULT_ACTS_COUNT, defaultActs, MAX_ACTS, TRIO_ACT_OPTIONS, type ActGroup } from "@/lib/ai/acts";
 import { cx } from "@/components/ui";
 
 type Intensity = "leve" | "media" | "intensa";
 
-const LABELS = new Map(ACT_OPTIONS.map((o) => [o.id, o.label]));
-const GROUPS: ActGroup[] = ["oral", "posicao"];
+const LABELS = new Map([...ACT_OPTIONS, ...TRIO_ACT_OPTIONS].map((o) => [o.id, o.label]));
+const COUPLE_GROUPS: ActGroup[] = ["oral", "posicao"];
+const TRIO_GROUPS: ActGroup[] = ["trio"];
 
 const INTENSITY_HELP: Record<Intensity, string> = {
   leve: "Leve: o texto só insinua, sem detalhes.",
@@ -25,8 +26,10 @@ const textButton =
  * interface. `acts === null` = ainda não sorteou o padrão (o sorteio roda depois de montar, para não dar descompasso
  * de hidratação). Cada ato escolhido vira um <input type="hidden" name="acts"> NA ORDEM da lista.
  */
-export function ActsPicker({ acts, onChange, intensity }: { acts: string[] | null; onChange: (next: string[]) => void; intensity: Intensity }) {
+export function ActsPicker({ acts, onChange, intensity, menage = false }: { acts: string[] | null; onChange: (next: string[]) => void; intensity: Intensity; menage?: boolean }) {
   const list = acts ?? [];
+  const options = menage ? TRIO_ACT_OPTIONS : ACT_OPTIONS;
+  const groups = menage ? TRIO_GROUPS : COUPLE_GROUPS;
   const full = list.length >= MAX_ACTS;
   const [announce, setAnnounce] = useState("");
   // Depois de mover/remover, devolve o foco ao botão certo (a lista é reordenada e o React pode soltar o foco).
@@ -77,7 +80,7 @@ export function ActsPicker({ acts, onChange, intensity }: { acts: string[] | nul
 
   const reroll = () => {
     setAnnounce("Atos sorteados de novo.");
-    onChange(defaultActs());
+    onChange(defaultActs(Math.random, { menage }));
   };
 
   const clear = () => {
@@ -170,11 +173,11 @@ export function ActsPicker({ acts, onChange, intensity }: { acts: string[] | nul
       )}
 
       <div className="space-y-3 pt-1">
-        {GROUPS.map((group) => (
+        {groups.map((group) => (
           <div key={group} role="group" aria-label={`Adicionar: ${ACT_GROUP_LABELS[group]}`} className="space-y-1.5">
             <p className="text-xs font-medium uppercase tracking-wide text-muted">{ACT_GROUP_LABELS[group]}</p>
             <div className="flex flex-wrap gap-2">
-              {ACT_OPTIONS.filter((o) => o.group === group).map((o) => {
+              {options.filter((o) => o.group === group).map((o) => {
                 const chosen = list.includes(o.id);
                 const blocked = !chosen && full;
                 return (

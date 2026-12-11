@@ -244,6 +244,18 @@ const en: Messages = {
     emptyFree: "No free stories right now. Come back soon.",
     emptyFilters: "Nothing found. Try removing a filter.",
     emptyNone: "There are no published stories yet. Come back soon.",
+    ages: "CHARACTERS' AVERAGE AGE",
+    ageMin: "From (years)",
+    ageMax: "To (years)",
+    ageApply: "Apply",
+    ageClear: "Clear age",
+    ageHint: "Between {min} and {max} years.",
+    audience: "AUDIENCE",
+    audienceOption: "{age}+",
+    audienceTitle: "For readers aged {age} or older",
+    audienceNote: "Pick one; tap again to remove.",
+    eras: "ERA",
+    clearEras: "Clear eras",
   },
 
   category: {
@@ -417,6 +429,26 @@ const en: Messages = {
     resumeNote: "You pick up each story where you left off.",
   },
 
+  eras: {
+    contemporary: "Today",
+    twentieth: "20th century",
+    nineteenth: "19th century",
+    eighteenth: "18th century",
+    renaissance: "Renaissance",
+    medieval: "Medieval",
+    ancient: "Ancient world",
+  },
+
+  eraHints: {
+    contemporary: "Today",
+    twentieth: "1900–1970",
+    nineteenth: "Victorian, Regency",
+    eighteenth: "About 300 years ago: rococo, courts, revolution",
+    renaissance: "15th–17th century",
+    medieval: "Middle Ages",
+    ancient: "Rome, Greece, Egypt…",
+  },
+
   storyMeta: {
     narratedSr: "with narration",
     freeUntil: "Free this month until {date}",
@@ -425,6 +457,13 @@ const en: Messages = {
     intensityMedia: "Medium",
     intensityIntensa: "Intense",
     freeWhole: "Free, in full",
+    audience: "For readers {age}+",
+    formatAnonymous: "Anonymous story",
+    formatStory: "Story",
+    povFirst: "1st person",
+    povThird: "3rd person",
+    povFirstNote: "Told in first person",
+    avgAge: "Characters' average age: {age}",
   },
 
   freeMonth: {

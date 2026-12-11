@@ -165,6 +165,10 @@ export const stories = pgTable("stories", {
   /** Assinatura do conto anônimo (nome fictício e cidade); NÃO faz parte do texto. */
   signature_name: text("signature_name"),
   signature_city: text("signature_city"),
+  /** Época do cenário (lib/eras.ts): contemporary (padrão) | twentieth | nineteenth | eighteenth | renaissance | medieval | ancient. */
+  era: text("era").default("contemporary").notNull(),
+  /** Público-alvo: voltada para quem tem 30+, 40+ ou 50+; nulo = todos os adultos. */
+  audience_min_age: integer("audience_min_age"),
 });
 
 export const story_contents = pgTable("story_contents", {
@@ -633,6 +637,10 @@ export const story_catalog = pgView("story_catalog", {
   narrator_character_id: uuid("narrator_character_id"),
   signature_name: text("signature_name"),
   signature_city: text("signature_city"),
+  era: text("era").notNull(),
+  audience_min_age: integer("audience_min_age"),
+  /** Idade média (inteira) das personagens individuais publicadas do elenco; null sem idades. */
+  avg_age: integer("avg_age"),
 }).existing();
 
 export const category_catalog = pgView("category_catalog", {

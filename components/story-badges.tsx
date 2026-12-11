@@ -4,6 +4,7 @@ import { Badge, cx, Icon } from "@/components/ui";
 import { durationLabel, freeKind, freeUntilLabel, intensityOf, type DurationSource, type FreeSource } from "@/components/story-meta";
 import { useLocale, useT } from "@/lib/i18n/client";
 import type { MessageKey } from "@/lib/i18n/translate";
+import { ERA_MESSAGE_KEYS, isPeriodEra } from "@/lib/eras";
 
 // Selos e metadados da história que levam texto da interface. Client components (usam o idioma do provider) para
 // poderem ser usados tanto em páginas de servidor quanto no carrossel; as regras puras ficam em story-meta.ts.
@@ -105,6 +106,43 @@ export function IntensityFlames({
           {label}
         </span>
       )}
+    </span>
+  );
+}
+
+/** Selo da época ("Séc. XVIII"); nada para história contemporânea (ou sem época). */
+export function EraBadge({ era, className }: { era: string | null | undefined; className?: string }) {
+  const t = useT();
+  if (!isPeriodEra(era)) return null;
+  return (
+    <span className={className}>
+      <Badge tone="muted">
+        <Icon name="clock" className="size-3.5" /> {t(ERA_MESSAGE_KEYS[era] as MessageKey)}
+      </Badge>
+    </span>
+  );
+}
+
+/** "Para quem tem 40+" quando a história tem público-alvo; senão nada. */
+export function AudienceBadge({ minAge, className }: { minAge: number | null | undefined; className?: string }) {
+  const t = useT();
+  if (!minAge) return null;
+  return (
+    <span className={className}>
+      <Badge tone="muted">{t("storyMeta.audience", { age: minAge })}</Badge>
+    </span>
+  );
+}
+
+/** Selo "Conto anônimo"; nada para história comum (`format = "story"` é o padrão e não leva selo). */
+export function FormatBadge({ format, className }: { format: string | null | undefined; className?: string }) {
+  const t = useT();
+  if (format !== "anonymous") return null;
+  return (
+    <span className={className}>
+      <Badge tone="rose">
+        <Icon name="eye-off" className="size-3.5" /> {t("storyMeta.formatAnonymous")}
+      </Badge>
     </span>
   );
 }

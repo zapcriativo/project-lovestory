@@ -3,6 +3,7 @@ import { z } from "zod";
 import { MAX_CHOSEN_TAGS } from "@/lib/ai/tags";
 import { MAX_MINUTES, MIN_MINUTES, maxMinutesFor } from "@/lib/ai/length";
 import { isActId, MAX_ACTS } from "@/lib/ai/acts";
+import { DEFAULT_ERA, ERAS } from "@/lib/eras";
 
 export const startGenerationSchema = z.object({
   theme: z.string().trim().min(10, "Descreva o tema com pelo menos 10 caracteres.").max(500),
@@ -45,13 +46,24 @@ export const startGenerationSchema = z.object({
   point_of_view: z.enum(["third", "first"], { error: "Ponto de vista inválido." }).optional(),
   /** Quem narra em 1ª pessoa: id de uma personagem escolhida em `cast_ids`. Vazio/ausente = a IA escolhe na bíblia. */
   narrator_id: z.union([z.literal(""), z.uuid("Narradora inválida.")]).optional(),
+  /** Época do cenário (lib/eras.ts; padrão "contemporary"; vazio = padrão). */
+  era: z.union([z.literal(""), z.enum(ERAS, { error: "Época inválida." })]).optional(),
+  /** Público-alvo da história: "30" | "40" | "50"; vazio/ausente = todos os adultos. */
+  audience_min_age: z.union([z.literal(""), z.enum(["30", "40", "50"], { error: "Público-alvo inválido (30, 40 ou 50)." })]).optional(),
   /** "story" (padrão) ou "anonymous" (conto anônimo enviado: 1ª pessoa, com assinatura "Nome - Cidade"). */
   format: z.enum(["story", "anonymous"], { error: "Formato inválido." }).optional(),
 }).transform((d) => {
   // Conto anônimo é sempre em 1ª pessoa (quem enviou é quem narra).
   const format = d.format ?? "story";
   const pointOfView = format === "anonymous" ? ("first" as const) : (d.point_of_view ?? "third");
-  return { ...d, format, point_of_view: pointOfView, narrator_id: d.narrator_id || undefined };
+  return {
+    ...d,
+    format,
+    point_of_view: pointOfView,
+    narrator_id: d.narrator_id || undefined,
+    era: d.era || DEFAULT_ERA,
+    audience_min_age: d.audience_min_age ? (Number(d.audience_min_age) as 30 | 40 | 50) : undefined,
+  };
 }).refine((d) => !d.narrator_id || d.point_of_view === "first", {
   path: ["narrator_id"],
   message: "Escolher quem narra só vale na primeira pessoa.",

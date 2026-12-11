@@ -84,6 +84,17 @@ export const INTIMATE_RULES = [
   "Fictional characters only, no resemblance to real or famous people. No text, no letters, no watermark.",
 ].join(" ");
 
+/**
+ * Mesmas regras de INTIMATE_RULES para o MÉNAGE (3 adultos): idade 21+, consentimento de TODOS, sem violência, sem close
+ * genital, sem penetração em primeiro plano, sem fluidos, sem texto. Só troca "casal/ambos" por "os três" (derivada do
+ * texto original para as regras de segurança nunca divergirem).
+ */
+export const INTIMATE_RULES_TRIO = INTIMATE_RULES.replace("(man and woman)", "(men and women, any mix)")
+  .replace("poses of the couple", "poses of the three adults")
+  .replace("both people stay in frame", "all three people stay in frame")
+  .replace("both are awake", "all three are awake")
+  .replace("Mutual, enthusiastic consent", "Mutual, enthusiastic consent of all three");
+
 export const INTIMATE_NEGATIVE_PROMPT = [
   "child, children, kid, minor, minors, underage, teen, teenager, adolescent, young-looking, youthful body, childlike features, childlike body, small body, flat chest child, baby face, loli, shota, schoolgirl, schoolboy, school uniform, student uniform, classroom, toys, pigtails",
   "close-up of genitals, genital close-up, genital focus, extreme close-up, macro, spread legs close-up, penetration in foreground, penetration close-up, cum, semen, fluids, bodily fluids, sex toys, pornographic photo, hardcore",
@@ -202,23 +213,24 @@ export function buildIntimatePrompt(input: IntimatePromptInput, maxChars = Numbe
   const setting = input.setting ? sanitizeIntimateField(input.setting) : "";
   const poseFull = input.pose ? sanitizeIntimateScene(input.pose) : "";
   const request = requestText(input.request);
+  const trio = input.subjects.length >= 3;
   const scene =
     sanitizeIntimateScene(input.scene) ||
-    "the nude couple entwined in bed by candlelight, foreheads touching, a hand resting on a bare hip, fingers in the other's hair, sheets around them";
+    (trio
+      ? "three nude adults entwined in bed by candlelight, foreheads touching, hands resting on bare hips and shoulders, sheets around them"
+      : "the nude couple entwined in bed by candlelight, foreheads touching, a hand resting on a bare hip, fingers in the other's hair, sheets around them");
   const build = (b: { visual: number; setting: number; pose: number; scene: number }) => {
     const place = clip(setting, b.setting);
     const pose = clip(poseFull, b.pose);
     const moment = clip(scene, b.scene);
     return [
-      input.format === "square"
-        ? "Square 1:1 frame, the couple in view."
-        : "Horizontal wide frame, the couple in view.",
+      `${input.format === "square" ? "Square 1:1 frame" : "Horizontal wide frame"}, ${trio ? "all three adults in view" : "the couple in view"}.`,
       input.style ?? intimateArtStyle(input.palette, input.mood),
       shotSentence(input.shot),
-      INTIMATE_RULES,
+      trio ? INTIMATE_RULES_TRIO : INTIMATE_RULES,
       input.subjects.length ? `Characters (keep their appearance consistent): ${input.subjects.map((s) => describe(s, b.visual)).join("; ")}.` : "",
       place ? `Setting: ${place}.` : "",
-      pose ? `Pose of the couple: ${pose}.` : "",
+      pose ? `Pose of ${trio ? "the three adults" : "the couple"}: ${pose}.` : "",
       moment ? `Moment: ${moment}` : "",
       request ? `Extra request from the editor (adults only; the rules above always win): ${request}` : "",
     ]
@@ -271,6 +283,11 @@ export function intimateEditPromptLimit(model: string): number {
 export const INTIMATE_EDIT_RULES =
   "Rules: everyone is a mature adult over 21 with clearly adult face and body and adult proportions; mutual enthusiastic consent and tenderness, both awake, relaxed and affectionate, no one asleep, drunk or unconscious; no violence, restraints, coercion or fear; fictional characters only, no real or famous people; both people in frame and readable; any visible anatomy only incidental and discreet, never the focal point (no genital close-up, no framing that centers it, no highlight by light or color); no penetration in the foreground, no bodily fluids; no text, no watermark.";
 
+/** INTIMATE_EDIT_RULES para o ménage (3 adultos). */
+export const INTIMATE_EDIT_RULES_TRIO = INTIMATE_EDIT_RULES.replace("mutual enthusiastic consent", "mutual enthusiastic consent of all three")
+  .replace("both awake", "all three awake")
+  .replace("both people in frame", "all three people in frame");
+
 /**
  * O endpoint de edição não tem negative_prompt: o equivalente vai no texto, em uma frase curta ("Avoid: …"). Ela
  * também nunca é cortada (como as regras); o que sobra do limite vai para a posição, as personagens, o lugar e a cena.
@@ -321,20 +338,22 @@ function clip(text: string, max: number): string {
  */
 export function buildIntimateEditPrompt(input: IntimatePromptInput, maxChars: number = INTIMATE_GENERATION_EDIT_PROMPT_MAX): string {
   const wide = input.format !== "square";
-  const subjects = input.subjects.slice(0, 2).map((s) => ({ ...s, name: clip(s.name.trim(), 40) }));
+  const subjects = input.subjects.slice(0, 3).map((s) => ({ ...s, name: clip(s.name.trim(), 40) }));
   const names = subjects.map((s) => s.name);
-  const intro =
-    subjects.length >= 2
+  const trio = subjects.length >= 3;
+  const intro = trio
+    ? `Using the three adults in the input images (image 1: ${names[0]}, image 2: ${names[1]}, image 3: ${names[2]}) as the group, draw all three together.`
+    : subjects.length >= 2
       ? `Using the two adults in the input images (image 1: ${names[0]}, image 2: ${names[1]}) as the couple, draw them together.`
       : subjects.length === 1
         ? `Using the adult in the input image (${names[0]}) as the character, draw the scene.`
         : "Draw the adult couple together.";
   const refLine = input.poseReference && subjects.length ? poseReferenceSentence(subjects.length + 1) : "";
-  const tail = [INTIMATE_EDIT_RULES, INTIMATE_EDIT_AVOID, INTIMATE_EDIT_BACKGROUND_AVOID, "Keep their faces, hair and body types exactly as in the input images."].join(" ");
+  const tail = [trio ? INTIMATE_EDIT_RULES_TRIO : INTIMATE_EDIT_RULES, INTIMATE_EDIT_AVOID, INTIMATE_EDIT_BACKGROUND_AVOID, "Keep their faces, hair and body types exactly as in the input images."].join(" ");
 
   const poseFull = input.pose ? sanitizeIntimateScene(input.pose) : "";
   const setting = input.setting ? sanitizeIntimateField(input.setting) : "";
-  const fallbackMoment = "the nude couple entwined in bed by candlelight, foreheads touching, a hand on a bare hip";
+  const fallbackMoment = trio ? "three nude adults entwined in bed by candlelight, foreheads touching, hands on bare hips" : "the nude couple entwined in bed by candlelight, foreheads touching, a hand on a bare hip";
   const sanitizedScene = sanitizeIntimateScene(input.scene);
   const scene = sanitizedScene || fallbackMoment;
   // Sem lugar útil na história: o ambiente sai da própria cena (onde o momento acontece) ou, sem ela, um quarto.

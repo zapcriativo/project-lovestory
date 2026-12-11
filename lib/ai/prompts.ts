@@ -3,10 +3,12 @@
 import { formatExistingCast, type CastCharacter } from "@/lib/ai/cast";
 import { INTENSA_ARC, intensaArcWords, intensaPartWords, sceneImagePart } from "@/lib/ai/length";
 import { INTIMATE_POSES, poseCatalogText } from "@/lib/ai/poses";
+import { isMenage, menageBibleBlock, menagePartBlock } from "@/lib/ai/menage";
 import { actsForPart, actsIdList, actsPromptList, getAct, MAX_ACTS, posesForAct } from "@/lib/ai/acts";
 import { sanitizeIntimateField, sanitizeIntimateScene } from "@/lib/venice/intimate-prompt";
 import { DESIRE_GAZE, GOUACHE_STYLE, NATURAL_IMPERFECTION, SCENE_LIGHT, compositionSentence, paletteSentence } from "@/lib/ai/art-direction";
 import { languageProfile, type LanguageProfile } from "@/lib/ai/languages";
+import { eraBlock, eraImageClause, isPeriodEra, type AudienceMinAge, type Era } from "@/lib/eras";
 
 export type Intensity = "leve" | "media" | "intensa";
 
@@ -47,6 +49,10 @@ export type GenerationSettings = {
   pointOfView?: PointOfView;
   /** Personagem do elenco que narra em 1ª pessoa (uuid); ausente = a IA escolhe na bíblia, entre as personagens. */
   narratorId?: string;
+  /** Época do cenário (lib/eras.ts; padrão "contemporary"). Grava `stories.era`; entra na bíblia e em toda parte (`eraBlock`) e nas imagens. */
+  era?: Era;
+  /** Público-alvo (30, 40 ou 50; ausente = todos os adultos). Grava `stories.audience_min_age`; entra no `eraBlock`. */
+  audienceMinAge?: AudienceMinAge;
   /** Formato (padrão "story"). "anonymous": conto enviado por alguém anônimo, 1ª pessoa, assinatura "Nome - Cidade". */
   format?: StoryFormat;
   /** Idioma do texto ORIGINAL (código de `languages`; padrão pt-BR). Grava `stories.original_language`. */
@@ -247,6 +253,45 @@ export function isAnonymousFormat(settings: Pick<GenerationSettings, "format">):
 }
 
 /**
+ * Voz de relato de gente comum (dez/2026): a 1ª pessoa soa como alguém escrevendo uma carta/e-mail para um site, não como
+ * texto literário nem "cara de IA". Por idioma: marcas de fala, abertura de exemplo e clichês proibidos. Só vale em 1ª pessoa
+ * (a 3ª pessoa não usa). Não mexe em explicitude, atos nem SAFETY_RULES.
+ */
+export const PLAIN_VOICE: Record<string, { fillers: string; opening: string; banned: string }> = {
+  "pt-BR": {
+    fillers: `"aí", "tipo", "sei lá", "confesso que", "né", "então", "olha", "enfim"`,
+    opening: `"Oi, vou contar uma coisa que aconteceu comigo..."`,
+    banned: `"meu coração disparou", "o ar entre nós", "eletricidade", "choque elétrico", "turbilhão", "sinfonia", "dança" como metáfora, "o tempo parou", "ondas de prazer", "o mundo desapareceu"`,
+  },
+  en: {
+    fillers: `"so", "like", "I mean", "honestly", "I don't know", "anyway", "I have to admit"`,
+    opening: `"Hi, I wanted to tell you about something that happened to me..."`,
+    banned: `"my heart raced", "the air between us", "electricity", "a jolt of electricity", "whirlwind", "symphony", "dance" as a metaphor, "time stood still", "waves of pleasure", "the world faded away"`,
+  },
+  es: {
+    fillers: `"o sea", "como que", "no sé", "bueno", "la verdad", "te juro", "total"`,
+    opening: `"Hola, quería contarles algo que me pasó..."`,
+    banned: `"mi corazón se aceleró", "el aire entre nosotros", "electricidad", "descarga eléctrica", "torbellino", "sinfonía", "baile" como metáfora, "el tiempo se detuvo", "oleadas de placer", "el mundo desapareció"`,
+  },
+  fr: {
+    fillers: `"enfin", "genre", "du coup", "je ne sais pas", "franchement", "bref", "j'avoue"`,
+    opening: `"Bonjour, je voulais vous raconter quelque chose qui m'est arrivé..."`,
+    banned: `"mon cœur s'est emballé", "l'air entre nous", "électricité", "décharge électrique", "tourbillon", "symphonie", "danse" comme métaphore, "le temps s'est arrêté", "vagues de plaisir", "le monde a disparu"`,
+  },
+};
+
+/** Bloco de voz comum: forte no conto anônimo, mais leve na 1ª pessoa em geral. Escrito em pt; os exemplos seguem o idioma. */
+export function plainVoiceBlock(settings: Pick<GenerationSettings, "language" | "languageName" | "format" | "pointOfView">): string {
+  const lang = settingsLanguage(settings);
+  const v = PLAIN_VOICE[lang.code] ?? PLAIN_VOICE.en;
+  const banned = `PROIBIDO (cara de texto gerado por IA): clichês e frases feitas como ${v.banned}; listas de três adjetivos; frase de efeito ou "frase de impacto" no fim de parágrafo; metáforas e comparações rebuscadas; tom poético ou de romance. Prefira o fato concreto ao enfeite.`;
+  if (isAnonymousFormat(settings)) {
+    return `Voz (muito importante): escreva como uma PESSOA COMUM contando por e-mail ou carta, sem experiência de escrita, em ${lang.writing}. Palavras do dia a dia, frases curtas e simples, às vezes meio atrapalhadas, repetindo palavra ou voltando atrás ("quer dizer..."). Use marcas de fala naturais com moderação (${v.fillers}). A abertura situa o relato como mensagem enviada (ex.: ${v.opening}). Traga detalhes concretos e banais: a roupa, a música que tocava, uma bobagem que falaram, o que comeram ou beberam. O final é natural, sem moral da história nem lição. ${banned} Isto muda só a voz: o nível de explicitude e as demais regras continuam iguais.`;
+  }
+  return `Voz: na 1ª pessoa, soe como uma pessoa real contando, com palavras do dia a dia e frases simples, sem floreio literário (marcas de fala só quando couberem: ${v.fillers}). ${banned} Isto muda só a voz: o nível de explicitude e as demais regras continuam iguais.`;
+}
+
+/**
  * Bloco do ponto de vista (vazio em 3ª pessoa/história: os prompts de sempre não mudam). Entra na bíblia e em TODA parte
  * (cada parte é uma chamada separada, então repete a regra). `narratorName` = quem narra (vazio na bíblia sem escolha:
  * a IA escolhe entre as personagens). `part` = a parte sendo escrita (abertura/fecho do conto anônimo).
@@ -261,6 +306,7 @@ export function povBlock(
   const lang = settingsLanguage(settings);
   const anon = isAnonymousFormat(settings);
   const who = narratorName?.trim();
+  const voice = plainVoiceBlock(settings);
   const lines = [
     `Ponto de vista: PRIMEIRA PESSOA. ${who ? `Quem conta a história é ${who}, uma das personagens (adulta), no "${lang.firstPerson.pronoun}" (1ª pessoa em ${lang.writing})` : `Quem conta a história é UMA das personagens, adulta (veja "narrator" abaixo), no "${lang.firstPerson.pronoun}" (1ª pessoa em ${lang.writing})`}: a narração usa sempre a 1ª pessoa e NUNCA troca de pessoa nem passa para a 3ª pessoa no meio do texto, nem nas cenas íntimas. As outras personagens aparecem pelo nome e pelas falas. Só se sabe o que a narradora vê, ouve, sente e pensa (o que as outras sentem, ela deduz pelo corpo e pelas falas). Cada fala segue a convenção de diálogo e a marcação do narrador fica na 1ª pessoa (ex.: "— Vem — eu disse."). Isto muda só a voz do texto: a intensidade, os atos e todas as regras acima continuam iguais.`,
   ];
@@ -269,6 +315,7 @@ export function povBlock(
       `Formato: CONTO ANÔNIMO ENVIADO, escrito como o relato que alguém manda de forma anônima, em tom confessional: a abertura é de quem conta se apresentando (quem é, a situação, por que está contando), a linguagem é coloquial e próxima, os parágrafos são curtos, com interjeições curtas ("ai, meu Deus", "juro", "nossa") e comentários diretos a quem lê, e o fecho é pessoal (como se sente, o que ficou). É FICÇÃO: nunca afirme nem sugira que o relato é verídico, real ou "aconteceu de verdade". Quem conta é um pseudônimo fictício e adulto. A assinatura (nome e cidade) NÃO entra no texto: é um campo separado.`,
     );
   }
+  lines.push(voice);
   const p = where.part;
   if (p) {
     if (anon && p.number === 1) lines.push(`Esta parte abre o conto: comece com a abertura confessional (quem conta se apresenta e diz por que está contando), já situando a cidade e as personagens.`);
@@ -283,6 +330,39 @@ export function povBlock(
     );
   }
   return lines.join("\n");
+}
+
+/**
+ * Tipos de composição da capa. O tipo é sorteado de forma determinística por história (hash do tema + contexto), para a
+ * variedade não depender da sorte do modelo; "casal abraçado" nunca é o padrão. Descrições em inglês (vão ao prompt de imagem).
+ */
+export const COVER_KINDS = [
+  { id: "object", label: "symbolic object in the foreground", hint: "a single symbolic object from the story in the foreground (a key, a glass, a ring on a nightstand, a scarf, a ticket), the place softly out of focus behind it" },
+  { id: "landmark", label: "iconic city landmark with mood", hint: "an iconic place of the story's city under the story's weather and light, small figures or none, atmosphere first" },
+  { id: "detail", label: "scene detail", hint: "a close detail of the key moment: two hands almost touching, a half-open door, a lit window, a table set for two" },
+  { id: "silhouette", label: "figure from behind or silhouette", hint: "one character seen from behind or as a silhouette, looking at the city, the sea or a window, the face not shown" },
+  { id: "action", label: "scene of movement", hint: "a moment of movement in the story: running through rain, a dance, a car at night, a train platform, a staircase" },
+  { id: "distance", label: "two figures at a distance", hint: "two characters far apart in a wide space, the tension between them carried by the space, light and composition (not touching)" },
+  { id: "reflection", label: "reflection or framing", hint: "the characters seen through a reflection, a doorway, a window or a mirror, with an unusual frame" },
+] as const;
+export type CoverKindId = (typeof COVER_KINDS)[number]["id"];
+
+function hashString(text: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
+
+/** Tipo de composição determinístico da história; nunca devolve `avoid` (ex.: o da série anterior) quando há alternativa. */
+export function coverKindFor(seed: string, avoid?: string | null) {
+  const pool = COVER_KINDS.filter((k) => k.id !== avoid);
+  return pool[hashString(seed) % pool.length];
+}
+
+/** Instrução de conceito de capa que entra na bíblia. */
+export function coverConceptRule(seed: string) {
+  const kind = coverKindFor(seed);
+  return `Tipo de composição da capa (sorteado, siga-o): ${kind.label} — ${kind.hint}.`;
 }
 
 export function biblePrompt(
@@ -303,15 +383,18 @@ ${formatExistingCast(existingCast)}
 Regras para o elenco existente:
 - Mantenha nome, idade, origem, personalidade e aparência FIÉIS ao que está descrito acima, e coerentes com o que aconteceu nas histórias anteriores (não contradiga o passado; pode fazer referências leves a ele, sem spoiler desnecessário).
 - TODAS elas devem aparecer em "characters", com "existing_slug" igual ao slug indicado e "visual" copiado da aparência acima.
-${settings.regenerateText ? '- NÃO crie personagens novas: use SÓ as personagens do elenco acima (todas com "existing_slug" preenchido).' : `- Você pode criar personagens novas (com "existing_slug": null), desde que o total fique entre 2 e ${maxCharacters}.`}
+${settings.regenerateText ? '- NÃO crie personagens novas: use SÓ as personagens do elenco acima (todas com "existing_slug" preenchido).' : `- Você pode criar personagens novas (com "existing_slug": null), desde que o total fique entre ${isMenage(settings) ? 3 : 2} e ${maxCharacters}.`}
 `
     : "";
   const narratorName = settings.narratorId ? existingCast.find((c) => c.id === settings.narratorId)?.name : undefined;
   const pov = povBlock(settings, narratorName);
+  const era = eraBlock(settings.era, settings.audienceMinAge);
   const chosenTags = (settings.tagSlugs ?? []).filter((s) => tagSlugs.includes(s));
   const tagsBlock = chosenTags.length
     ? `\nTags escolhidas pelo editor — a história deve refletir: ${chosenTags.join(", ")}. Elas são obrigatórias: devolva todas em "tags" (pode acrescentar outras da lista, nunca remover estas).\n`
     : "";
+  const menage = isMenage(settings);
+  const menageBlock = menage ? menageBibleBlock({ existingCount: existingCast.length, noNewCharacters: Boolean(settings.regenerateText) }) : "";
   const actsBlock = settings.acts?.length
     ? `\nAtos e posições da cena íntima (escolhidos pelo editor), em ordem — o roteiro da cena os percorre nessa ordem:\n${settings.acts
         .map((id, i) => `${i + 1}. ${getAct(id)?.label ?? id}`)
@@ -335,23 +418,23 @@ Duração: cerca de ${settings.targetMinutes} minutos de narração (≈ ${words
 Número de partes do roteiro: ${settings.parts}
 Idioma da história: ${lang.writing}. Convenção de diálogo: ${lang.dialogueRule}.
 Intensidade: ${settings.intensity} — ${intensityGuide(settings.intensity, lang)}
-${settings.intensity === "intensa" ? intensaStructure(settings) : ""}${actsBlock}${tagsBlock}${castBlock}
-${cityRuleFor(lang)}${pov ? `\n\n${pov}` : ""}
+${settings.intensity === "intensa" ? intensaStructure(settings) : ""}${actsBlock}${tagsBlock}${menageBlock}${castBlock}
+${cityRuleFor(lang)}${era ? `\n\n${era}` : ""}${pov ? `\n\n${pov}` : ""}
 
 Devolva JSON com:
 - "title": título curto e marcante (até 40 caracteres).
 - "subtitle": chamada de uma frase (até 110 caracteres), como ${isAnonymousFormat(settings) ? `"Nunca contei isso a ninguém, mas aquela noite em Lisboa mudou tudo." (confessional, na 1ª pessoa de quem conta)` : `"Um encontro improvável em um bar de São Paulo e tudo o que vem depois."`} (exemplo em português: escreva a sua em ${lang.writing}).
 - "synopsis": sinopse de 2 a 3 frases, sem spoilers do final.
 - "tags": slugs escolhidos SOMENTE desta lista: ${tagSlugs.join(", ")}. Inclua ao menos uma representação, um estilo e exatamente uma intensidade${chosenTags.length ? ", mais todas as tags escolhidas pelo editor" : ""}.
-- "setting": a cidade real e famosa (nomeada) e o lugar específico nela, mais a época.
+- "setting": a cidade real e famosa (nomeada) e o lugar específico nela, mais a época${isPeriodEra(settings.era) ? " (a época indicada acima, com o lugar como era naquele tempo)" : ""}.
 - "tone": tom e estilo da narração (pessoa do narrador, ritmo).
 - "art_direction": em INGLÊS, a paleta-base das ILUSTRAÇÕES desta história (cada imagem ainda ajusta cor e luz ao seu momento), derivada do LUGAR e do CLIMA (não use uma paleta romântica padrão de vinho/ameixa/âmbar): 4 a 6 cores com nome de pigmento e onde aparecem, mais a luz típica do lugar. Ex.: Santos, armazém no porto → "sea-mist blues, oxidized rust, dull teal, sun-bleached cream, flat grey-white morning light off the water"; Lille no inverno → "rain greys, wet ochre, brick red, slate blue, pale diffuse daylight"; Detroit → "snow blue, tungsten yellow, steel grey, soot black, cold fluorescent and street light". Uma frase só.${
     settings.artDirection?.trim()
       ? ` O editor JÁ definiu a direção de arte (use-a, sem trocar as cores): ${settings.artDirection.trim()}`
       : ""
   }
-- "characters": 2 a ${maxCharacters} personagens com "name", "age" (18 ou mais), "description" (personalidade, desejo, conflito nesta história), "visual" (traços FIXOS da aparência em INGLÊS, para ilustração consistente: idade aparente, tom de pele, cabelo, olhos, corpo, marcas; NÃO inclua roupa, calçado nem acessórios, porque o figurino muda a cada cena) e "existing_slug" (slug do elenco existente, ou null se for personagem nova).
-- "cover_brief": em INGLÊS, a cena da capa: personagens (aparência), lugar, momento, luz. Sem texto na imagem.
+- "characters": ${menage ? 3 : 2} a ${maxCharacters} personagens com "name", "age" (18 ou mais), "description" (personalidade, desejo, conflito nesta história), "visual" (traços FIXOS da aparência em INGLÊS, para ilustração consistente: idade aparente, tom de pele, cabelo, olhos, corpo, marcas; NÃO inclua roupa, calçado nem acessórios, porque o figurino muda a cada cena${isPeriodEra(settings.era) ? "; em época, penteado e traços coerentes com ela, sem nada moderno" : ""}) e "existing_slug" (slug do elenco existente, ou null se for personagem nova).
+- "cover_brief": em INGLÊS, o CONCEITO da capa, específico DESTA história (objeto-símbolo, lugar icônico da cidade com clima e luz, detalhe de cena ou momento-chave), em 2 a 3 frases: o que está em primeiro plano, o lugar, a luz e o clima${isPeriodEra(settings.era) ? ", com vestuário e ambiente da época e sem nenhum objeto moderno" : ""}. ${coverConceptRule(`${theme}|${context}`)} PROIBIDO como padrão: "casal abraçado", casal se beijando de frente ou pose genérica de capa de romance; só use o casal juntos se a história pedir e, mesmo assim, de ângulo e composição incomuns. Se a composição incluir personagens, descreva a aparência de quem aparece; objeto ou paisagem não precisam de pessoas. Sem texto escrito na imagem, sem nudez.
 - "cover_alt": descrição da capa em ${lang.writing} para leitores de tela (até 150 caracteres).
 - "parts": lista com ${settings.parts} ${settings.parts === 1 ? "item" : "itens"} em ordem: "number" e "outline" (3 a 6 frases: o que acontece nesse trecho e o clima; ao citar os atos da cena íntima use termos neutros e curtos, como "sexo oral" ou "de quatro", sem vocabulário chulo). É UM texto contínuo dividido só para a escrita: as partes não são capítulos, não têm título nem gancho. A história começa na parte 1 e o arco se fecha, de forma satisfatória, na parte ${settings.parts}.${settings.intensity === "intensa" ? " Siga a estrutura obrigatória acima (abertura curta, cena de sexo longa no meio, desfecho curto)." : ""}`,
     },
@@ -440,6 +523,7 @@ export function partPrompt(bible: Bible, settings: GenerationSettings, number: n
   // Intensa: a imagem de cena vem da abertura (sceneImagePart), sem intimidade física.
   const openingImage = settings.intensity === "intensa" && number === sceneImagePart(total, "intensa");
   const pov = povBlock(settings, bible.narrator, { part: { number, total } });
+  const era = eraBlock(settings.era, settings.audienceMinAge);
   return [
     {
       role: "system" as const,
@@ -454,8 +538,8 @@ Responda somente com JSON válido no formato pedido.`,
 ${JSON.stringify({ title: bible.title, setting: bible.setting, tone: bible.tone, characters: bible.characters.map((c) => ({ name: c.name, age: c.age, description: c.description })), parts: bible.parts }, null, 1)}
 
 Intensidade: ${settings.intensity} — ${intensityGuide(settings.intensity, lang)}
-${partActsBlock(settings, number, total)}
-${cityRuleFor(lang)}${pov ? `\n${pov}` : ""}
+${partActsBlock(settings, number, total)}${isMenage(settings) ? `\n${menagePartBlock()}` : ""}
+${cityRuleFor(lang)}${era ? `\n${era}` : ""}${pov ? `\n${pov}` : ""}
 ${previousSummaries.length ? `O que já aconteceu nas partes anteriores:\n${previousSummaries.map((s, i) => `${i + 1}. ${s}`).join("\n")}` : isAnonymousFormat(settings) ? "Esta é a abertura: quem conta se apresenta (abertura confessional) e já situa o cenário e as personagens." : "Esta é a abertura: apresente os personagens e o cenário."}
 ${previousEnding ? `Final do trecho anterior (continue EXATAMENTE daqui, sem repetir nem resumir):\n"""${previousEnding}"""` : ""}
 
@@ -476,8 +560,8 @@ Devolva JSON com:
           : `uma cena marcante e sugestiva ${single ? "da história" : "deste trecho"}`
       } para ilustração horizontal: o que a imagem mostra NESSA passagem do texto — quem está lá, o que fazem, onde, a luz. Descreva só o visual, em termos sugestivos: o texto pode ser explícito, a ilustração não, então NÃO copie atos sexuais nem vocabulário explícito para cá. Sem nudez explícita e sem texto.
 - "image_cast": lista com os nomes (exatamente como na bíblia) SÓ das personagens que aparecem na ilustração: quem não está na passagem não entra.
-- "image_outfit": em INGLÊS, a roupa e os acessórios de CADA personagem de "image_cast" NAQUELA passagem, conforme o texto (ex.: ao sair da balada, "Helena in a fitted black cocktail dress and heels; Rafael in a dark shirt and jacket"). Se o texto não diz a roupa, escolha um figurino coerente com o lugar, a hora e a ocasião da passagem — nunca "roupa casual genérica" (camiseta, bermuda, descalço) fora de contexto. Só os traços FIXOS (cabelo, cor, idade, corpo) vêm da bíblia.
-- "image_place": em INGLÊS, o lugar exato, a hora do dia e a luz DESSE momento, conforme o texto (ex.: "wet street outside a Manhattan nightclub at 2 a.m., neon signs and streetlights"), não o cenário geral da história.
+- "image_outfit": em INGLÊS, a roupa e os acessórios de CADA personagem de "image_cast" NAQUELA passagem, conforme o texto (ex.: ao sair da balada, "Helena in a fitted black cocktail dress and heels; Rafael in a dark shirt and jacket"${isPeriodEra(settings.era) ? "; em época, figurino da época, nunca roupa moderna" : ""}). Se o texto não diz a roupa, escolha um figurino coerente com o lugar, a hora e a ocasião da passagem — nunca "roupa casual genérica" (camiseta, bermuda, descalço) fora de contexto. Só os traços FIXOS (cabelo, cor, idade, corpo) vêm da bíblia.
+- "image_place": em INGLÊS, o lugar exato, a hora do dia e a luz DESSE momento, conforme o texto (ex.: "wet street outside a Manhattan nightclub at 2 a.m., neon signs and streetlights"), não o cenário geral da história${isPeriodEra(settings.era) ? " (em época: iluminação de velas, lampiões ou lareira, sem objetos modernos)" : ""}.
 - "image_props": em INGLÊS, 3 a 5 objetos CONCRETOS e específicos do lugar e do momento, tirados do texto desta passagem (ex.: "a spiral notebook on the crate, chipped enamel mugs, steam rising from the pipes"). Nada genérico (nada de "furniture", "decor"); só objetos citados ou naturais naquele lugar. Sem nenhum objeto sexual.
 - "image_mood_light": em INGLÊS, até 120 caracteres: a hora do dia, a luz e a cor dominante DESSE momento, para ajustar a paleta da história à cena (ex.: "rainy night, cold blues with a single amber lamp glow"; "late afternoon, golden low sun, warm ochres"; "grey overcast morning, cool neutral greys"). Só cor e luz; nada de pessoas, atos ou texto.
 - "ambient_prompt": em INGLÊS, o som ambiente do lugar principal, sem vozes nem música com letra (ex.: "quiet late-night bar ambience, soft jazz piano far away, glasses clinking, rain on window").`,
@@ -535,7 +619,7 @@ export type SceneLookInput = {
  */
 export function sceneImagePrompt(
   scene: string,
-  bible: { characters: { name: string; visual: string }[]; setting: string; art_direction?: string | null },
+  bible: { characters: { name: string; visual: string }[]; setting: string; art_direction?: string | null; era?: string | null },
   format: "wide" | "square" = "wide",
   look: SceneLookInput = {},
 ) {
@@ -562,6 +646,7 @@ export function sceneImagePrompt(
     `Characters${wanted.size ? " (ONLY these people appear in the image; nobody else)" : ""} — keep their fixed traits (age, skin, hair, eyes, build): ${people.map((c) => `${c.name}: ${sanitizeIntimateField(c.visual ?? "")}`).join("; ")}.`,
     outfit ? `Outfits in this scene (from the story passage; they override any clothing mentioned in the descriptions above): ${outfit}.` : "",
     storySetting ? `Setting of the story: ${storySetting}.` : "",
+    eraImageClause(bible.era),
     place ? `Place, time and light of this exact moment (from the story passage): ${place}.` : "",
     props ? `Concrete objects in the scene, painted with specific detail (from the story passage): ${props}.` : "",
     "Clothing, place and time of day follow the scene exactly; dress the characters as the place and occasion call for, never in generic casual clothes unless the scene says so.",
@@ -595,6 +680,8 @@ export function intimateScenePrompt(input: {
   acts?: string[];
   /** Texto em 1ª pessoa: nome da narradora (o "eu" do texto). Ausente em 3ª pessoa. */
   narrator?: string;
+  /** Ménage (tag `menage`): a cena tem TRÊS participantes e as posições são as a três (trio_*). */
+  menage?: boolean;
 }) {
   // Sons de PRAZER (nunca cansaço, dor ou esforço): respiração ofegante de excitação, suspiro de prazer,
   // gemido suave; gemido pleno só na intensa.
@@ -614,7 +701,7 @@ Poses recomendadas por ato (use uma delas em "pose" quando servir ao momento): $
     : `"act": sempre "" (não há atos definidos).`;
   const poseRule = `"pose": o id de UMA posição da lista abaixo, a que melhor combina com o que acontece naquele momento do texto, com as personagens (idade, corpo, aparência) e com o lugar (cama, sofá, banho, janela…). ${images === 2 ? "As 2 imagens usam posições DIFERENTES. " : ""}Use só ids desta lista. A posição escolhida é adicionada à imagem automaticamente: o "image_prompt" descreve gestos, expressão, lugar e luz coerentes com ela, sem descrever outra posição.
 Posições:
-${poseCatalogText()}`;
+${poseCatalogText(input.menage ? 3 : undefined)}`;
   const poseRuleMany = poseRule.replace("Use só ids desta lista.", "Cada imagem usa uma posição DIFERENTE das outras. Use só ids desta lista.");
   // O texto da história é explícito; a imagem não: nada do vocabulário nem do ato entra no "image_prompt".
   const noExplicit = `O texto da história é explícito, mas a ILUSTRAÇÃO não: o "image_prompt" NÃO descreve o ato sexual nem repete o vocabulário do texto — só gestos de carinho, expressão, olhar, lugar, luz e quem está em quadro. O lugar e a luz seguem os parágrafos daquele momento (não o cenário geral).`;
@@ -642,7 +729,7 @@ ${input.paragraphs.map((p, i) => `[${i}] ${p}`).join("\n")}
 Tarefas:
 1. Ache a PRINCIPAL cena de sexo (ou de intimidade física mais intensa) entre personagens adultas e consentidas. Se não houver nenhuma, devolva "has_scene": false e o resto vazio/zero.
 2. "start_paragraph": número do parágrafo em que a cena começa de fato (o primeiro toque íntimo, não a conversa antes). "end_paragraph": onde ela termina.
-3. "participants": nomes (exatamente como na lista de personagens) de quem está na cena.
+3. "participants": nomes (exatamente como na lista de personagens) de quem está na cena${input.menage ? " (ménage: os TRÊS adultos da cena; todos em quadro nas imagens, nenhum de fora)" : ""}.
 ${momentsTask}
 5. "effects": até ${input.maxEffects} pontos DENTRO da cena em que a narração em áudio ganha um som de PRAZER de uma personagem, logo depois do parágrafo indicado. Cada um com "paragraph" (número), "character" (nome de quem faz o som) e "sound": ${sounds}. Os sons expressam desejo e prazer — nunca cansaço, dor, esforço ou alívio. Escolha a personagem que está recebendo o carinho/sentindo prazer naquele parágrafo e prefira parágrafos em que ela fala ou reage. Distribua pela cena, crescendo junto com ela (respiração e suspiro no começo, gemidos perto do clímax).`,
     },
@@ -827,13 +914,15 @@ export function listenMomentsPrompt(input: {
   sceneCovered?: { start: number; end: number } | null;
   /** Texto em 1ª pessoa: nome da narradora (o "eu" do texto). Ausente em 3ª pessoa. */
   narrator?: string;
+  /** Ménage (tag `menage`): as imagens íntimas mostram os TRÊS adultos e usam as posições a três (trio_*). */
+  menage?: boolean;
 }) {
   const covered = input.sceneCovered
     ? ` A cena íntima (parágrafos ${input.sceneCovered.start} a ${input.sceneCovered.end}) já tem uma ilustração para cada ato: não escolha momentos dentro dela.`
     : "";
   const intimateAllowed = input.intensity !== "leve" && Boolean(input.scene);
   const sceneRule = intimateAllowed
-    ? `A cena íntima principal vai dos parágrafos ${Math.max(input.scene!.start, input.sampleParagraphs)} a ${input.scene!.end}. Para os parágrafos-alvo DENTRO desse intervalo use "kind": "intimate" (ilustração artística e sensual do casal: pode ter nudez total e poses eróticas — carícias, beijos pelo corpo, corpos entrelaçados, preliminares —, mas SEM close-up dos genitais, sem penetração em primeiro plano e sem fluidos; todos claramente adultos, afetuosos e consentindo; descreva o casal inteiro em quadro). Nos demais use "kind": "scene".`
+    ? `A cena íntima principal vai dos parágrafos ${Math.max(input.scene!.start, input.sampleParagraphs)} a ${input.scene!.end}. Para os parágrafos-alvo DENTRO desse intervalo use "kind": "intimate" (ilustração artística e sensual do casal: pode ter nudez total e poses eróticas — carícias, beijos pelo corpo, corpos entrelaçados, preliminares —, mas SEM close-up dos genitais, sem penetração em primeiro plano e sem fluidos; todos claramente adultos, afetuosos e consentindo; descreva ${input.menage ? "os três adultos inteiros em quadro, todos presentes e consentindo" : "o casal inteiro em quadro"}). Nos demais use "kind": "scene".`
     : `Use sempre "kind": "scene".${covered}`;
   const used = (input.usedPoses ?? []).filter(Boolean);
   const acts = (input.acts ?? []).filter((id) => getAct(id));
@@ -843,7 +932,7 @@ export function listenMomentsPrompt(input: {
   const poseRule = intimateAllowed
     ? `para "kind": "intimate", o id de UMA posição da lista abaixo, a que melhor combina com aquele momento do texto, com as personagens e com o lugar; cada imagem íntima usa uma posição DIFERENTE das outras${used.length ? ` e diferente das já usadas na história (${used.join(", ")})` : ""}.${actsHint} A posição é adicionada à imagem automaticamente: o "prompt" descreve gestos, expressão, lugar e luz coerentes com ela, sem descrever outra posição. Para "kind": "scene", devolva "". Use só ids desta lista.
 Posições:
-${poseCatalogText()}`
+${poseCatalogText(input.menage ? 3 : undefined)}`
     : `sempre "" (não há imagem íntima).`;
   return [
     {

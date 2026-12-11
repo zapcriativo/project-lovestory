@@ -3,17 +3,18 @@
 import { useActionState, useEffect, useState } from "react";
 import { startGeneration } from "@/lib/actions/generation";
 import { AMBIENT_MAX_SEGMENTS, estimateCostUsd, hasIntimateMedia, intimateImageCount, translationCostLines } from "@/lib/ai/estimate";
-import { ACT_OPTIONS, DEFAULT_ACTS_COUNT, defaultActs } from "@/lib/ai/acts";
+import { ACT_OPTIONS, DEFAULT_ACTS_COUNT, defaultActs, isTrioAct, TRIO_ACT_OPTIONS } from "@/lib/ai/acts";
 import { listenImagesNeeded } from "@/lib/ai/listen";
 import { maxMinutesFor, MIN_MINUTES, planParts, sceneImageFraction } from "@/lib/ai/length";
 import { wordsForMinutes } from "@/lib/story-text";
 import { buttonStyles, cx, FormMessage, Icon, inputStyles } from "@/components/ui";
+import { AUDIENCE_MIN_AGES, DEFAULT_ERA, ERA_HINT_PT, ERA_ORDER } from "@/lib/eras";
 import { ActsPicker } from "./acts-picker";
 
 const textareaClass = inputStyles;
 const selectClass = inputStyles;
 const SHORTCUTS = [5, 10, 15, 20, 30] as const;
-const ACT_LABELS = new Map(ACT_OPTIONS.map((o) => [o.id, o.label]));
+const ACT_LABELS = new Map([...ACT_OPTIONS, ...TRIO_ACT_OPTIONS].map((o) => [o.id, o.label]));
 
 type ModelOption = { id: string; label: string; price: string };
 
@@ -95,6 +96,7 @@ export function GenerateForm({
   // Atos e posições da cena íntima, em ordem. null = padrão ainda não sorteado: sorteia depois de montar (efeito), nunca
   // no render, para o HTML do servidor bater com o do cliente.
   const [acts, setActs] = useState<string[] | null>(null);
+  const menage = tagSlugs.includes("menage");
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- sorteio aleatório só no cliente, após a hidratação
     setActs(defaultActs());
@@ -416,7 +418,18 @@ export function GenerateForm({
                           name="tag_slugs"
                           value={t.slug}
                           checked={checked}
-                          onChange={(e) => setTagSlugs(e.target.checked ? [...tagSlugs, t.slug] : tagSlugs.filter((x) => x !== t.slug))}
+                          onChange={(e) => {
+                            setTagSlugs(e.target.checked ? [...tagSlugs, t.slug] : tagSlugs.filter((x) => x !== t.slug));
+                            if (t.slug === "menage") {
+                              // Troca de catálogo (casal <-> a três): descarta os atos do outro; se nada sobrar, sorteia o padrão.
+                              const on = e.target.checked;
+                              setActs((prev) => {
+                                if (prev === null) return prev;
+                                const kept = prev.filter((id) => isTrioAct(id) === on);
+                                return kept.length || prev.length === 0 ? kept : defaultActs(Math.random, { menage: on });
+                              });
+                            }
+                          }}
                           className="sr-only"
                         />
                         {t.name}
@@ -430,6 +443,11 @@ export function GenerateForm({
           <p className="text-xs text-muted">
             Opcional. As tags marcadas orientam a história e ficam nela; a IA pode acrescentar outras, mas não remove estas.
           </p>
+          {menage && (
+            <p role="status" className="text-xs text-muted">
+              Ménage pede 3 personagens no elenco; a IA cria as que faltam.
+            </p>
+          )}
           {tagConflict && (
             <p role="status" className="text-xs text-amber">
               Hétero junto com sáfico, lésbico ou gay se contradiz. Confira se é isso mesmo (ex.: um grupo com vários casais).
@@ -508,7 +526,31 @@ export function GenerateForm({
         </label>
       </div>
 
-      <ActsPicker acts={acts} onChange={setActs} intensity={intensity} />
+      <div className="grid gap-4 md:grid-cols-2">
+        <label className="block space-y-1.5">
+          <span className="text-sm font-medium text-cream">Época</span>
+          <select name="era" defaultValue={DEFAULT_ERA} className={inputStyles}>
+            {ERA_ORDER.map((e) => (
+              <option key={e} value={e}>
+                {ERA_HINT_PT[e]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="block space-y-1.5">
+          <span className="text-sm font-medium text-cream">Público-alvo</span>
+          <select name="audience_min_age" defaultValue={""} className={inputStyles}>
+            <option value="">Todos os adultos</option>
+            {AUDIENCE_MIN_AGES.map((a) => (
+              <option key={a} value={a}>
+                Voltada para quem tem {a}+
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      <ActsPicker acts={acts} onChange={setActs} intensity={intensity} menage={menage} />
 
       <label className="block space-y-1.5">
         <span className="text-sm font-medium text-cream">Modelo de texto</span>
