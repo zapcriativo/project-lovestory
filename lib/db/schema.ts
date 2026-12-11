@@ -178,6 +178,18 @@ export const story_contents = pgTable("story_contents", {
   ambient_plan: jsonb("ambient_plan"),
 });
 
+/** Texto anterior de uma história, guardado ao substituí-lo pelo "Gerar novo texto com IA" (só admin; um por história). */
+export const story_text_backups = pgTable("story_text_backups", {
+  story_id: uuid("story_id").primaryKey().notNull(),
+  body: text("body").notNull(),
+  main_scene: jsonb("main_scene"),
+  listen_plan: jsonb("listen_plan"),
+  ambient_plan: jsonb("ambient_plan"),
+  job_id: uuid("job_id"),
+  replaced_by: uuid("replaced_by"),
+  replaced_at: tstz("replaced_at").default(now).notNull(),
+});
+
 export const story_assets = pgTable("story_assets", {
   id: uuid("id").defaultRandom().primaryKey().notNull(),
   story_id: uuid("story_id").notNull(),

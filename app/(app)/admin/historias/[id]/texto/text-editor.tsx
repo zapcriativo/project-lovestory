@@ -8,6 +8,7 @@ import type { FormState } from "@/lib/actions/auth";
 import { countWords, minutesForWords, parseStoryText, sampleCut } from "@/lib/story-text";
 import { StoryBody, type ResolvedAsset } from "@/components/story-body";
 import { buttonStyles, cx, FormMessage } from "@/components/ui";
+import { RegenerateText } from "./regenerate-text";
 
 type View = "write" | "preview" | "sample";
 
@@ -45,6 +46,14 @@ export function TextEditor({
   const sample = sampleCut(body);
   const dirty = body !== savedBody;
 
+  // Texto novo vindo do servidor (ex.: "Desfazer" + router.refresh): o editor passa a mostrá-lo.
+  const [lastInitial, setLastInitial] = useState(initialBody);
+  if (initialBody !== lastInitial) {
+    setLastInitial(initialBody);
+    setBody(initialBody);
+    setSavedBody(initialBody);
+  }
+
   // Depois de salvar com sucesso, o texto atual vira a referência ("sem alterações").
   const [lastState, setLastState] = useState(state);
   if (state !== lastState) {
@@ -61,6 +70,8 @@ export function TextEditor({
   }, [dirty]);
 
   return (
+    <div className="space-y-4">
+    {!translation && <RegenerateText storyId={storyId} dirty={dirty} />}
     <form action={action} className="space-y-4">
       <input type="hidden" name="story_id" value={storyId} />
 
@@ -127,5 +138,6 @@ export function TextEditor({
         <p className="text-xs text-amber">Mudou o texto? A narração atual não muda sozinha: renarre na página da história (seção Vozes).</p>
       )}
     </form>
+    </div>
   );
 }

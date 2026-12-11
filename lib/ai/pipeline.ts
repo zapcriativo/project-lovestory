@@ -15,6 +15,7 @@ import {
   story_characters,
   story_contents,
   story_tags,
+  story_text_backups,
   story_translation_contents,
   story_translations,
   languages as languagesTable,
@@ -124,12 +125,13 @@ import {
   type RegenProgress,
 } from "@/lib/ai/image-regen";
 import { AMBIENT_MAX_SEGMENTS, AMBIENT_PARAGRAPH_CLIP, buildAmbientPrompt, normalizeAmbientPlan, type AmbientPlan, type AmbientSegment } from "@/lib/ai/ambient";
-import { sceneImageFraction, sceneImagePart } from "@/lib/ai/length";
+import { planParts, sceneImageFraction, sceneImagePart } from "@/lib/ai/length";
 import { matchAvatarPaths, MAX_CAST_STORIES, nextFreeSlug, reconcileCast, slugify, type CastCharacter } from "@/lib/ai/cast";
 import { actForImage, actForPose, defaultActs, MAX_ACTS, normalizeActs, preferredPosesForImages, posesForActs } from "@/lib/ai/acts";
 import { drawActReferenceImage, loadActReferencePaths } from "@/lib/ai/act-reference-files";
 import { buildSceneLook, cleanLookField } from "@/lib/ai/scene-look";
 import { resolveNarrator, resolveSignature } from "@/lib/ai/pov";
+import { fallbackBriefing, regenContext, resolveRegenCast, textRegenWarnings } from "@/lib/ai/regen-text";
 import {
   ambientPlanPrompt,
   ambientPlanSchema,
@@ -834,7 +836,17 @@ async function runBible(db: DbRunner, job: Job, settings: GenerationSettings, st
   const { cast, coupleIds } = await loadExistingCast(db, settings.castIds ?? []);
 
   // Chamada à IA: FORA de qualquer transação.
-  const { content, costUsd } = await chat(biblePrompt(job.theme, job.context_prompt, settings, slugs, cast), {
+  // Reescrita: a história atual (título, sinopse, paleta, assinatura) entra no pedido e depois é preservada.
+  const current = settings.regenerateText
+    ? (
+        await db((tx) =>
+          tx.select({ title: stories.title, tagline: stories.tagline, synopsis: stories.synopsis, art_direction: stories.art_direction, signature_name: stories.signature_name, signature_city: stories.signature_city }).from(stories).where(eq(stories.id, storyId)).limit(1),
+        )
+      )[0]
+    : undefined;
+  if (settings.regenerateText && !current) throw new Error("História não encontrada.");
+  const context = current ? regenContext({ context: job.context_prompt, title: current.title, synopsis: current.synopsis, instruction: settings.regenerateText?.instruction ?? "" }) : job.context_prompt;
+  const { content, costUsd } = await chat(biblePrompt(job.theme, context, settings, slugs, cast), {
     jsonSchema: bibleSchema,
     maxTokens: 12_000,
     model: settings.textModel,
@@ -862,6 +874,21 @@ async function runBible(db: DbRunner, job: Job, settings: GenerationSettings, st
   } else {
     bible.narrator = "";
     bible.signature = { name: "", city: "" };
+  }
+
+  // Reescrita do texto (regenerateStoryText): a história, o elenco, as tags e as vozes NÃO mudam; só a bíblia nova fica no job.
+  // Título, chamada e sinopse seguem os atuais (o roteiro novo parte deles); a IA não pode criar personagem fora do elenco atual.
+  if (settings.regenerateText) {
+    // A chamada à IA já foi paga: a falha leva o custo ao job (SpentError), como nos outros passos.
+    if (assignments.some((a) => a.type === "new")) throw new SpentError("A IA criou personagens fora do elenco atual da história. Tente de novo.", costUsd);
+    if (!current) throw new SpentError("História não encontrada.", costUsd);
+    bible.title = current.title;
+    bible.subtitle = current.tagline ?? "";
+    bible.synopsis = current.synopsis;
+    bible.art_direction = current.art_direction ?? bible.art_direction;
+    if (settings.format === "anonymous") bible.signature = { name: current.signature_name ?? "", city: current.signature_city ?? "" };
+    await db((tx) => tx.update(generation_jobs).set({ bible }).where(eq(generation_jobs.id, job.id)));
+    return { result: { title: bible.title, parts: bible.parts.length, existingCast: cast.length, newCharacters: 0, newCharacterIds: [], regenerateText: true }, costUsd };
   }
 
   // Gravação: uma transação só (história, tags, elenco novo, vínculos, vozes e bíblia). Falhou no meio, nada
@@ -1039,12 +1066,60 @@ async function runCover(db: DbRunner, bible: Bible, storyId: string): Promise<Ex
 }
 
 /** Junta as partes escritas (em ordem) num texto único e grava em story_contents. */
-async function assembleStoryText(db: DbRunner, storyId: string, parts: Map<number, PartDraft>) {
-  const body = [...parts.entries()]
+function joinParts(parts: Map<number, PartDraft>) {
+  return [...parts.entries()]
     .sort(([a], [b]) => a - b)
     .map(([, p]) => (p.body ?? "").trim())
     .filter(Boolean)
     .join("\n\n");
+}
+
+/**
+ * Último passo da reescrita: numa transação, guarda o texto atual (e a marcação que dependia dos parágrafos) em
+ * `story_text_backups`, grava o novo em `story_contents.body` e zera o que ficaria dessincronizado (cena principal,
+ * plano do ambiente por trecho, tempos por parágrafo do modo ouvir). Não apaga arquivos nem assets; as traduções ficam
+ * "desatualizadas" sozinhas (`source_hash` ≠ md5 do novo texto). Status e publicação da história não mudam.
+ * Devolve os avisos (pt-BR) para a tela do job.
+ */
+async function applyRegeneratedText(db: DbRunner, job: Job, storyId: string, body: string): Promise<string[]> {
+  if (!storyParagraphs(body).length) throw new Error("O texto novo veio vazio. Tente de novo.");
+  return db(async (tx) => {
+    // Mesma chave da criação e do "Desfazer": serializa a troca do texto com eles (sem outro lock na transação: sem deadlock).
+    await lockRegenerateText(tx, storyId);
+    const [cur] = await tx
+      .select({ body: story_contents.body, main_scene: story_contents.main_scene, listen_plan: story_contents.listen_plan, ambient_plan: story_contents.ambient_plan })
+      .from(story_contents)
+      .where(eq(story_contents.story_id, storyId))
+      .limit(1);
+    const [story] = await tx.select({ narration_path: stories.narration_path }).from(stories).where(eq(stories.id, storyId)).limit(1);
+    const [prior] = await tx.select({ job_id: story_text_backups.job_id }).from(story_text_backups).where(eq(story_text_backups.story_id, storyId)).limit(1);
+    // Repetição do mesmo job (queda entre gravar e marcar o passo): o backup já guarda o texto antigo de verdade.
+    if (cur?.body && prior?.job_id !== job.id) {
+      const snapshot = { body: cur.body, main_scene: cur.main_scene, listen_plan: cur.listen_plan, ambient_plan: cur.ambient_plan, job_id: job.id, replaced_by: job.created_by, replaced_at: new Date().toISOString() };
+      await tx.insert(story_text_backups).values({ story_id: storyId, ...snapshot }).onConflictDoUpdate({ target: story_text_backups.story_id, set: snapshot });
+    }
+    const plan = parseListenPlan(cur?.listen_plan);
+    await tx
+      .insert(story_contents)
+      .values({ story_id: storyId, body })
+      .onConflictDoUpdate({
+        target: story_contents.story_id,
+        set: { body, main_scene: null, ambient_plan: null, ...(cur?.listen_plan ? { listen_plan: { ...(cur.listen_plan as object), paragraphSeconds: null, estimated: false } } : {}) },
+      });
+    const assets = await tx.select({ kind: story_assets.kind }).from(story_assets).where(eq(story_assets.story_id, storyId));
+    const translations = await tx.select({ language: story_translations.language }).from(story_translations).where(eq(story_translations.story_id, storyId));
+    return textRegenWarnings({
+      castChanged: Boolean((job.settings as { castChanged?: boolean } | null)?.castChanged),
+      hasNarration: Boolean(story?.narration_path),
+      hasImages: assets.some((a) => a.kind === "image" || a.kind === "intimate_image" || a.kind === "listen_image") || Boolean(plan?.images.length),
+      hasAmbientScenes: Boolean(cur?.ambient_plan) || assets.some((a) => a.kind === "ambient_scene"),
+      translationLanguages: translations.map((t) => t.language),
+    });
+  });
+}
+
+async function assembleStoryText(db: DbRunner, storyId: string, parts: Map<number, PartDraft>) {
+  const body = joinParts(parts);
   try {
     await db((tx) => tx.insert(story_contents).values({ story_id: storyId, body }).onConflictDoUpdate({ target: story_contents.story_id, set: { body } }));
   } catch {
@@ -1090,6 +1165,13 @@ async function runPartText(db: DbRunner, job: Job, bible: Bible, settings: Gener
     words,
   };
   done.set(number, result);
+  if (settings.regenerateText) {
+    // Reescrita: o texto antigo só é trocado quando TODAS as partes estão prontas (falha no meio não muda nada).
+    const full = joinParts(done);
+    if (number < settings.parts) return { result: { ...result, totalWords: countWords(full) }, costUsd };
+    const warnings = await applyRegeneratedText(db, job, storyId, full);
+    return { result: { ...result, totalWords: countWords(full), replaced: true, warnings }, costUsd };
+  }
   const full = await assembleStoryText(db, storyId, done);
   return { result: { ...result, totalWords: countWords(full) }, costUsd };
 }
@@ -2866,6 +2948,268 @@ export async function createRegenerateImagesJob(input: { storyId: string; userId
       .returning({ id: generation_jobs.id });
     await tx.insert(generation_steps).values({ job_id: job.id, position: 0, kind: "listen_images" });
     return { jobId: job.id, reused: false };
+  });
+}
+
+// --- Gerar novo texto com IA (admin) -----------------------------------------------------------------------------
+//
+// Reescreve o texto do ORIGINAL (bíblia + partes) com o ELENCO ATUAL da história e SUBSTITUI `story_contents.body` só
+// quando todas as partes estão prontas (applyRegeneratedText). Título, sinopse, slug, tags, vínculos de personagens, capa,
+// imagens, narração e traduções não são tocados (a tela recebe avisos do que ficou desatualizado). Regras puras: lib/ai/regen-text.ts.
+
+export type RegenerateTextInfo = {
+  storyId: string;
+  title: string;
+  /** Elenco que o job vai usar: o ligado à história agora (casais e personagens). */
+  cast: { id: string; name: string; kind: string }[];
+  /** O elenco difere do da geração anterior: título/sinopse podem citar personagens antigas. */
+  castChanged: boolean;
+  parts: number;
+  wordsPerPart: number;
+  minutes: number;
+  intensity: Intensity;
+  language: string;
+  /** Job de texto em andamento (running, ou failed com passo aberto); bloqueia um novo. */
+  runningJobId: string | null;
+  /** Já existe texto anterior guardado (restoreStoryText disponível). */
+  hasBackup: boolean;
+  /** Settings prontas do job (sem o modelo de texto: quem cria o aplica). */
+  settings: GenerationSettings;
+  theme: string;
+  context: string;
+  /** A história não tem job com bíblia: tema = título, contexto = sinopse. */
+  fromFallback: boolean;
+};
+
+export class RegenerateTextError extends Error {
+  constructor(message: string, readonly runningJobId?: string) {
+    super(message);
+    this.name = "RegenerateTextError";
+  }
+}
+
+/**
+ * Job que escreve/reescreve o texto (não é de imagens do modo ouvir, ambiente, música, tradução nem renarrar). Esses jobs
+ * auxiliares copiam a bíblia, mas não carregam o briefing original nem o elenco da geração.
+ */
+export function isMainTextJob(settings: unknown): boolean {
+  const s = (settings ?? {}) as Partial<GenerationSettings>;
+  return !(s.translationOnly || s.narrationOnly || s.ambientOnly || s.musicOnly || s.listenImagesOnly);
+}
+
+/** Um job de texto (reescrita) está em aberto: `running`, ou `failed` com passo ainda por fazer (dá para retentar). */
+export function openRegenerateTextJobId(jobs: readonly { id: string; status: string; settings: unknown }[], idsWithOpenSteps: ReadonlySet<string>): string | null {
+  const textJobs = jobs.filter((j) => (j.settings as GenerationSettings | null)?.regenerateText);
+  return textJobs.find((j) => j.status === "running" || (j.status === "failed" && idsWithOpenSteps.has(j.id)))?.id ?? null;
+}
+
+async function jobIdsWithOpenSteps(tx: Tx, jobIds: string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (!jobIds.length) return out;
+  const open = await tx
+    .select({ job_id: generation_steps.job_id })
+    .from(generation_steps)
+    .where(and(inArray(generation_steps.job_id, jobIds), inArray(generation_steps.status, ["pending", "waiting", "running", "failed"])));
+  for (const r of open) out.add(r.job_id);
+  return out;
+}
+
+/** Id do job de texto em aberto da história (mesmo critério da criação), ou null. */
+async function openRegenerateTextJob(tx: Tx, storyId: string): Promise<string | null> {
+  const jobs = await tx.select({ id: generation_jobs.id, status: generation_jobs.status, settings: generation_jobs.settings }).from(generation_jobs).where(eq(generation_jobs.story_id, storyId));
+  return openRegenerateTextJobId(jobs, await jobIdsWithOpenSteps(tx, jobs.filter((j) => j.status === "failed").map((j) => j.id)));
+}
+
+export async function lockRegenerateText(tx: Tx, storyId: string): Promise<void> {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${"regen-text:" + storyId}))`);
+}
+
+/** Lê tudo que a estimativa e o job precisam (só leitura, como o admin). Lança RegenerateTextError se não dá para reescrever. */
+export async function regenerateTextInfo(tx: Tx, storyId: string, o: { instruction: string }): Promise<RegenerateTextInfo> {
+  const [story] = await tx
+    .select({
+      title: stories.title,
+      synopsis: stories.synopsis,
+      target_minutes: stories.target_minutes,
+      original_language: stories.original_language,
+      point_of_view: stories.point_of_view,
+      format: stories.format,
+      narrator_character_id: stories.narrator_character_id,
+    })
+    .from(stories)
+    .where(eq(stories.id, storyId))
+    .limit(1);
+  if (!story) throw new RegenerateTextError("História não encontrada.");
+
+  const jobs = await tx
+    .select({ id: generation_jobs.id, status: generation_jobs.status, theme: generation_jobs.theme, context_prompt: generation_jobs.context_prompt, settings: generation_jobs.settings, bible: generation_jobs.bible })
+    .from(generation_jobs)
+    .where(eq(generation_jobs.story_id, storyId))
+    .orderBy(asc(generation_jobs.created_at));
+  const runningId = openRegenerateTextJobId(
+    jobs.map((j) => ({ id: j.id, status: j.status, settings: j.settings })),
+    await jobIdsWithOpenSteps(tx, jobs.filter((j) => j.status === "failed").map((j) => j.id)),
+  );
+  const running = runningId ? { id: runningId } : null;
+
+  // Briefing original: o job da geração (o primeiro com bíblia que não é uma reescrita); sem ele, título e sinopse.
+  const original = jobs.find((j) => j.bible && isMainTextJob(j.settings) && !(j.settings as GenerationSettings | null)?.regenerateText && (j.settings as GenerationSettings | null)?.parts);
+  const baseline = [...jobs].reverse().find((j) => j.bible && isMainTextJob(j.settings));
+  const prev = (original?.settings ?? {}) as Partial<GenerationSettings>;
+
+  const links = await tx
+    .select({ id: characters.id, name: characters.name, kind: characters.kind })
+    .from(story_characters)
+    .innerJoin(characters, eq(characters.id, story_characters.character_id))
+    .where(eq(story_characters.story_id, storyId))
+    .orderBy(asc(characters.name));
+  if (!links.length) throw new RegenerateTextError("A história não tem personagens ligadas. Escolha o elenco antes de gerar o texto.");
+
+  // O que o job anterior usou: o elenco escolhido + as personagens que a bíblia dele criou.
+  let baselineIds: string[] | null = null;
+  if (baseline) {
+    const [bibleStep] = await tx
+      .select({ result: generation_steps.result })
+      .from(generation_steps)
+      .where(and(eq(generation_steps.job_id, baseline.id), eq(generation_steps.kind, "bible"), eq(generation_steps.status, "done")))
+      .limit(1);
+    const made = (bibleStep?.result as { newCharacterIds?: string[] } | null)?.newCharacterIds ?? [];
+    baselineIds = [...((baseline.settings as GenerationSettings | null)?.castIds ?? []), ...made];
+  }
+  const linkedIds = links.map((l) => l.id);
+  const { castIds } = resolveRegenCast(linkedIds, baselineIds);
+  const baseSet = new Set(baselineIds ?? []);
+  // Mudou = saiu alguém do elenco escolhido antes OU entrou alguém que não era dele (nem criado por ele).
+  const castChanged = baselineIds !== null && baseSet.size > 0 && (baselineIds.some((id) => !castIds.includes(id)) || castIds.some((id) => !baseSet.has(id)));
+
+  const tagRows = await tx.select({ slug: tags.slug, kind: tags.kind }).from(story_tags).innerJoin(tags, eq(tags.id, story_tags.tag_id)).where(eq(story_tags.story_id, storyId));
+  const tagIntensity = tagRows.find((t) => t.kind === "intensity")?.slug;
+  const intensity: Intensity = prev.intensity ?? (["leve", "media", "intensa"].includes(tagIntensity ?? "") ? (tagIntensity as Intensity) : "media");
+
+  const language = story.original_language || "pt-BR";
+  const plan = planParts(prev.targetMinutes || story.target_minutes || 10, intensity, language);
+  const parts = prev.parts && prev.wordsPerPart && prev.language === language ? prev.parts : plan.parts;
+  const wordsPerPart = prev.parts && prev.wordsPerPart && prev.language === language ? prev.wordsPerPart : plan.wordsPerPart;
+
+  // Ponto de vista: o gravado na história agora. Em 1ª pessoa, quem narra precisa continuar no elenco.
+  const pov = await storyPovSettings(tx, storyId);
+  const first = pov.pointOfView === "first";
+  if (first) {
+    const narratorOk = story.narrator_character_id && links.some((l) => l.id === story.narrator_character_id);
+    const inCouple = story.narrator_character_id ? await narratorInCouples(tx, story.narrator_character_id, links.filter((l) => l.kind === "couple").map((l) => l.id)) : false;
+    if (!narratorOk && !inCouple) throw new RegenerateTextError("Quem narra a história não está mais no elenco. Troque o narrador (ou o ponto de vista) em Dados antes de gerar o texto.");
+  }
+  const restPrev: Partial<GenerationSettings> = { ...prev };
+  delete restPrev.narratorId;
+  delete restPrev.pointOfView;
+  delete restPrev.format;
+  const settings: GenerationSettings = {
+    ...restPrev,
+    targetMinutes: prev.targetMinutes || plan.minutes,
+    parts,
+    wordsPerPart,
+    intensity,
+    images: false,
+    narration: false,
+    ambient: false,
+    translateTo: undefined,
+    translateNarration: undefined,
+    language,
+    castIds,
+    pointOfView: first ? "first" : "third",
+    format: story.format === "anonymous" ? "anonymous" : "story",
+    ...(first && story.narrator_character_id ? { narratorId: story.narrator_character_id } : {}),
+    regenerateText: { instruction: o.instruction },
+    castChanged,
+  } as GenerationSettings;
+  if (!settings.acts?.length && hasIntimateMedia(intensity)) settings.acts = defaultActs();
+
+  const [backup] = await tx.select({ story_id: story_text_backups.story_id }).from(story_text_backups).where(eq(story_text_backups.story_id, storyId)).limit(1);
+  return {
+    storyId,
+    title: story.title,
+    cast: links,
+    castChanged,
+    parts,
+    wordsPerPart,
+    minutes: settings.targetMinutes,
+    intensity,
+    language,
+    runningJobId: running?.id ?? null,
+    hasBackup: Boolean(backup),
+    settings,
+    theme: original?.theme || story.title,
+    context: original ? original.context_prompt : fallbackBriefing(story.title, story.synopsis).context,
+    fromFallback: !original,
+  };
+}
+
+/** O narrador é membro de algum casal do elenco (a personagem narra e o casal está ligado)? */
+async function narratorInCouples(tx: Tx, narratorId: string, coupleIds: string[]): Promise<boolean> {
+  if (!coupleIds.length) return false;
+  const rows = await tx.select({ id: character_members.member_id }).from(character_members).where(and(inArray(character_members.couple_id, coupleIds), eq(character_members.member_id, narratorId)));
+  return rows.length > 0;
+}
+
+/**
+ * Cria o job de reescrita do texto: passos `bible` + `part_text` 1..N (nada de imagem, áudio ou tradução). Recusa se já há
+ * um job de texto em aberto nesta história (RegenerateTextError com `runningJobId`). O custo é conferido por quem chama.
+ */
+export async function createRegenerateTextJob(input: { storyId: string; userId: string; instruction: string; textModel?: string }) {
+  const db = viewerDb(input.userId);
+  return db(async (tx) => {
+    await lockRegenerateText(tx, input.storyId);
+    const info = await regenerateTextInfo(tx, input.storyId, { instruction: input.instruction });
+    if (info.runningJobId) throw new RegenerateTextError("Já existe uma geração de texto em andamento nesta história. Espere terminar (ou cancele) antes de gerar de novo.", info.runningJobId);
+    const textModel = input.textModel || (await storyIntensity(tx, input.storyId)).textModel || veniceModels.text();
+    const settings: GenerationSettings = { ...info.settings, textModel };
+    const [job] = await tx
+      .insert(generation_jobs)
+      .values({
+        story_id: input.storyId,
+        created_by: input.userId,
+        theme: info.theme,
+        context_prompt: info.context,
+        settings: { ...settings, models: { text: textModel } },
+      })
+      .returning({ id: generation_jobs.id });
+    const kinds: { kind: Step["kind"]; part_number: number | null }[] = [{ kind: "bible", part_number: null }];
+    for (let n = 1; n <= info.parts; n++) kinds.push({ kind: "part_text", part_number: n });
+    await tx.insert(generation_steps).values(kinds.map((k, position) => ({ ...k, job_id: job.id, position })));
+    return { jobId: job.id, info };
+  });
+}
+
+/**
+ * Desfazer: troca o texto atual pelo guardado em `story_text_backups` (e devolve a marcação que ele tinha); o texto
+ * que sai vira o novo backup (dá para ir e voltar). Lança RegenerateTextError sem backup ou com job de texto em aberto (running ou failed com passo por fazer, como na criação).
+ */
+export async function restoreStoryTextBackup(input: { storyId: string; userId: string }) {
+  const db = viewerDb(input.userId);
+  return db(async (tx) => {
+    await lockRegenerateText(tx, input.storyId);
+    const [backup] = await tx.select().from(story_text_backups).where(eq(story_text_backups.story_id, input.storyId)).limit(1);
+    if (!backup) throw new RegenerateTextError("Não há texto anterior guardado para esta história.");
+    const busy = await openRegenerateTextJob(tx, input.storyId);
+    if (busy) throw new RegenerateTextError("Há uma geração de texto em andamento nesta história. Espere terminar antes de desfazer.", busy);
+    const [cur] = await tx
+      .select({ body: story_contents.body, main_scene: story_contents.main_scene, listen_plan: story_contents.listen_plan, ambient_plan: story_contents.ambient_plan })
+      .from(story_contents)
+      .where(eq(story_contents.story_id, input.storyId))
+      .limit(1);
+    await tx
+      .update(story_contents)
+      .set({ body: backup.body, main_scene: backup.main_scene, listen_plan: backup.listen_plan, ambient_plan: backup.ambient_plan })
+      .where(eq(story_contents.story_id, input.storyId));
+    if (cur?.body) {
+      await tx
+        .update(story_text_backups)
+        .set({ body: cur.body, main_scene: cur.main_scene, listen_plan: cur.listen_plan, ambient_plan: cur.ambient_plan, job_id: null, replaced_by: input.userId, replaced_at: new Date().toISOString() })
+        .where(eq(story_text_backups.story_id, input.storyId));
+    } else {
+      await tx.delete(story_text_backups).where(eq(story_text_backups.story_id, input.storyId));
+    }
+    return { words: countWords(backup.body) };
   });
 }
 

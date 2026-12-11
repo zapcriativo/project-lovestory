@@ -230,6 +230,17 @@ export function sceneMusicCostUsd(o: { intensity?: string; ambient: boolean; mus
   return musicCostUsd(o.musicSeconds ?? DEFAULT_MUSIC_SECONDS, models.music ?? DEFAULT_MUSIC_MODEL);
 }
 
+/** Custo de gerar o texto de novo ("Gerar novo texto com IA"): bíblia + `parts` partes; nada de imagem, áudio ou tradução. */
+export function regenerateTextCostUsd(parts: number) {
+  return regenerateTextCostLines(parts).totalUsd;
+}
+
+export function regenerateTextCostLines(parts: number) {
+  const bibleUsd = PRICES.bible;
+  const partsUsd = PRICES.textPerPart * Math.max(1, Math.round(parts));
+  return { bibleUsd, partsUsd, totalUsd: bibleUsd + partsUsd };
+}
+
 /**
  * Quantas das imagens novas do modo ouvir devem cair na cena íntima principal (e viram `intimate`) quando ainda
  * não se sabe onde ela fica: leve nenhuma; média ~30% do texto; intensa ~65% (INTENSA_ARC). Só para estimar custo.

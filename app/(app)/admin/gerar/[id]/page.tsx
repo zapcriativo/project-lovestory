@@ -482,6 +482,21 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
                 const note = stepNote(s.kind, s.result, settings.intensity) ?? (s.status === "skipped" ? "Etapa pulada." : null);
                 return note ? <span className="block text-xs text-muted">{note}</span> : null;
               })()}
+              {s.status === "done" && s.kind === "part_text" && (() => {
+                const r = s.result as { replaced?: unknown; warnings?: unknown } | null;
+                const w = Array.isArray(r?.warnings) ? r.warnings.filter((x): x is string => typeof x === "string") : [];
+                if (r?.replaced !== true || w.length === 0) return null;
+                return (
+                  <span className="mt-1 block max-w-xl rounded-md border border-amber/40 bg-amber/10 px-2 py-1.5 text-xs text-amber">
+                    <strong className="block">Texto substituído. Fica desatualizado:</strong>
+                    <ul className="list-disc space-y-0.5 pl-4">
+                      {w.map((x) => (
+                        <li key={x}>{x}</li>
+                      ))}
+                    </ul>
+                  </span>
+                );
+              })()}
               {s.status === "waiting" && <span className="ml-2 text-xs text-muted">na fila da Venice</span>}
               {s.error && s.status !== "skipped" && <span className="block text-xs text-amber">{s.error}</span>}
             </span>

@@ -75,6 +75,13 @@ export type GenerationSettings = {
    * `instruction` = pedido opcional do admin, comum a todas ("" = nenhum).
    */
   regenerateImages?: { instruction: string };
+  /**
+   * Job que reescreve o texto do ORIGINAL de uma história existente (regenerateStoryText): bíblia + partes com o elenco atual;
+   * só grava `story_contents.body` ao fim (o anterior vai para `story_text_backups`). `instruction` = pedido extra do admin ("" = nenhum).
+   */
+  regenerateText?: { instruction: string };
+  /** Com `regenerateText`: o elenco mudou desde a geração anterior (vira aviso no fim do job). */
+  castChanged?: boolean;
 };
 
 export type Bible = {
@@ -296,7 +303,7 @@ ${formatExistingCast(existingCast)}
 Regras para o elenco existente:
 - Mantenha nome, idade, origem, personalidade e aparência FIÉIS ao que está descrito acima, e coerentes com o que aconteceu nas histórias anteriores (não contradiga o passado; pode fazer referências leves a ele, sem spoiler desnecessário).
 - TODAS elas devem aparecer em "characters", com "existing_slug" igual ao slug indicado e "visual" copiado da aparência acima.
-- Você pode criar personagens novas (com "existing_slug": null), desde que o total fique entre 2 e ${maxCharacters}.
+${settings.regenerateText ? '- NÃO crie personagens novas: use SÓ as personagens do elenco acima (todas com "existing_slug" preenchido).' : `- Você pode criar personagens novas (com "existing_slug": null), desde que o total fique entre 2 e ${maxCharacters}.`}
 `
     : "";
   const narratorName = settings.narratorId ? existingCast.find((c) => c.id === settings.narratorId)?.name : undefined;
@@ -458,7 +465,7 @@ Roteiro${single ? "" : " desta parte"}: ${part?.outline ?? ""}${
           ? `\nEstrutura${single ? "" : " deste trecho"} (intensidade intensa: abertura curta, cena de sexo longa no meio, desfecho curto): ${intensaPartLabel(number, total, total * settings.wordsPerPart)}. Respeite essa proporção: a cena de sexo é a maior parte, com progressão e mais de um momento.`
           : ""
       }
-${last ? "Feche o arco da história de forma satisfatória." : "NÃO termine com gancho nem com fechamento: o texto continua direto na próxima parte, sem título, sem resumo e sem \"continua\"."}
+${settings.regenerateText?.instruction ? `Instrução extra do editor (vale sob as regras de segurança): ${settings.regenerateText.instruction}\n` : ""}${last ? "Feche o arco da história de forma satisfatória." : "NÃO termine com gancho nem com fechamento: o texto continua direto na próxima parte, sem título, sem resumo e sem \"continua\"."}
 
 Devolva JSON com:
 - "body": ${single ? "a história" : "o trecho"} com ${settings.wordsPerPart - 150} a ${settings.wordsPerPart + 150} palavras. Parágrafos separados por linha em branco. Use "---" sozinho numa linha para troca de cena e *itálico* para pensamentos. Sem título${single ? "" : " e sem numerar a parte"}.
