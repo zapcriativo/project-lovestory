@@ -4,6 +4,7 @@ import { MAX_CHOSEN_TAGS } from "@/lib/ai/tags";
 import { MAX_MINUTES, MIN_MINUTES, maxMinutesFor } from "@/lib/ai/length";
 import { isActId, MAX_ACTS } from "@/lib/ai/acts";
 import { DEFAULT_ERA, ERAS } from "@/lib/eras";
+import { COVER_STYLE_CHOICES } from "@/lib/ai/cover-style";
 
 export const startGenerationSchema = z.object({
   theme: z.string().trim().min(10, "Descreva o tema com pelo menos 10 caracteres.").max(500),
@@ -50,6 +51,11 @@ export const startGenerationSchema = z.object({
   era: z.union([z.literal(""), z.enum(ERAS, { error: "Época inválida." })]).optional(),
   /** Público-alvo da história: "30" | "40" | "50"; vazio/ausente = todos os adultos. */
   audience_min_age: z.union([z.literal(""), z.enum(["30", "40", "50"], { error: "Público-alvo inválido (30, 40 ou 50)." })]).optional(),
+  /**
+   * Estilo da capa: "auto" (padrão; o servidor decide por história, ~35% sensual em média/intensa, nunca em leve) | "sensual"
+   * (capa sugestiva, nunca explícita; na leve, mais contida) | "romantic" (a capa de cena/conceito de sempre). Vazio = "auto".
+   */
+  cover_style: z.union([z.literal(""), z.enum(COVER_STYLE_CHOICES, { error: "Estilo de capa inválido." })]).optional(),
   /** "story" (padrão) ou "anonymous" (conto anônimo enviado: 1ª pessoa, com assinatura "Nome - Cidade"). */
   format: z.enum(["story", "anonymous"], { error: "Formato inválido." }).optional(),
 }).transform((d) => {
@@ -62,6 +68,7 @@ export const startGenerationSchema = z.object({
     point_of_view: pointOfView,
     narrator_id: d.narrator_id || undefined,
     era: d.era || DEFAULT_ERA,
+    cover_style: d.cover_style || ("auto" as const),
     audience_min_age: d.audience_min_age ? (Number(d.audience_min_age) as 30 | 40 | 50) : undefined,
   };
 }).refine((d) => !d.narrator_id || d.point_of_view === "first", {

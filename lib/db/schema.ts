@@ -169,6 +169,8 @@ export const stories = pgTable("stories", {
   era: text("era").default("contemporary").notNull(),
   /** Público-alvo: voltada para quem tem 30+, 40+ ou 50+; nulo = todos os adultos. */
   audience_min_age: integer("audience_min_age"),
+  /** Estilo da capa (lib/ai/cover-style.ts): "sensual" (sugestiva, nunca explícita) | "romantic"; nulo = "romantic". */
+  cover_style: text("cover_style"),
 });
 
 export const story_contents = pgTable("story_contents", {

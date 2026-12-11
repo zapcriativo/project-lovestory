@@ -262,7 +262,7 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
           />
           <aside className="space-y-4">
             <StoryCover story={story} sizes="320px" className="ring-1 ring-line" />
-            <CoverPanel storyId={story.id} initialBrief={story.cover_brief ?? ""} veniceEnabled={veniceEnabled()} />
+            <CoverPanel storyId={story.id} initialBrief={story.cover_brief ?? ""} veniceEnabled={veniceEnabled()} currentStyle={story.cover_style} />
           </aside>
         </div>
         <TranslationMetaForms

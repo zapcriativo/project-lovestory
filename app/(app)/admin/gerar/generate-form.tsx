@@ -9,6 +9,7 @@ import { maxMinutesFor, MIN_MINUTES, planParts, sceneImageFraction } from "@/lib
 import { wordsForMinutes } from "@/lib/story-text";
 import { buttonStyles, cx, FormMessage, Icon, inputStyles } from "@/components/ui";
 import { AUDIENCE_MIN_AGES, DEFAULT_ERA, ERA_HINT_PT, ERA_ORDER } from "@/lib/eras";
+import { COVER_STYLE_CHOICES, COVER_STYLE_LABELS_PT, DEFAULT_COVER_STYLE_CHOICE } from "@/lib/ai/cover-style";
 import { ActsPicker } from "./acts-picker";
 
 const textareaClass = inputStyles;
@@ -549,6 +550,20 @@ export function GenerateForm({
           </select>
         </label>
       </div>
+
+      <label className="block space-y-1.5">
+        <span className="text-sm font-medium text-cream">Estilo da capa</span>
+        <select name="cover_style" defaultValue={DEFAULT_COVER_STYLE_CHOICE} className={inputStyles}>
+          {COVER_STYLE_CHOICES.map((c) => (
+            <option key={c} value={c}>
+              {COVER_STYLE_LABELS_PT[c]}
+            </option>
+          ))}
+        </select>
+        <span className="block text-xs text-muted">
+          Automático: cerca de 35% das histórias média/intensa saem com capa sensual (semi-nua, sugestiva); a leve nunca, a menos que você escolha.
+        </span>
+      </label>
 
       <ActsPicker acts={acts} onChange={setActs} intensity={intensity} menage={menage} />
 

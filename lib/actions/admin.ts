@@ -16,7 +16,9 @@ import { clampFreeWindow, freeMonthClashMessage, monthWindow, monthWindowFor } f
 import { countWords, sampleCut } from "@/lib/story-text";
 import { planStatusChange, type BulkSkip } from "@/lib/story-status";
 import { mp3DurationSeconds } from "@/lib/mp3";
-import { buildCoverPrompt } from "@/lib/venice/cover-prompt";
+import { buildCoverPrompt, coverNegativePrompt } from "@/lib/venice/cover-prompt";
+import { isCoverStyleChoice, normalizeCoverStyle, resolveCoverStyle, type CoverStyle, type CoverStyleChoice } from "@/lib/ai/cover-style";
+import { MENAGE_TAG } from "@/lib/ai/menage";
 import { veniceEnabled, veniceModels } from "@/lib/venice/client";
 import { generateImageVariants } from "@/lib/ai/scene-image";
 import type { FormState } from "@/lib/actions/auth";
@@ -555,9 +557,14 @@ export async function uploadCover(_prev: FormState, formData: FormData): Promise
   return storeCover(viewer.id, storyId, file, extension(file), file.type);
 }
 
-export type GeneratedCovers = { images: string[]; prompt: string } | { error: string };
+export type GeneratedCovers = { images: string[]; prompt: string; /** Estilo concreto usado ("sensual" | "romantic"): devolva-o a saveGeneratedCover. */ coverStyle: CoverStyle } | { error: string };
 
-export async function generateCovers(storyId: string, brief: string): Promise<GeneratedCovers> {
+/**
+ * Gera 2 opções de capa (3:4) a partir do briefing. `coverStyle` opcional: "auto" (padrão: mantém o estilo gravado da história;
+ * sem ele, decide como a geração) | "sensual" (sugestiva, nunca explícita) | "romantic". O briefing é sanitizado (nenhum termo
+ * explícito vai ao prompt de imagem). Para um fluxo com custo confirmado e troca direta, use `regenerateStoryCover`.
+ */
+export async function generateCovers(storyId: string, brief: string, coverStyle: CoverStyleChoice = "auto"): Promise<GeneratedCovers> {
   const viewer = await requireAdmin();
   if (!veniceEnabled()) return { error: "Configure VENICE_API_KEY para gerar capas." };
   const id = z.uuid().parse(storyId);
@@ -565,38 +572,45 @@ export async function generateCovers(storyId: string, brief: string): Promise<Ge
   if (!sceneBrief.success) return { error: sceneBrief.error.issues[0].message };
 
   const loaded = await withViewer(viewer.id, async (tx) => {
-    const [story] = await tx.select({ title: stories.title, art: stories.art_direction, era: stories.era }).from(stories).where(eq(stories.id, id)).limit(1);
+    const [story] = await tx.select({ title: stories.title, art: stories.art_direction, era: stories.era, style: stories.cover_style }).from(stories).where(eq(stories.id, id)).limit(1);
     if (!story) return null;
     await tx.update(stories).set({ cover_brief: sceneBrief.data }).where(eq(stories.id, id));
     const tagNames = await tx
-      .select({ name: tagsTable.name })
+      .select({ name: tagsTable.name, slug: tagsTable.slug, kind: tagsTable.kind })
       .from(story_tags)
       .innerJoin(tagsTable, eq(tagsTable.id, story_tags.tag_id))
       .where(eq(story_tags.story_id, id));
-    return { story, tags: tagNames.map((t) => t.name) };
+    return { story, tags: tagNames.map((t) => t.name), intensity: tagNames.find((t) => t.kind === "intensity")?.slug, menage: tagNames.some((t) => t.slug === MENAGE_TAG) };
   });
   if (!loaded) return { error: "História não encontrada." };
   const { story, tags } = loaded;
+  if (!isCoverStyleChoice(coverStyle)) return { error: "Estilo de capa inválido." };
+  const style = coverStyle === "auto" && story.style ? normalizeCoverStyle(story.style) : resolveCoverStyle(coverStyle, id, loaded.intensity);
 
-  const prompt = buildCoverPrompt({ title: story.title, brief: sceneBrief.data, tags, palette: story.art, era: story.era });
+  const prompt = buildCoverPrompt({ title: story.title, brief: sceneBrief.data, tags, palette: story.art, era: story.era, style, intensity: loaded.intensity, menage: loaded.menage });
   try {
     // 2 opções de capa 3:4 no Seedream (o mesmo da cena); cada uma cai no Qwen Image 3 Pro se o Seedream borrar/bloquear/falhar.
-    const { images } = await generateImageVariants(prompt, { aspect: "3:4", variants: 2, model: veniceModels.image() });
+    const { images } = await generateImageVariants(prompt, { aspect: "3:4", variants: 2, model: veniceModels.image(), negative: coverNegativePrompt(style) });
     if (!images.length) return { error: "A Venice não devolveu imagens. Tente de novo." };
-    return { images: images.map((img) => `data:${img.mime};base64,${img.base64}`), prompt };
+    return { images: images.map((img) => `data:${img.mime};base64,${img.base64}`), prompt, coverStyle: style };
   } catch (e) {
     return { error: publicErrorMessage(e, "Falha ao gerar capa.") };
   }
 }
 
-export async function saveGeneratedCover(storyId: string, dataUrl: string): Promise<FormState> {
+/** Salva a capa escolhida entre as de `generateCovers`; `coverStyle` ("sensual" | "romantic", o devolvido por generateCovers) fica em stories.cover_style. */
+export async function saveGeneratedCover(storyId: string, dataUrl: string, coverStyle?: CoverStyle): Promise<FormState> {
   const viewer = await requireAdmin();
   const id = z.uuid().parse(storyId);
   const match = dataUrl.match(/^data:(image\/(webp|png|jpeg));base64,([A-Za-z0-9+/=]+)$/);
   if (!match) return { error: "Imagem inválida." };
   const bytes = Buffer.from(match[3], "base64");
   if (bytes.byteLength > 10 * 1024 * 1024) return { error: "Imagem grande demais." };
-  return storeCover(viewer.id, id, new Blob([bytes], { type: match[1] }), match[2] === "jpeg" ? "jpg" : match[2], match[1]);
+  const saved = await storeCover(viewer.id, id, new Blob([bytes], { type: match[1] }), match[2] === "jpeg" ? "jpg" : match[2], match[1]);
+  if (coverStyle && "success" in saved) {
+    await withViewer(viewer.id, (tx) => tx.update(stories).set({ cover_style: normalizeCoverStyle(coverStyle) }).where(eq(stories.id, id)));
+  }
+  return saved;
 }
 
 // --- Tags --------------------------------------------------------------------------

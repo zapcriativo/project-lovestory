@@ -9,6 +9,7 @@ import { sanitizeIntimateField, sanitizeIntimateScene } from "@/lib/venice/intim
 import { DESIRE_GAZE, GOUACHE_STYLE, NATURAL_IMPERFECTION, SCENE_LIGHT, compositionSentence, paletteSentence } from "@/lib/ai/art-direction";
 import { languageProfile, type LanguageProfile } from "@/lib/ai/languages";
 import { eraBlock, eraImageClause, isPeriodEra, type AudienceMinAge, type Era } from "@/lib/eras";
+import type { CoverStyle, CoverStyleChoice } from "@/lib/ai/cover-style";
 
 export type Intensity = "leve" | "media" | "intensa";
 
@@ -53,6 +54,12 @@ export type GenerationSettings = {
   era?: Era;
   /** Público-alvo (30, 40 ou 50; ausente = todos os adultos). Grava `stories.audience_min_age`; entra no `eraBlock`. */
   audienceMinAge?: AudienceMinAge;
+  /**
+   * Estilo da capa (lib/ai/cover-style.ts). Do formulário: "auto" (padrão) | "sensual" | "romantic"; `createGenerationJob`
+   * resolve "auto" (hash do id da história; ~35% sensual em média/intensa, nunca em leve) e grava o valor CONCRETO aqui e em
+   * `stories.cover_style`. Ausente (jobs antigos) = "romantic".
+   */
+  coverStyle?: CoverStyleChoice;
   /** Formato (padrão "story"). "anonymous": conto enviado por alguém anônimo, 1ª pessoa, assinatura "Nome - Cidade". */
   format?: StoryFormat;
   /** Idioma do texto ORIGINAL (código de `languages`; padrão pt-BR). Grava `stories.original_language`. */
@@ -360,9 +367,20 @@ export function coverKindFor(seed: string, avoid?: string | null) {
 }
 
 /** Instrução de conceito de capa que entra na bíblia. */
-export function coverConceptRule(seed: string) {
+export function coverConceptRule(seed: string, style?: CoverStyle | CoverStyleChoice | null) {
+  if (style === "sensual") {
+    return "Tipo de composição da capa (decidido, siga-o): CAPA SENSUAL SUGESTIVA — o casal protagonista (todos adultos, 21+) em proximidade íntima no cenário da história, semi-nus de forma elegante e sugestiva (camisa branca aberta sobre o peito nu dele, ela de camisa desabotoada ou vestido caído no ombro, lençol, lingerie sutil, costas, ombros, pernas), olhares e toque, luz quente do lugar; descreva só roupa, pose, toque, olhar e luz, nunca nudez frontal, genitais, mamilos ou ato sexual.";
+  }
   const kind = coverKindFor(seed);
   return `Tipo de composição da capa (sorteado, siga-o): ${kind.label} — ${kind.hint}.`;
+}
+
+/** O que a bíblia deve dizer em "cover_brief" conforme o estilo da capa (sensual × as demais). */
+function coverBriefRule(seed: string, style: CoverStyle | CoverStyleChoice | null | undefined) {
+  if (style === "sensual") {
+    return `${coverConceptRule(seed, "sensual")} Descreva em 2 a 3 frases quem aparece (a aparência de cada um), a pose e o toque, o que cada um veste e o que está aberto ou caído, o lugar e a luz. Sem texto escrito na imagem; sem nudez frontal explícita, sem genitais nem mamilos visíveis, sem ato sexual.`;
+  }
+  return `${coverConceptRule(seed)} PROIBIDO como padrão: "casal abraçado", casal se beijando de frente ou pose genérica de capa de romance; só use o casal juntos se a história pedir e, mesmo assim, de ângulo e composição incomuns. Se a composição incluir personagens, descreva a aparência de quem aparece; objeto ou paisagem não precisam de pessoas. Sem texto escrito na imagem, sem nudez.`;
 }
 
 export function biblePrompt(
@@ -436,7 +454,7 @@ Devolva JSON com:
       : ""
   }
 - "characters": ${menage ? 3 : 2} a ${maxCharacters} personagens com "name", "age" (18 ou mais), "description" (personalidade, desejo, conflito nesta história), "visual" (traços FIXOS da aparência em INGLÊS, para ilustração consistente: idade aparente, tom de pele, cabelo, olhos, corpo, marcas; NÃO inclua roupa, calçado nem acessórios, porque o figurino muda a cada cena${isPeriodEra(settings.era) ? "; em época, penteado e traços coerentes com ela, sem nada moderno" : ""}) e "existing_slug" (slug do elenco existente, ou null se for personagem nova).
-- "cover_brief": em INGLÊS, o CONCEITO da capa, específico DESTA história (objeto-símbolo, lugar icônico da cidade com clima e luz, detalhe de cena ou momento-chave), em 2 a 3 frases: o que está em primeiro plano, o lugar, a luz e o clima${isPeriodEra(settings.era) ? ", com vestuário e ambiente da época e sem nenhum objeto moderno" : ""}. ${coverConceptRule(`${theme}|${context}`)} PROIBIDO como padrão: "casal abraçado", casal se beijando de frente ou pose genérica de capa de romance; só use o casal juntos se a história pedir e, mesmo assim, de ângulo e composição incomuns. Se a composição incluir personagens, descreva a aparência de quem aparece; objeto ou paisagem não precisam de pessoas. Sem texto escrito na imagem, sem nudez.
+- "cover_brief": em INGLÊS, o CONCEITO da capa, específico DESTA história (objeto-símbolo, lugar icônico da cidade com clima e luz, detalhe de cena ou momento-chave), em 2 a 3 frases: o que está em primeiro plano, o lugar, a luz e o clima${isPeriodEra(settings.era) ? ", com vestuário e ambiente da época e sem nenhum objeto moderno" : ""}. ${coverBriefRule(`${theme}|${context}`, settings.coverStyle)}
 - "cover_alt": descrição da capa em ${lang.writing} para leitores de tela (até 150 caracteres).
 - "parts": lista com ${settings.parts} ${settings.parts === 1 ? "item" : "itens"} em ordem: "number" e "outline" (3 a 6 frases: o que acontece nesse trecho e o clima; ao citar os atos da cena íntima use termos neutros e curtos, como "sexo oral" ou "de quatro", sem vocabulário chulo). É UM texto contínuo dividido só para a escrita: as partes não são capítulos, não têm título nem gancho. A história começa na parte 1 e o arco se fecha, de forma satisfatória, na parte ${settings.parts}.${settings.intensity === "intensa" ? " Siga a estrutura obrigatória acima (abertura curta, cena de sexo longa no meio, desfecho curto)." : ""}`,
     },

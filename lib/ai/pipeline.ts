@@ -38,10 +38,11 @@ import {
   VeniceError,
 } from "@/lib/venice/client";
 import { narratePending, narrationErrorMessage, RateGate, ttsConcurrency } from "@/lib/ai/tts-batch";
-import { buildCoverPrompt } from "@/lib/venice/cover-prompt";
+import { buildCoverPrompt, coverNegativePrompt } from "@/lib/venice/cover-prompt";
 import { cleanMoodLight, cleanPalette, compositionFor } from "@/lib/ai/art-direction";
+import { fallbackCoverConcept, normalizeCoverStyle, resolveCoverStyle, type CoverStyle, type CoverStyleChoice } from "@/lib/ai/cover-style";
 import { buildPortraitPrompt } from "@/lib/venice/portrait-prompt";
-import { sanitizeIntimateScene } from "@/lib/venice/intimate-prompt";
+import { sanitizeIntimateField, sanitizeIntimateScene } from "@/lib/venice/intimate-prompt";
 import { isMenage, MENAGE_PEOPLE, MENAGE_TAG } from "@/lib/ai/menage";
 import { generateIntimateImage, IntimateImageError, INTIMATE_EDIT_MAX_IMAGES, qwenAgeAllowed } from "@/lib/ai/intimate-image";
 import { generateSceneImage, SceneImageError } from "@/lib/ai/scene-image";
@@ -308,6 +309,14 @@ export async function createGenerationJob(input: { theme: string; context: strin
         audience_min_age: parseAudienceMinAge(settings.audienceMinAge),
       })
       .returning({ id: stories.id });
+
+    // Estilo da capa: "auto" (padrão) vira sensual/romântica de forma determinística pelo id da história (~35% sensual em
+    // média/intensa, nunca em leve); escolha explícita prevalece. O valor concreto vai à bíblia (settings) e a stories.cover_style.
+    if (fullGeneration) {
+      const coverStyle = resolveCoverStyle(settings.coverStyle, story.id, settings.intensity);
+      settings.coverStyle = coverStyle;
+      await tx.update(stories).set({ cover_style: coverStyle }).where(eq(stories.id, story.id));
+    }
 
     const [job] = await tx
       .insert(generation_jobs)
@@ -751,7 +760,7 @@ async function executeStep(db: DbRunner, userId: string, job: Job, step: Step): 
     case "avatars":
       return runAvatars(db, userId, job, storyId);
     case "cover":
-      return runCover(db, requireBible(bible), storyId);
+      return runCover(db, requireBible(bible), storyId, settings);
     case "part_text":
       return runPartText(db, job, requireBible(bible), settings, storyId, step.part_number!);
     case "scene_image":
@@ -1166,14 +1175,38 @@ async function runAvatars(db: DbRunner, userId: string, job: Job, storyId: strin
   return { result: { generated: outcomes }, costUsd };
 }
 
-async function runCover(db: DbRunner, bible: Bible, storyId: string): Promise<Executed> {
+/**
+ * Prompt da capa (um só para o Seedream e a reserva Qwen) e o negativo do estilo. Compartilhado pela geração (`runCover`) e
+ * por "Refazer capa" (`regenerateCoverImage`). Sensual: só os 2 primeiros personagens (3 no ménage), sem termo explícito
+ * (briefing, título e aparência passam pelos sanitizadores), adultos 21+, época via `eraImageClause`.
+ */
+export function coverPromptFor(o: {
+  bible: Pick<Bible, "title" | "setting" | "tags" | "art_direction" | "characters">;
+  /** Conceito escrito para ESTE estilo (bíblia da geração, ou o que `fallbackCoverConcept` montou). */
+  concept: string;
+  style: CoverStyle;
+  era: string | null | undefined;
+  intensity: string | null | undefined;
+  menage?: boolean;
+}): { prompt: string; negative: string } {
+  const sensual = o.style === "sensual";
+  const cast = sensual ? o.bible.characters.slice(0, o.menage ? 3 : 2) : o.bible.characters;
+  const visuals = cast.map((c) => sanitizeIntimateField(c.visual ?? "")).filter(Boolean);
+  const people = !visuals.length ? "" : sensual ? `\nCharacters (all adults over 21): ${visuals.join("; ")}` : `\nCharacters (only if they appear in the composition): ${visuals.join("; ")}`;
+  const prompt = buildCoverPrompt({ title: o.bible.title, brief: `${o.concept}${people}`, tags: o.bible.tags, palette: o.bible.art_direction, era: o.era, style: o.style, intensity: o.intensity, menage: o.menage });
+  return { prompt, negative: coverNegativePrompt(o.style) };
+}
+
+async function runCover(db: DbRunner, bible: Bible, storyId: string, settings: GenerationSettings): Promise<Executed> {
+  const [row] = await db((tx) => tx.select({ era: stories.era, cover_style: stories.cover_style }).from(stories).where(eq(stories.id, storyId)).limit(1));
+  const style = normalizeCoverStyle(row?.cover_style ?? settings.coverStyle);
   // Bíblias antigas (sem conceito) caem num tipo de composição sorteado pelo título, nunca no casal abraçado.
-  const concept = bible.cover_brief?.trim() || `${coverKindFor(bible.title).hint}, in ${bible.setting ?? "the story's city"}`;
-  const prompt = buildCoverPrompt({ title: bible.title, brief: `${concept}\nCharacters (only if they appear in the composition): ${bible.characters.map((c) => c.visual).join("; ")}`, tags: bible.tags, palette: bible.art_direction, era: await db((tx) => storyEra(tx, storyId)) });
-  // Seedream 3:4 (o mesmo da cena); borrada, bloqueada ou erro: Qwen Image 3 Pro (lib/ai/scene-image.ts).
+  const concept = bible.cover_brief?.trim() || fallbackCoverConcept(style, { setting: bible.setting, romanticHint: coverKindFor(bible.title).hint, menage: isMenage(settings) });
+  const { prompt, negative } = coverPromptFor({ bible, concept, style, era: row?.era, intensity: settings.intensity, menage: isMenage(settings) });
+  // Seedream 3:4 (o mesmo da cena); borrada, bloqueada ou erro: Qwen Image 3 Pro com o MESMO prompt e negativo (lib/ai/scene-image.ts).
   let generated: Awaited<ReturnType<typeof generateSceneImage>>;
   try {
-    generated = await generateSceneImage(prompt, { aspect: "3:4", model: veniceModels.image() });
+    generated = await generateSceneImage(prompt, { aspect: "3:4", model: veniceModels.image(), negative });
   } catch (e) {
     throw sceneImageFailure(e);
   }
@@ -1182,7 +1215,69 @@ async function runCover(db: DbRunner, bible: Bible, storyId: string): Promise<Ex
   const { error } = await storage("covers").upload(path, Buffer.from(image.base64, "base64"), { contentType: image.mime });
   if (error) throw new Error("Falha ao salvar a capa.");
   await db((tx) => tx.update(stories).set({ cover_path: path }).where(eq(stories.id, storyId)));
-  return { result: { path, model: generated.model, fallback: generated.fallback }, costUsd: generated.costUsd };
+  return { result: { path, model: generated.model, fallback: generated.fallback, coverStyle: style }, costUsd: generated.costUsd };
+}
+
+export type RegenerateCoverResult = { ok: true; path: string; coverStyle: CoverStyle; costUsd: number; model: string; fallback: boolean } | { ok: false; error: string };
+
+/**
+ * "Refazer capa" (admin): gera UMA capa nova (3:4, mesmo modelo, mesma reserva Qwen e mesmo prompt/negativo da geração) no
+ * estilo pedido e troca `stories.cover_path`; o arquivo antigo só some DEPOIS de o novo estar gravado. `choice`: "auto" mantém
+ * o estilo gravado (ou, sem ele, decide como a geração: hash do id, ~35% sensual em média/intensa, nunca em leve);
+ * "sensual"/"romantic" prevalecem (sensual numa leve = mais contida). Grava `stories.cover_style`. O conceito guardado em
+ * `cover_brief` só é reaproveitado quando o estilo não muda; ao trocar, monta um conceito novo do cenário e do elenco da bíblia.
+ */
+export async function regenerateCoverImage(input: { storyId: string; userId: string; choice: CoverStyleChoice }): Promise<RegenerateCoverResult> {
+  const db = viewerDb(input.userId);
+  const loaded = await db(async (tx) => {
+    const [story] = await tx
+      .select({ title: stories.title, era: stories.era, art: stories.art_direction, brief: stories.cover_brief, style: stories.cover_style, cover_path: stories.cover_path })
+      .from(stories)
+      .where(eq(stories.id, input.storyId))
+      .limit(1);
+    if (!story) return null;
+    const { intensity } = await storyIntensity(tx, input.storyId);
+    const pov = await storyPovSettings(tx, input.storyId);
+    const tagNames = await tx.select({ name: tags.name }).from(story_tags).innerJoin(tags, eq(tags.id, story_tags.tag_id)).where(eq(story_tags.story_id, input.storyId));
+    const jobs = await tx.select({ bible: generation_jobs.bible }).from(generation_jobs).where(eq(generation_jobs.story_id, input.storyId)).orderBy(desc(generation_jobs.created_at));
+    const bible = jobs.map((j) => j.bible as Bible | null).find((b) => b && Array.isArray(b.characters) && b.characters.length);
+    return { story, intensity, menage: isMenage(pov), tags: tagNames.map((t) => t.name), bible };
+  });
+  if (!loaded) return { ok: false, error: "História não encontrada." };
+  const { story, intensity, menage } = loaded;
+
+  const style = input.choice === "auto" && story.style ? normalizeCoverStyle(story.style) : resolveCoverStyle(input.choice, input.storyId, intensity);
+  const bible = {
+    title: story.title,
+    setting: loaded.bible?.setting ?? "",
+    tags: loaded.tags,
+    art_direction: story.art ?? loaded.bible?.art_direction ?? undefined,
+    characters: loaded.bible?.characters ?? [],
+  };
+  const sameStyle = normalizeCoverStyle(story.style) === style;
+  const concept = sameStyle && story.brief?.trim() ? story.brief.trim() : fallbackCoverConcept(style, { setting: bible.setting, romanticHint: coverKindFor(story.title).hint, menage });
+  const { prompt, negative } = coverPromptFor({ bible, concept, style, era: story.era, intensity, menage });
+
+  let generated: Awaited<ReturnType<typeof generateSceneImage>>;
+  try {
+    generated = await generateSceneImage(prompt, { aspect: "3:4", model: veniceModels.image(), negative });
+  } catch (e) {
+    const failure = sceneImageFailure(e);
+    return { ok: false, error: failure instanceof SpentError || failure instanceof Error ? publicErrorMessage(failure, "Falha ao gerar a capa.") : "Falha ao gerar a capa." };
+  }
+  const covers = storage("covers");
+  const path = `${input.storyId}/${Date.now()}.webp`;
+  const { error } = await covers.upload(path, Buffer.from(generated.image.base64, "base64"), { contentType: generated.image.mime });
+  if (error) return { ok: false, error: "Falha ao salvar a capa." };
+  try {
+    await db((tx) => tx.update(stories).set({ cover_path: path, cover_style: style, ...(sameStyle ? {} : { cover_brief: concept }) }).where(eq(stories.id, input.storyId)));
+  } catch (e) {
+    console.error("[regenerate-cover] falha ao registrar a nova capa:", pgErrorMessage(e));
+    await removeQuietly(covers, [path]);
+    return { ok: false, error: "Falha ao registrar a nova capa." };
+  }
+  if (story.cover_path && story.cover_path !== path) await removeQuietly(covers, [story.cover_path]);
+  return { ok: true, path, coverStyle: style, costUsd: generated.costUsd, model: generated.model, fallback: generated.fallback };
 }
 
 /** Junta as partes escritas (em ordem) num texto único e grava em story_contents. */
