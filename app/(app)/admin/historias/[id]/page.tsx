@@ -71,6 +71,7 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
   ]);
   if (!data) notFound();
   const { story, tagIds, categoryIds, seriesLink, cast, body, sample, sampleRatio, freeWindows, mediaUrls } = data;
+  const narratorName = data.narratorCharacterId ? (characters.find((c) => c.id === data.narratorCharacterId)?.name ?? null) : null;
 
   const seriesRow = seriesLink ? allSeries.find((x) => x.id === seriesLink.series_id) : undefined;
   const storySeries = seriesLink && seriesRow ? { id: seriesRow.id, title: seriesRow.title, position: seriesLink.position } : null;
@@ -244,6 +245,15 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
               tagIds,
               categoryIds,
               cast,
+              anonymous:
+                data.format === "anonymous"
+                  ? {
+                      signatureName: data.signature?.name ?? "",
+                      signatureCity: data.signature?.city ?? "",
+                      pointOfView: data.pointOfView,
+                      narratorName,
+                    }
+                  : undefined,
             }}
           />
           <aside className="space-y-4">

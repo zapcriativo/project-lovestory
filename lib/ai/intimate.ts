@@ -169,7 +169,7 @@ type RawAnalysis = {
  * antigo, `image_prompt`) no terço que falta. Cada momento ganha uma `pose` do catálogo, diferente das outras
  * (a IA escolhe; id inexistente ou repetido é trocado por uma que ainda não saiu).
  */
-export function normalizeIntimateAnalysis(raw: RawAnalysis, paragraphs: string[], cast: string[], intensity: Intensity, acts: readonly string[] = []): IntimateScene {
+export function normalizeIntimateAnalysis(raw: RawAnalysis, paragraphs: string[], cast: string[], intensity: Intensity, acts: readonly string[] = [], narrator?: string): IntimateScene {
   const allowed = allowedSounds(intensity);
   if (!allowed.length || !raw?.has_scene || !paragraphs.length) return noScene(intensity);
   const last = paragraphs.length - 1;
@@ -185,6 +185,10 @@ export function normalizeIntimateAnalysis(raw: RawAnalysis, paragraphs: string[]
     return byName.get(key) ?? byFirst.get(key.split(/\s+/)[0]) ?? null;
   };
   const participants = [...new Set((raw.participants ?? []).map(castName).filter((n): n is string => Boolean(n)))];
+  // 1ª pessoa: o nome da narradora quase não aparece no texto ("eu"), então a IA pode esquecê-la; numa cena com menos de
+  // duas pessoas ela entra (quem observa a cena de fora, com duas pessoas já listadas, não é incluída).
+  const narratorName = narrator ? castName(narrator) : null;
+  if (narratorName && !participants.includes(narratorName) && participants.length < 2) participants.unshift(narratorName);
 
   const seen = new Set<string>();
   const effects: IntimateEffect[] = [];

@@ -38,6 +38,9 @@ const storySchema = z.object({
   publish_at: z.string().optional(),
   /** Duração alvo em minutos (opcional; informativa em histórias escritas à mão). */
   target_minutes: z.union([z.literal(""), z.coerce.number().int().min(1).max(180)]).optional(),
+  /** Assinatura do conto anônimo (só em stories.format = 'anonymous'): nome fictício e cidade. Vazio = limpar. */
+  signature_name: z.string().trim().max(60, "Assinatura (nome): no máximo 60 caracteres.").optional(),
+  signature_city: z.string().trim().max(60, "Assinatura (cidade): no máximo 60 caracteres.").optional(),
 });
 
 const castEntrySchema = z
@@ -63,6 +66,9 @@ async function canPublish(tx: Tx, storyId: string | null, publishAt: string | nu
  * (ids), `categories` repetido (ids de categorias; `categories_edited` sem `categories` = limpar as categorias; sem
  * nenhum dos dois, as categorias atuais ficam como estão) e `cast` repetido ("<characterId>:<protagonist|supporting>";
  * `cast_edited` sem `cast` = limpar elenco).
+ * `signature_name` e `signature_city` (opcionais, trim, até 60 caracteres, vazio = limpar): assinatura do conto anônimo
+ * ("Sidney - Nova York"); só mexe nelas se o formulário mandou algum dos dois campos, e só em história com
+ * format = 'anonymous' (em outra, valor preenchido dá erro "Só o conto anônimo tem assinatura.").
  * Publicar exige texto e publish_at. O texto é salvo por saveStoryText.
  */
 export async function saveStory(_prev: FormState, formData: FormData): Promise<FormState> {
@@ -70,7 +76,7 @@ export async function saveStory(_prev: FormState, formData: FormData): Promise<F
   const raw = Object.fromEntries([...formData.entries()].filter(([k]) => k !== "tags" && k !== "cast" && k !== "categories"));
   const parsed = storySchema.safeParse(raw);
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Confira os campos." };
-  const { id, featured, publish_at, target_minutes, ...fields } = parsed.data;
+  const { id, featured, publish_at, target_minutes, signature_name, signature_city, ...fields } = parsed.data;
   const tags = formData.getAll("tags").map(String);
   // Elenco: campo `cast` repetido, cada um "<characterId>:<protagonist|supporting>". Sem nenhum `cast` nem
   // `cast_edited`, o elenco atual fica como está (formulários antigos não apagam vínculos).
@@ -99,11 +105,23 @@ export async function saveStory(_prev: FormState, formData: FormData): Promise<F
     target_minutes: typeof target_minutes === "number" ? target_minutes : null,
   };
 
+  // Assinatura do conto anônimo: só quando o formulário mandou os campos e a história é anônima.
+  const touchSignature = formData.has("signature_name") || formData.has("signature_city");
+  let signature: { signature_name: string | null; signature_city: string | null } | null = null;
+  if (touchSignature && id) {
+    const [current] = await withViewer(viewer.id, (tx) => tx.select({ format: stories.format }).from(stories).where(eq(stories.id, id)).limit(1));
+    if (current?.format === "anonymous") {
+      signature = { signature_name: signature_name || null, signature_city: signature_city || null };
+    } else if (signature_name || signature_city) {
+      return { error: "Só o conto anônimo tem assinatura." };
+    }
+  }
+
   let storyId: string;
   try {
     storyId = await withViewer(viewer.id, async (tx) => {
       const [saved] = id
-        ? await tx.update(stories).set(row).where(eq(stories.id, id)).returning({ id: stories.id })
+        ? await tx.update(stories).set({ ...row, ...(signature ?? {}) }).where(eq(stories.id, id)).returning({ id: stories.id })
         : await tx.insert(stories).values(row).returning({ id: stories.id });
       // Atualizar uma história que não existe (ou que o RLS esconde) não é "salvo": mesmo erro de antes.
       if (!saved) throw new Error("história não encontrada");

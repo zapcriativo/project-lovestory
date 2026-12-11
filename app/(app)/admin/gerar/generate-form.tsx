@@ -60,12 +60,22 @@ export function GenerateForm({
   const [artDirection, setArtDirection] = useState("");
   const [textModel, setTextModel] = useState(defaultTextModel);
   const [castIds, setCastIds] = useState<string[]>([]);
+  // Formato e ponto de vista: o conto anônimo é sempre em 1ª pessoa (o servidor também força); a escolha de PV é mantida
+  // para quando a pessoa voltar para "História".
+  const [format, setFormat] = useState<"story" | "anonymous">("story");
+  const [pov, setPov] = useState<"third" | "first">("third");
+  const [narratorChoice, setNarratorChoice] = useState("");
   const [tagSlugs, setTagSlugs] = useState<string[]>([]);
   const [categoryIds, setCategoryIds] = useState<string[]>([]);
   // Qual categoria marcada fornece o briefing; sem escolha (ou se a escolhida foi desmarcada), vale a primeira marcada.
   const [briefId, setBriefId] = useState<string | null>(null);
   const briefCategory = categories.find((c) => c.id === (briefId && categoryIds.includes(briefId) ? briefId : categoryIds[0]));
   const hasBrief = Boolean(briefCategory && (briefCategory.briefTheme || briefCategory.briefContext));
+  const anonymous = format === "anonymous";
+  const effectivePov = anonymous ? "first" : pov;
+  const narratorOptions = characters.filter((c) => c.kind === "individual" && castIds.includes(c.id));
+  // Quem narra só vale se continua no elenco; senão volta para "A IA escolhe".
+  const narratorId = narratorOptions.some((c) => c.id === narratorChoice) ? narratorChoice : "";
   const [briefNotice, setBriefNotice] = useState<string | null>(null);
   const useBrief = () => {
     if (!briefCategory) return;
@@ -178,6 +188,85 @@ export function GenerateForm({
           Regras fixas sempre valem: só adultos (18+), consentimento claro, nada de pessoas reais. O cenário é sempre uma cidade real e famosa: cite a sua no contexto ou a IA escolhe uma.
         </span>
       </label>
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <fieldset className="min-w-0 space-y-2">
+          <legend className="mb-1 text-sm font-medium text-cream">Formato</legend>
+          <input type="hidden" name="format" value={format} />
+          <div role="radiogroup" aria-label="Formato" className="flex flex-wrap gap-2">
+            {(
+              [
+                ["story", "História"],
+                ["anonymous", "Conto anônimo enviado"],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                role="radio"
+                aria-checked={format === value}
+                onClick={() => setFormat(value)}
+                className={cx(
+                  "min-h-9 rounded-full border px-3 py-1 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose",
+                  format === value ? "border-rose bg-rose/15 text-cream" : "border-line text-cream",
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <p className="text-xs text-muted">Narrado por quem enviou, com assinatura (ex.: Sidney - Nova York).</p>
+        </fieldset>
+
+        <fieldset className="min-w-0 space-y-2">
+          <legend className="mb-1 text-sm font-medium text-cream">Ponto de vista</legend>
+          <input type="hidden" name="point_of_view" value={effectivePov} />
+          <div role="radiogroup" aria-label="Ponto de vista" className="flex flex-wrap gap-2">
+            {(
+              [
+                ["third", "Terceira pessoa"],
+                ["first", "Primeira pessoa"],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                role="radio"
+                aria-checked={effectivePov === value}
+                disabled={anonymous}
+                onClick={() => setPov(value)}
+                className={cx(
+                  "min-h-9 rounded-full border px-3 py-1 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose",
+                  effectivePov === value ? "border-rose bg-rose/15 text-cream" : "border-line text-cream",
+                  anonymous && "cursor-not-allowed opacity-60",
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {anonymous && <p className="text-xs text-muted">O conto anônimo é sempre contado em primeira pessoa.</p>}
+        </fieldset>
+      </div>
+
+      {effectivePov === "first" && (
+        <label className="block space-y-1.5">
+          <span className="text-sm font-medium text-cream">Quem narra</span>
+          <select name="narrator_id" value={narratorId} onChange={(e) => setNarratorChoice(e.target.value)} className={selectClass}>
+            <option value="">A IA escolhe</option>
+            {narratorOptions.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+          <span className="block text-xs text-muted">
+            {narratorOptions.length
+              ? "Escolha entre as personagens individuais do elenco marcado, ou deixe a IA decidir."
+              : "Sem elenco individual marcado, a IA decide pela bíblia da história."}
+          </span>
+        </label>
+      )}
 
       <label className="block space-y-1.5">
         <span className="text-sm font-medium text-cream">Paleta / direção de arte das imagens (opcional)</span>

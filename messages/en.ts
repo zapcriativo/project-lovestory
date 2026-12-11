@@ -22,6 +22,7 @@ const en: Messages = {
     discoverStories: "Discover stories",
     skipSeconds: "Back {seconds} seconds",
     forwardSeconds: "Forward {seconds} seconds",
+    signInOrSignUp: "Sign in or create an account",
   },
 
   plurals: {
@@ -80,11 +81,35 @@ const en: Messages = {
     search: "Search",
     guided: "Guided Pleasure",
     guidedShort: "Guided",
+    signIn: "Sign in",
   },
 
   guided: {
     title: "Guided Pleasure",
     onlyPortuguese: "Available only in Portuguese for now. You can still use it.",
+    freeNotice: "Your free account includes 1 full Guided Pleasure session. After that, it's Premium only.",
+    freeConfirm: "Starting uses your free session. It is one-time only and cannot be paused or resumed: if you leave or reload the page during the session, it is lost and your free session is used up. If something fails before the session begins, it is not used up.",
+    freeAck: "Got it: the free session is one-time only, cannot be resumed, and is lost if I leave or reload the page.",
+    freeLeaveNote: "Free session: if you leave or reload the page, it ends and cannot be resumed.",
+    freeLeaveConfirm: "If you leave, the free session ends and cannot be resumed. It has already been used.",
+    start: "Start",
+    startFree: "Start my free session",
+    preparing: "Preparing the session…",
+    usedTitle: "You have already used your free session",
+    usedBody: "A free account includes one full Guided Pleasure session, and it has been used. With Premium, you can do as many sessions as you like.",
+    premiumCta: "Discover Premium",
+    retry: "Try again",
+    notSpent: "Your free session was not used up.",
+    endTitle: "Enjoyed it?",
+    endBody: "With Premium you can do as many sessions as you like.",
+    errors: {
+      not_signed_in: "Sign in to use Guided Pleasure.",
+      not_adult: "Confirm your age to use Guided Pleasure.",
+      invalid: "Check your choices and try again.",
+      guided_free_used: "You have already used your free Guided Pleasure session. Subscribe to Premium to continue.",
+      no_content: "There is no content ready for these choices yet. Change something and try again.",
+      error: "We couldn't prepare the session right now. Please try again.",
+    },
   },
 
   accountMenu: {
@@ -104,20 +129,18 @@ const en: Messages = {
     terms: "Terms and privacy",
   },
 
-  landing: {
-    kicker: "STORIES FOR READERS 18 AND OVER",
-    title: "Stories to read <em>between the lines</em>.",
-    subtitle: "Romance, desire and unlikely encounters, to read in one sitting or to hear with the lights off.",
-    createFree: "Create a free account",
-    signupsSoonButton: "Sign-ups opening soon",
-    haveAccount: "I already have an account",
-    signupsSoonNote: "New sign-ups will open soon.",
-    point1Title: "Whole stories, to read or to hear",
-    point1Text: "Complete tales, from a few minutes to a whole night, with narration and a different voice for each character.",
-    point2Title: "Start for free",
-    point2Text: "With a free account you read the opening of every story, a few of them in full with narration and, every month, one more.",
-    point3Title: "Premium opens everything",
-    point3Text: "A monthly subscription unlocks the full catalog, text and audio. Cancelled? Your progress stays saved.",
+  home: {
+    metaTitle: "Entrelinhas: erotic stories to read and listen to",
+    metaDescription: "Complete erotic stories for adults 18+. Read the start of every story for free and listen to the ones marked Free, with narration.",
+    title: "Stories to read and listen to between the lines",
+    subtitle: "Romance, desire and unlikely encounters, to read in one go or listen to with the lights off. Start for free, no account needed.",
+  },
+
+  authModal: {
+    aria: "Sign in or create an account",
+    tabs: "Sign in or create an account",
+    tabSignIn: "Sign in",
+    tabSignUp: "Create account",
   },
 
   auth: {
@@ -152,6 +175,8 @@ const en: Messages = {
     text: "Entrelinhas publishes fiction with sexual content and is for people aged 18 or over only. By continuing, you confirm that you are an adult.",
     confirm: "I am 18 or older",
     leave: "Leave",
+    proceed: "Continue",
+    cancel: "Cancel",
   },
 
   offline: {
@@ -253,6 +278,7 @@ const en: Messages = {
 
   story: {
     about: "About the story",
+    sentBy: "Sent by {name}",
     withNarration: "with narration",
     signedOutPrompt: "To read, please confirm that you are 18 or older.",
     confirmAge: "Confirm age",
@@ -311,6 +337,9 @@ const en: Messages = {
     nextPart: "Next part of the series · Part {part}",
     moreWith: "More with {name}",
     discoverMore: "Discover more stories",
+    loginTitle: "Sign in to keep reading",
+    loginBody: "Create a free account or sign in to save your progress and see how to continue <em>{title}</em>.",
+    loginNote: "It only takes a moment, and you come back to this spot.",
   },
 
   library: {

@@ -22,11 +22,11 @@ const free: AccessInput = { signedIn: true, hasPremium: false, status: "publishe
 
 describe("storyAccess", () => {
   it("conta grátis lê a amostra, sem áudio", () => {
-    expect(storyAccess(free, now)).toEqual({ level: "sample", reason: "free_plan", audio: false });
+    expect(storyAccess(free, now)).toEqual({ level: "sample", reason: "free_plan", audio: false, gate: "premium" });
   });
 
   it("Premium (ou cancelada no período, que segue ativa) lê tudo com áudio", () => {
-    expect(storyAccess({ ...free, hasPremium: true }, now)).toEqual({ level: "full", reason: "premium", audio: true });
+    expect(storyAccess({ ...free, hasPremium: true }, now)).toEqual({ level: "full", reason: "premium", audio: true, gate: null });
   });
 
   it("assinatura expirada volta à amostra", () => {
@@ -34,15 +34,15 @@ describe("storyAccess", () => {
   });
 
   it("grátis do mês: completo só dentro da janela", () => {
-    expect(storyAccess({ ...free, freeWindow: currentWindow }, now)).toEqual({ level: "full", reason: "free_month", audio: true });
+    expect(storyAccess({ ...free, freeWindow: currentWindow }, now)).toEqual({ level: "full", reason: "free_month", audio: true, gate: null });
     expect(storyAccess({ ...free, freeWindow: lastWindow }, now).level).toBe("sample");
     expect(storyAccess({ ...free, freeWindow: nextWindow }, now).level).toBe("sample");
   });
 
   it("sempre grátis: completo com áudio para conta grátis, sem prazo", () => {
-    expect(storyAccess({ ...free, alwaysFree: true }, now)).toEqual({ level: "full", reason: "always_free", audio: true });
+    expect(storyAccess({ ...free, alwaysFree: true }, now)).toEqual({ level: "full", reason: "always_free", audio: true, gate: null });
     expect(isLocked(storyAccess({ ...free, alwaysFree: true }, now))).toBe(false);
-    expect(storyAccess({ ...free, alwaysFree: false }, now)).toEqual({ level: "sample", reason: "free_plan", audio: false });
+    expect(storyAccess({ ...free, alwaysFree: false }, now)).toEqual({ level: "sample", reason: "free_plan", audio: false, gate: "premium" });
   });
 
   it("sempre grátis + grátis do mês: o motivo é always_free; Premium/admin mantêm o deles", () => {
@@ -52,10 +52,10 @@ describe("storyAccess", () => {
   });
 
   it("sempre grátis respeita lançamento, conta e 18+", () => {
-    expect(storyAccess({ ...free, alwaysFree: true, publishAt: future }, now)).toEqual({ level: "none", reason: "not_released", audio: false });
-    expect(storyAccess({ ...free, alwaysFree: true, status: "draft" }, now)).toEqual({ level: "none", reason: "not_released", audio: false });
-    expect(storyAccess({ ...free, alwaysFree: true, signedIn: false }, now)).toEqual({ level: "none", reason: "signed_out", audio: false });
-    expect(storyAccess({ ...free, alwaysFree: true, isAdult: false }, now)).toEqual({ level: "none", reason: "signed_out", audio: false });
+    expect(storyAccess({ ...free, alwaysFree: true, publishAt: future }, now)).toEqual({ level: "none", reason: "not_released", audio: false, gate: null });
+    expect(storyAccess({ ...free, alwaysFree: true, status: "draft" }, now)).toEqual({ level: "none", reason: "not_released", audio: false, gate: null });
+    expect(storyAccess({ ...free, alwaysFree: true, signedIn: false, publishAt: future }, now).reason).toBe("not_released");
+    expect(storyAccess({ ...free, alwaysFree: true, isAdult: false }, now)).toEqual({ level: "none", reason: "signed_out", audio: false, gate: null });
   });
 
   it("janela tem fim exclusivo", () => {
@@ -65,18 +65,43 @@ describe("storyAccess", () => {
   });
 
   it("história agendada ou rascunho: nada, nem para Premium", () => {
-    expect(storyAccess({ ...free, publishAt: future, hasPremium: true }, now)).toEqual({ level: "none", reason: "not_released", audio: false });
+    expect(storyAccess({ ...free, publishAt: future, hasPremium: true }, now)).toEqual({ level: "none", reason: "not_released", audio: false, gate: null });
     expect(storyAccess({ ...free, status: "draft", hasPremium: true }, now).level).toBe("none");
     expect(storyAccess({ ...free, publishAt: null }, now).level).toBe("none");
   });
 
   it("admin lê tudo, inclusive rascunho", () => {
-    expect(storyAccess({ ...free, status: "draft", isAdmin: true }, now)).toEqual({ level: "full", reason: "admin", audio: true });
+    expect(storyAccess({ ...free, status: "draft", isAdmin: true }, now)).toEqual({ level: "full", reason: "admin", audio: true, gate: null });
   });
 
-  it("sem conta ou sem 18+: nada", () => {
-    expect(storyAccess({ ...free, signedIn: false }, now).reason).toBe("signed_out");
+  it("conta sem 18+ confirmado: nada", () => {
     expect(storyAccess({ ...free, isAdult: false, hasPremium: true }, now).level).toBe("none");
+  });
+
+  it("visitante (sem conta) lê como conta grátis: amostra, com convite para entrar", () => {
+    const visitor: AccessInput = { ...free, signedIn: false };
+    expect(storyAccess(visitor, now)).toEqual({ level: "sample", reason: "free_plan", audio: false, gate: "login" });
+    expect(isLocked(storyAccess(visitor, now))).toBe(true);
+  });
+
+  it("visitante: sempre grátis e grátis do mês na janela abrem inteiras, com áudio", () => {
+    const visitor: AccessInput = { ...free, signedIn: false };
+    expect(storyAccess({ ...visitor, alwaysFree: true }, now)).toEqual({ level: "full", reason: "always_free", audio: true, gate: null });
+    expect(storyAccess({ ...visitor, freeWindow: currentWindow }, now)).toEqual({ level: "full", reason: "free_month", audio: true, gate: null });
+    expect(storyAccess({ ...visitor, freeWindow: lastWindow }, now).level).toBe("sample");
+  });
+
+  it("visitante: rascunho e agendada não existem; Premium/admin não valem sem conta", () => {
+    const visitor: AccessInput = { ...free, signedIn: false };
+    expect(storyAccess({ ...visitor, status: "draft" }, now)).toEqual({ level: "none", reason: "not_released", audio: false, gate: null });
+    expect(storyAccess({ ...visitor, publishAt: future, alwaysFree: true }, now).level).toBe("none");
+    expect(storyAccess({ ...visitor, hasPremium: true, isAdmin: true }, now).level).toBe("sample");
+    expect(storyAccess({ ...visitor, hasPremium: true, isAdmin: true, status: "draft" }, now).level).toBe("none");
+  });
+
+  it("gate: conta grátis vê o convite do Premium", () => {
+    expect(storyAccess(free, now).gate).toBe("premium");
+    expect(storyAccess({ ...free, hasPremium: true }, now).gate).toBeNull();
   });
 
   it("isReleased e isLocked", () => {

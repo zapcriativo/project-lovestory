@@ -27,7 +27,7 @@ export default async function ReadingPage() {
       {started.length === 0 ? (
         <div className="space-y-4 rounded-2xl border border-line/60 bg-plum p-8 text-center">
           <p className="text-muted">{t("readings.empty")}</p>
-          <Link href="/descobrir" className={buttonStyles.primary}>
+          <Link href="/" className={buttonStyles.primary}>
             {t("common.discoverStories")}
           </Link>
         </div>

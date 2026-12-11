@@ -1,20 +1,23 @@
 "use client";
 
-import Link from "next/link";
 import { useState, useTransition } from "react";
 import { toggleFollowCharacter } from "@/lib/actions/characters";
 import { buttonStyles, cx, Icon } from "@/components/ui";
 import { redirectIfSessionExpired } from "@/components/session-expired";
+import { useAuthDialog } from "@/components/auth-dialogs";
 import { useT } from "@/lib/i18n/client";
 
 /** Seguir personagem. Atualiza na hora e desfaz se o servidor recusar. */
 export function FollowCharacterButton({ characterId, name, following: initial }: { characterId: string; name: string; following: boolean }) {
   const t = useT();
+  const { openLogin, signedIn } = useAuthDialog();
   const [following, setFollowing] = useState(initial);
-  const [error, setError] = useState<"not_signed_in" | "generic" | null>(null);
+  const [error, setError] = useState<"generic" | null>(null);
   const [pending, start] = useTransition();
 
   const toggle = () => {
+    // Visitante: seguir é pessoal, então abre o pop-up de login (e volta para esta página).
+    if (!signedIn) return openLogin();
     const previous = following;
     setError(null);
     setFollowing(!previous);
@@ -24,7 +27,8 @@ export function FollowCharacterButton({ characterId, name, following: initial }:
         if (redirectIfSessionExpired(result)) return;
         if (result.error) {
           setFollowing(previous);
-          setError(result.error === "not_signed_in" ? "not_signed_in" : "generic");
+          if (result.error === "not_signed_in") openLogin();
+          else setError("generic");
           return;
         }
         setFollowing(result.following);
@@ -49,14 +53,6 @@ export function FollowCharacterButton({ characterId, name, following: initial }:
         {following ? t("followCharacter.following") : t("followCharacter.follow")}
       </button>
       <p className="max-w-xs text-xs text-muted">{t("followCharacter.note", { name })}</p>
-      {error === "not_signed_in" && (
-        <p role="alert" className="text-sm text-rose">
-          {t("followCharacter.signInToFollow")}{" "}
-          <Link href="/entrar" className="underline">
-            {t("common.signIn")}
-          </Link>
-        </p>
-      )}
       {error === "generic" && (
         <p role="alert" className="text-sm text-rose">
           {t("followCharacter.saveError")}

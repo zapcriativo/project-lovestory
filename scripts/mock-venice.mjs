@@ -135,7 +135,13 @@ function existingCast(prompt) {
 
 function bible(parts, prompt = "") {
   const cast = existingCast(prompt);
+  // Ponto de vista: o prompt de 1ª pessoa traz "Quem conta a história é X" (escolhida) ou pede "narrator" à IA.
+  const first = prompt.includes("Ponto de vista: PRIMEIRA PESSOA");
+  const anonymous = prompt.includes("CONTO ANÔNIMO ENVIADO");
+  const forced = prompt.match(/Quem conta a história é ([^,\n]+?), uma das personagens/)?.[1];
   return {
+    narrator: first ? (forced ?? cast[0]?.name ?? "Clara") : "",
+    signature: anonymous ? { name: "Sidney", city: "Paraty" } : { name: "", city: "" },
     title: "Maré de Paraty",
     subtitle: "Dez anos depois, um casamento em Paraty reacende o que ninguém esqueceu.",
     synopsis: "Clara e Luísa terminaram sem explicação. Agora, madrinhas do mesmo casamento, dividem uma pousada e um fim de semana inteiro.",

@@ -89,8 +89,8 @@ afterAll(async () => {
 describe("Tornar Premium (premium_grants)", () => {
   it("leitora comum não lista nem concede (redireciona e nada muda)", async () => {
     session.userId = ids.reader;
-    expect(await redirectedTo(users.listUsersForAdmin({}))).toBe("/descobrir");
-    expect(await redirectedTo(users.setPremiumGrant(ids.reader, true))).toBe("/descobrir");
+    expect(await redirectedTo(users.listUsersForAdmin({}))).toBe("/");
+    expect(await redirectedTo(users.setPremiumGrant(ids.reader, true))).toBe("/");
     expect(await accessOf(ids.reader)).toBe("sample");
   });
 

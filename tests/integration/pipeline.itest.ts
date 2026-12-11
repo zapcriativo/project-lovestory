@@ -283,6 +283,47 @@ describe("pipeline de ponta a ponta com a Venice falsa", () => {
     expect(await linked(without.storyId)).toEqual([]);
   });
 
+  it("1ª pessoa e conto anônimo: a bíblia grava narradora e assinatura na história, a assinatura não entra no texto e os jobs derivados herdam o ponto de vista", async () => {
+    const settings = { targetMinutes: 3, parts: 1, wordsPerPart: 450, intensity: "leve" as const, images: false, narration: false, ambient: false, textModel: "mock" };
+    const read = async (id: string) => {
+      const [story] = await svc((tx) => tx.select().from(schema.stories).where(eq(schema.stories.id, id)));
+      const [content] = await svc((tx) => tx.select().from(schema.story_contents).where(eq(schema.story_contents.story_id, id)));
+      const narrator = story.narrator_character_id ? (await svc((tx) => tx.select().from(schema.characters).where(eq(schema.characters.id, story.narrator_character_id!))))[0] : null;
+      return { story, body: content?.body ?? "", narrator };
+    };
+
+    // Padrão (3ª pessoa): colunas padrão, sem narradora nem assinatura.
+    const third = await pipeline.createGenerationJob({ theme: `Terceira pessoa ${RUN}`, context: "", userId: adminId, settings });
+    expect((await drive(third.jobId)).out).toEqual({ state: "done" });
+    const t = await read(third.storyId);
+    expect(t.story).toMatchObject({ point_of_view: "third", format: "story", narrator_character_id: null, signature_name: null, signature_city: null });
+
+    // 1ª pessoa (a IA escolhe quem narra): a narradora é uma personagem da história.
+    const firstJob = await pipeline.createGenerationJob({ theme: `Primeira pessoa ${RUN}`, context: "", userId: adminId, settings: { ...settings, pointOfView: "first" } });
+    expect((await drive(firstJob.jobId)).out).toEqual({ state: "done" });
+    const f = await read(firstJob.storyId);
+    expect(f.story).toMatchObject({ point_of_view: "first", format: "story", signature_name: null });
+    expect(f.narrator?.name).toBe("Clara");
+    const [firstRow] = await svc((tx) => tx.select().from(schema.generation_jobs).where(eq(schema.generation_jobs.id, firstJob.jobId)));
+    expect((firstRow.bible as { narrator: string }).narrator).toBe("Clara");
+
+    // Conto anônimo: força 1ª pessoa e grava a assinatura (NÃO no texto).
+    const anonJob = await pipeline.createGenerationJob({ theme: `Anônimo ${RUN}`, context: "", userId: adminId, settings: { ...settings, format: "anonymous" } });
+    expect((await drive(anonJob.jobId)).out).toEqual({ state: "done" });
+    const a = await read(anonJob.storyId);
+    expect(a.story).toMatchObject({ point_of_view: "first", format: "anonymous", signature_name: "Sidney", signature_city: "Paraty" });
+    expect(a.narrator?.name).toBe("Clara");
+    expect(a.body).not.toContain("Sidney");
+    expect(a.body.length).toBeGreaterThan(100);
+
+    // Renarrar: o job derivado lê o ponto de vista da história.
+    const narration = await pipeline.createNarrationJob({ storyId: anonJob.storyId, userId: adminId });
+    const [nJob] = await svc((tx) => tx.select().from(schema.generation_jobs).where(eq(schema.generation_jobs.id, narration.jobId)));
+    expect(nJob.settings).toMatchObject({ pointOfView: "first", format: "anonymous", narratorId: a.story.narrator_character_id });
+    const [thirdNarration] = await svc((tx) => tx.select().from(schema.generation_jobs).where(eq(schema.generation_jobs.id, third.jobId)));
+    expect(thirdNarration.settings).toMatchObject({ pointOfView: "third", format: "story" });
+  }, 120_000);
+
   it("roda todos os passos até 'done' (sem transação aberta nas chamadas à Venice, com pool de 1 conexão)", async () => {
     const { out, outcomes } = await drive(jobId);
     expect(out, `resultado: ${JSON.stringify(out)} / passos: ${outcomes.join(",")}`).toEqual({ state: "done" });

@@ -24,9 +24,15 @@ export type StoryVoices = { model: string; narrator: string; narratorSuggested: 
  * (ex.: MiniMax guardada e o .env agora em xAI): a sugestão vale só nesta narração e a voz antiga
  * fica guardada, para voltar a valer se o .env voltar ao modelo dela. Salvar no painel de vozes troca.
  */
-export async function ensureStoryVoices(tx: Tx, storyId: string, model: string): Promise<StoryVoices> {
+export async function ensureStoryVoices(tx: Tx, storyId: string, model: string, opts: { narratorId?: string | null } = {}): Promise<StoryVoices> {
   // Uma conexão atende uma consulta por vez: em sequência na mesma transação (sem chamadas externas aqui dentro).
-  const [story] = await tx.select({ narrator_voice: stories.narrator_voice }).from(stories).where(eq(stories.id, storyId)).limit(1);
+  const [story] = await tx
+    .select({ narrator_voice: stories.narrator_voice, narrator_character_id: stories.narrator_character_id, point_of_view: stories.point_of_view })
+    .from(stories)
+    .where(eq(stories.id, storyId))
+    .limit(1);
+  // 1ª pessoa: a narradora (escolhida na geração ou gravada na história); em 3ª pessoa nada muda.
+  const narratorId = story?.point_of_view === "first" ? (opts.narratorId ?? story.narrator_character_id) : null;
   const links = await tx
     .select({
       id: characters.id,
@@ -52,10 +58,14 @@ export async function ensureStoryVoices(tx: Tx, storyId: string, model: string):
     voice: c.voice,
     gender: inferGender(`${c.visual} ${c.personality}`, c.name),
   }));
-  const { narrator, voices } = assignCastVoices(profiles, story?.narrator_voice, model);
+  const { narrator, voices } = assignCastVoices(profiles, story?.narrator_voice, model, { narratorId });
+  const narratorIsCharacter = Boolean(narratorId && profiles.some((p) => p.id === narratorId));
 
-  const narratorSuggested = !isVoiceFor(model, story?.narrator_voice);
-  if (narratorSuggested && !story?.narrator_voice) await tx.update(stories).set({ narrator_voice: narrator }).where(eq(stories.id, storyId));
+  const narratorSuggested = narratorIsCharacter ? false : !isVoiceFor(model, story?.narrator_voice);
+  if (narratorIsCharacter) {
+    // O narrador é a narradora: a voz da história acompanha a da personagem (a troca é feita na personagem).
+    if (story?.narrator_voice !== narrator) await tx.update(stories).set({ narrator_voice: narrator }).where(eq(stories.id, storyId));
+  } else if (narratorSuggested && !story?.narrator_voice) await tx.update(stories).set({ narrator_voice: narrator }).where(eq(stories.id, storyId));
 
   const members: StoryVoiceMember[] = [];
   for (const p of profiles) {

@@ -23,6 +23,9 @@ import type { FormState } from "@/lib/actions/auth";
  * category_ids (repetido; ids de categorias: a história rascunho nasce ligada a elas; só ligam, os prompts não mudam),
  * acts (repetido, NA ORDEM da cena íntima; ids de ACT_OPTIONS em lib/ai/acts.ts, no máximo MAX_ACTS; omitido = a action
  * sorteia o padrão: 4 atos, o 1º sempre sexo oral; id desconhecido = erro "Ato ou posição inválido."),
+ * point_of_view ("third" padrão | "first"), format ("story" padrão | "anonymous": conto anônimo enviado, força
+ * 1ª pessoa e ganha assinatura "Nome - Cidade" criada pela IA), narrator_id (uuid de uma personagem de cast_ids que narra
+ * em 1ª pessoa; vazio = a IA escolhe entre as personagens da bíblia; só vale em 1ª pessoa),
  * language (idioma do texto original; padrão pt-BR; precisa existir e estar ativo em `languages`),
  * translate_to (repetido; idiomas extras: o mesmo job traduz texto e metadados e, com translate_narration "on"
  * (padrão: igual a narration), narra cada idioma), translate_narration ("on"|"off"). Idioma desconhecido/desativado
@@ -39,8 +42,9 @@ export async function startGeneration(_prev: FormState, formData: FormData): Pro
   if (!isAllowedTextModel(textModel, envModel)) return { error: "Modelo de texto inválido." };
 
   if (d.castIds.length) {
-    const found = await withViewer(viewer.id, (tx) => tx.select({ id: characters.id }).from(characters).where(inArray(characters.id, d.castIds)));
+    const found = await withViewer(viewer.id, (tx) => tx.select({ id: characters.id, kind: characters.kind }).from(characters).where(inArray(characters.id, d.castIds)));
     if (found.length !== d.castIds.length) return { error: "Alguma personagem do elenco não existe mais." };
+    if (d.narrator_id && found.find((c) => c.id === d.narrator_id)?.kind !== "individual") return { error: "Quem narra precisa ser uma personagem, não um casal." };
   }
 
   if (d.tagSlugs.length) {
@@ -89,6 +93,10 @@ export async function startGeneration(_prev: FormState, formData: FormData): Pro
         ...(extra.length ? { translateTo: extra, translateNarration: d.translate_narration ? d.translate_narration === "on" : d.narration === "on" } : {}),
         ...(d.art_direction ? { artDirection: d.art_direction } : {}),
         castIds: d.castIds,
+        // Ponto de vista e formato (conto anônimo = sempre 1ª pessoa; já normalizado pelo schema).
+        pointOfView: d.point_of_view,
+        format: d.format,
+        ...(d.narrator_id ? { narratorId: d.narrator_id } : {}),
         // Sem escolha: padrão sorteado (o 1º é sempre sexo oral). A lista fica gravada no job (settings.acts).
         acts: normalizeActs(d.acts),
         ...(d.tagSlugs.length ? { tagSlugs: d.tagSlugs } : {}),

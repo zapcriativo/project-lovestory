@@ -10,6 +10,11 @@ import { languageProfile, type LanguageProfile } from "@/lib/ai/languages";
 
 export type Intensity = "leve" | "media" | "intensa";
 
+/** Pessoa do texto: "third" (padrão) ou "first" (contada por uma personagem). */
+export type PointOfView = "third" | "first";
+/** Formato: "story" (padrão) ou "anonymous" (conto anônimo enviado: sempre 1ª pessoa, com assinatura). */
+export type StoryFormat = "story" | "anonymous";
+
 export type GenerationSettings = {
   /** Duração alvo da narração, em minutos (≈150 palavras por minuto). */
   targetMinutes: number;
@@ -38,6 +43,12 @@ export type GenerationSettings = {
    * manter a paleta numa série). Vazia, a IA deriva da bíblia (lugar e clima) e grava em `stories.art_direction`.
    */
   artDirection?: string;
+  /** Ponto de vista do texto (padrão "third"). "anonymous" força "first". Grava `stories.point_of_view`. */
+  pointOfView?: PointOfView;
+  /** Personagem do elenco que narra em 1ª pessoa (uuid); ausente = a IA escolhe na bíblia, entre as personagens. */
+  narratorId?: string;
+  /** Formato (padrão "story"). "anonymous": conto enviado por alguém anônimo, 1ª pessoa, assinatura "Nome - Cidade". */
+  format?: StoryFormat;
   /** Idioma do texto ORIGINAL (código de `languages`; padrão pt-BR). Grava `stories.original_language`. */
   language?: string;
   /** Nome do idioma como cadastrado (em português), para os prompts de um idioma sem perfil embutido. */
@@ -67,6 +78,10 @@ export type Bible = {
   tags: string[];
   setting: string;
   tone: string;
+  /** Quem narra em 1ª pessoa: nome EXATO de uma personagem de `characters`; "" (ou ausente) em 3ª pessoa. */
+  narrator?: string;
+  /** Assinatura do conto anônimo (nome fictício + cidade do cenário); "" fora do anônimo. NÃO entra no texto. */
+  signature?: { name: string; city: string };
   /**
    * Paleta / direção de arte das imagens da história (inglês): cores com nome de pigmento e a luz do lugar, derivadas do
    * cenário e do clima. Ausente em bíblias antigas (as imagens caem na paleta antiga).
@@ -209,6 +224,54 @@ export function cityRuleFor(profile: LanguageProfile = PT_PROFILE): string {
   return profile.code === "pt-BR" ? CITY_RULE : `${CITY_RULE} Escreva o nome da cidade e dos lugares como se escrevem em ${profile.writing}.`;
 }
 
+/** O texto é contado em 1ª pessoa? (formato anônimo sempre é.) */
+export function isFirstPerson(settings: Pick<GenerationSettings, "pointOfView" | "format">): boolean {
+  return settings.format === "anonymous" || settings.pointOfView === "first";
+}
+
+export function isAnonymousFormat(settings: Pick<GenerationSettings, "format">): boolean {
+  return settings.format === "anonymous";
+}
+
+/**
+ * Bloco do ponto de vista (vazio em 3ª pessoa/história: os prompts de sempre não mudam). Entra na bíblia e em TODA parte
+ * (cada parte é uma chamada separada, então repete a regra). `narratorName` = quem narra (vazio na bíblia sem escolha:
+ * a IA escolhe entre as personagens). `part` = a parte sendo escrita (abertura/fecho do conto anônimo).
+ * Não muda o nível de explicitude, os atos nem as regras de segurança: só a VOZ do texto.
+ */
+export function povBlock(
+  settings: Pick<GenerationSettings, "pointOfView" | "format" | "language" | "languageName">,
+  narratorName?: string | null,
+  where: { part?: { number: number; total: number } } = {},
+): string {
+  if (!isFirstPerson(settings)) return "";
+  const lang = settingsLanguage(settings);
+  const anon = isAnonymousFormat(settings);
+  const who = narratorName?.trim();
+  const lines = [
+    `Ponto de vista: PRIMEIRA PESSOA. ${who ? `Quem conta a história é ${who}, uma das personagens (adulta), no "${lang.firstPerson.pronoun}" (1ª pessoa em ${lang.writing})` : `Quem conta a história é UMA das personagens, adulta (veja "narrator" abaixo), no "${lang.firstPerson.pronoun}" (1ª pessoa em ${lang.writing})`}: a narração usa sempre a 1ª pessoa e NUNCA troca de pessoa nem passa para a 3ª pessoa no meio do texto, nem nas cenas íntimas. As outras personagens aparecem pelo nome e pelas falas. Só se sabe o que a narradora vê, ouve, sente e pensa (o que as outras sentem, ela deduz pelo corpo e pelas falas). Cada fala segue a convenção de diálogo e a marcação do narrador fica na 1ª pessoa (ex.: "— Vem — eu disse."). Isto muda só a voz do texto: a intensidade, os atos e todas as regras acima continuam iguais.`,
+  ];
+  if (anon) {
+    lines.push(
+      `Formato: CONTO ANÔNIMO ENVIADO, escrito como o relato que alguém manda de forma anônima, em tom confessional: a abertura é de quem conta se apresentando (quem é, a situação, por que está contando), a linguagem é coloquial e próxima, os parágrafos são curtos, com interjeições curtas ("ai, meu Deus", "juro", "nossa") e comentários diretos a quem lê, e o fecho é pessoal (como se sente, o que ficou). É FICÇÃO: nunca afirme nem sugira que o relato é verídico, real ou "aconteceu de verdade". Quem conta é um pseudônimo fictício e adulto. A assinatura (nome e cidade) NÃO entra no texto: é um campo separado.`,
+    );
+  }
+  const p = where.part;
+  if (p) {
+    if (anon && p.number === 1) lines.push(`Esta parte abre o conto: comece com a abertura confessional (quem conta se apresenta e diz por que está contando), já situando a cidade e as personagens.`);
+    if (anon && p.number === p.total) lines.push(`Esta parte fecha o conto: termine com um fecho pessoal de quem conta (o que ficou, como se sente agora), em 1ª pessoa, sem assinatura e sem moral da história.`);
+  } else {
+    lines.push(
+      `Na bíblia: planeje do ponto de vista de quem narra (o roteiro de cada parte diz o que ELA vive e percebe) e devolva${who ? "" : " também"} "narrator"${who ? ` (exatamente "${who}")` : `: o nome EXATO de uma das personagens de "characters" (decida a que melhor conta essa história; ex.: quem observa, quem confessa)`}, e "signature".${
+        anon
+          ? ` "title", "subtitle" e "synopsis" também são confessionais, na 1ª pessoa de quem conta (sem entregar o final). "signature": { "name": o nome com que quem enviou assina (um primeiro nome fictício, pode ser o da própria narradora ou um apelido; nunca o nome de uma pessoa real), "city": a cidade do cenário, como no "setting" }. "tone" descreve a voz confessional de quem conta.`
+          : ` "signature": { "name": "", "city": "" } (vazios: esta não é um conto anônimo). "tone" descreve a voz de quem conta.`
+      }`,
+    );
+  }
+  return lines.join("\n");
+}
+
 export function biblePrompt(
   theme: string,
   context: string,
@@ -230,6 +293,8 @@ Regras para o elenco existente:
 - Você pode criar personagens novas (com "existing_slug": null), desde que o total fique entre 2 e ${maxCharacters}.
 `
     : "";
+  const narratorName = settings.narratorId ? existingCast.find((c) => c.id === settings.narratorId)?.name : undefined;
+  const pov = povBlock(settings, narratorName);
   const chosenTags = (settings.tagSlugs ?? []).filter((s) => tagSlugs.includes(s));
   const tagsBlock = chosenTags.length
     ? `\nTags escolhidas pelo editor — a história deve refletir: ${chosenTags.join(", ")}. Elas são obrigatórias: devolva todas em "tags" (pode acrescentar outras da lista, nunca remover estas).\n`
@@ -258,11 +323,11 @@ Número de partes do roteiro: ${settings.parts}
 Idioma da história: ${lang.writing}. Convenção de diálogo: ${lang.dialogueRule}.
 Intensidade: ${settings.intensity} — ${intensityGuide(settings.intensity, lang)}
 ${settings.intensity === "intensa" ? intensaStructure(settings) : ""}${actsBlock}${tagsBlock}${castBlock}
-${cityRuleFor(lang)}
+${cityRuleFor(lang)}${pov ? `\n\n${pov}` : ""}
 
 Devolva JSON com:
 - "title": título curto e marcante (até 40 caracteres).
-- "subtitle": chamada de uma frase (até 110 caracteres), como "Um encontro improvável em um bar de São Paulo e tudo o que vem depois." (exemplo em português: escreva a sua em ${lang.writing}).
+- "subtitle": chamada de uma frase (até 110 caracteres), como ${isAnonymousFormat(settings) ? `"Nunca contei isso a ninguém, mas aquela noite em Lisboa mudou tudo." (confessional, na 1ª pessoa de quem conta)` : `"Um encontro improvável em um bar de São Paulo e tudo o que vem depois."`} (exemplo em português: escreva a sua em ${lang.writing}).
 - "synopsis": sinopse de 2 a 3 frases, sem spoilers do final.
 - "tags": slugs escolhidos SOMENTE desta lista: ${tagSlugs.join(", ")}. Inclua ao menos uma representação, um estilo e exatamente uma intensidade${chosenTags.length ? ", mais todas as tags escolhidas pelo editor" : ""}.
 - "setting": a cidade real e famosa (nomeada) e o lugar específico nela, mais a época.
@@ -285,7 +350,7 @@ export const bibleSchema = {
   schema: {
     type: "object",
     additionalProperties: false,
-    required: ["title", "subtitle", "synopsis", "tags", "setting", "tone", "art_direction", "characters", "cover_brief", "cover_alt", "parts"],
+    required: ["title", "subtitle", "synopsis", "tags", "setting", "tone", "narrator", "signature", "art_direction", "characters", "cover_brief", "cover_alt", "parts"],
     properties: {
       title: { type: "string" },
       subtitle: { type: "string" },
@@ -293,6 +358,14 @@ export const bibleSchema = {
       tags: { type: "array", items: { type: "string" } },
       setting: { type: "string" },
       tone: { type: "string" },
+      narrator: { type: "string", description: "Nome exato de uma personagem de characters (1ª pessoa); vazio em 3ª pessoa." },
+      signature: {
+        type: "object",
+        additionalProperties: false,
+        required: ["name", "city"],
+        properties: { name: { type: "string" }, city: { type: "string" } },
+        description: "Assinatura do conto anônimo (nome fictício e cidade); vazios fora do anônimo.",
+      },
       art_direction: { type: "string" },
       characters: {
         type: "array",
@@ -353,6 +426,7 @@ export function partPrompt(bible: Bible, settings: GenerationSettings, number: n
   const last = number === total;
   // Intensa: a imagem de cena vem da abertura (sceneImagePart), sem intimidade física.
   const openingImage = settings.intensity === "intensa" && number === sceneImagePart(total, "intensa");
+  const pov = povBlock(settings, bible.narrator, { part: { number, total } });
   return [
     {
       role: "system" as const,
@@ -368,8 +442,8 @@ ${JSON.stringify({ title: bible.title, setting: bible.setting, tone: bible.tone,
 
 Intensidade: ${settings.intensity} — ${intensityGuide(settings.intensity, lang)}
 ${partActsBlock(settings, number, total)}
-${cityRuleFor(lang)}
-${previousSummaries.length ? `O que já aconteceu nas partes anteriores:\n${previousSummaries.map((s, i) => `${i + 1}. ${s}`).join("\n")}` : "Esta é a abertura: apresente os personagens e o cenário."}
+${cityRuleFor(lang)}${pov ? `\n${pov}` : ""}
+${previousSummaries.length ? `O que já aconteceu nas partes anteriores:\n${previousSummaries.map((s, i) => `${i + 1}. ${s}`).join("\n")}` : isAnonymousFormat(settings) ? "Esta é a abertura: quem conta se apresenta (abertura confessional) e já situa o cenário e as personagens." : "Esta é a abertura: apresente os personagens e o cenário."}
 ${previousEnding ? `Final do trecho anterior (continue EXATAMENTE daqui, sem repetir nem resumir):\n"""${previousEnding}"""` : ""}
 
 ${single ? "Escreva a história inteira." : `Escreva a parte ${number} de ${total} de um texto ÚNICO e contínuo.`}
@@ -498,6 +572,8 @@ export function intimateScenePrompt(input: {
   imageCount?: number;
   /** Atos escolhidos para a cena (lib/ai/acts.ts): cada imagem informa qual deles mostra. */
   acts?: string[];
+  /** Texto em 1ª pessoa: nome da narradora (o "eu" do texto). Ausente em 3ª pessoa. */
+  narrator?: string;
 }) {
   // Sons de PRAZER (nunca cansaço, dor ou esforço): respiração ofegante de excitação, suspiro de prazer,
   // gemido suave; gemido pleno só na intensa.
@@ -537,7 +613,7 @@ Responda somente com JSON válido no formato pedido.`,
     },
     {
       role: "user" as const,
-      content: `Personagens: ${input.characters.map((c) => `${c.name} (${c.age} anos)`).join(", ")}.
+      content: `Personagens: ${input.characters.map((c) => `${c.name} (${c.age} anos)`).join(", ")}.${narratorNote(input.narrator)}
 
 Texto da história, em parágrafos numerados:
 ${input.paragraphs.map((p, i) => `[${i}] ${p}`).join("\n")}
@@ -653,8 +729,14 @@ export const ambientPlanSchema = {
   },
 };
 
+/** Nota das análises que leem o texto pronto quando ele é narrado em 1ª pessoa: o "eu" é a narradora. Vazia em 3ª pessoa. */
+export function narratorNote(narrator?: string | null): string {
+  const name = narrator?.trim();
+  return name ? `\nO texto é narrado em 1ª pessoa: o "eu" (eu, me, meu, minha; I, yo, je) é ${name}. Ela é personagem da cena como as outras: ao citar quem participa, aparece, fala ou faz um som, use "${name}", mesmo quando o nome dela não está no parágrafo.` : "";
+}
+
 /** Resolve, em lote e barato, quem diz as falas que as heurísticas não conseguiram atribuir. */
-export function speakerPrompt(items: { id: number; before: string; line: string; after: string }[], names: string[]) {
+export function speakerPrompt(items: { id: number; before: string; line: string; after: string }[], names: string[], narrator?: string) {
   return [
     {
       role: "system" as const,
@@ -663,7 +745,7 @@ Responda somente com JSON válido no formato pedido.`,
     },
     {
       role: "user" as const,
-      content: `Personagens possíveis: ${names.join(", ")}.
+      content: `Personagens possíveis: ${names.join(", ")}.${narratorNote(narrator)}
 Para cada fala abaixo, diga quem a pronuncia, escolhendo SOMENTE um dos nomes acima, ou "narrador" se não der para saber.
 
 ${items.map((i) => `#${i.id}\nAntes: ${i.before || "(início)"}\nFala: ${i.line}\nDepois: ${i.after || "(fim)"}`).join("\n\n")}
@@ -722,6 +804,8 @@ export function listenMomentsPrompt(input: {
    * todas de cena (não repetem os atos). Com isto, passe `scene: null`.
    */
   sceneCovered?: { start: number; end: number } | null;
+  /** Texto em 1ª pessoa: nome da narradora (o "eu" do texto). Ausente em 3ª pessoa. */
+  narrator?: string;
 }) {
   const covered = input.sceneCovered
     ? ` A cena íntima (parágrafos ${input.sceneCovered.start} a ${input.sceneCovered.end}) já tem uma ilustração para cada ato: não escolha momentos dentro dela.`
@@ -749,7 +833,7 @@ Responda somente com JSON válido no formato pedido.`,
     },
     {
       role: "user" as const,
-      content: `Personagens: ${input.characters.map((c) => `${c.name} (${c.age} anos)`).join(", ")}.
+      content: `Personagens: ${input.characters.map((c) => `${c.name} (${c.age} anos)`).join(", ")}.${narratorNote(input.narrator)}
 Traços fixos de aparência (cabelo, cor, idade, corpo; use para manter a consistência entre as imagens — a roupa e o lugar vêm do texto de cada passagem, não daqui): ${input.characters.map((c) => `${c.name}: ${c.visual}`).join("; ")}. Lugar: ${input.setting}.
 
 Texto da história, em parágrafos numerados:
@@ -821,6 +905,8 @@ export function translateParagraphsPrompt(input: {
   previousTail?: string;
   /** Contagem esperada diferente da devolvida na tentativa anterior. */
   retry?: { expected: number; got: number };
+  /** Texto narrado em 1ª pessoa: a tradução mantém a 1ª pessoa (e, no conto anônimo, o tom confessional). */
+  firstPerson?: boolean;
 }) {
   const n = input.paragraphs.length;
   const retry = input.retry
@@ -846,7 +932,7 @@ Regras de tradução:
 - Diálogo: ${input.to.dialogueRule}. Converta a pontuação das falas para essa convenção; a fala continua a mesma e a marcação do narrador também.
 - Expressões idiomáticas, gírias e trocadilhos: adapte ao sentido equivalente em ${input.to.writing}, nunca palavra por palavra.
 - Nas cenas íntimas, mantenha o mesmo nível de explicitude do original, com o vocabulário natural do idioma de destino (não acrescente nem retire atos). Referência do registro da intensidade desta história: ${sceneStyleFor(input.intensity, input.to)}
-- Idades e consentimento das personagens ficam exatamente como no original.
+- Idades e consentimento das personagens ficam exatamente como no original.${input.firstPerson ? `\n- O texto é narrado em 1ª pessoa por uma personagem: mantenha a 1ª pessoa (${input.to.firstPerson.pronoun}) e a voz dela em todo o trecho; nunca passe para a 3ª pessoa. O tom (por exemplo, confessional e coloquial) continua o mesmo.` : ""}
 ${input.previousTail ? `\nFinal do trecho anterior, já traduzido (só contexto; não traduza de novo):\n"""${input.previousTail}"""\n` : ""}
 Parágrafos:
 ${input.paragraphs.map((p, i) => `[${i}] ${p}`).join("\n")}
@@ -870,7 +956,7 @@ export const translateParagraphsSchema = {
  * Traduz campos curtos (título, chamada, sinopse, alt da capa; nome e descrição de categoria, série, personagem, tag) de
  * uma vez. Devolve JSON com as MESMAS chaves de `fields`.
  */
-export function translateFieldsPrompt(input: { fields: Record<string, string>; from: LanguageProfile; to: LanguageProfile; context: string }) {
+export function translateFieldsPrompt(input: { fields: Record<string, string>; from: LanguageProfile; to: LanguageProfile; context: string; firstPerson?: boolean }) {
   const keys = Object.keys(input.fields);
   return [
     {
@@ -883,7 +969,7 @@ Responda somente com JSON válido no formato pedido.`,
       role: "user" as const,
       content: `${input.context}
 
-Traduza cada campo abaixo, de ${input.from.writing} para ${input.to.writing}. Devolva JSON com EXATAMENTE as mesmas chaves (${keys.map((k) => `"${k}"`).join(", ")}), cada uma com a tradução do campo. Mantenha tamanho parecido com o original; nomes próprios de pessoas não se traduzem; campo vazio continua vazio. Sem markdown, sem aspas extras.
+Traduza cada campo abaixo, de ${input.from.writing} para ${input.to.writing}. Devolva JSON com EXATAMENTE as mesmas chaves (${keys.map((k) => `"${k}"`).join(", ")}), cada uma com a tradução do campo. Mantenha tamanho parecido com o original; nomes próprios de pessoas não se traduzem; campo vazio continua vazio. Sem markdown, sem aspas extras.${input.firstPerson ? ` Título, chamada e sinopse desta história estão na 1ª pessoa (a voz de quem conta): mantenha a 1ª pessoa. A assinatura do conto: "signature_name" é um nome próprio e NÃO se traduz; "signature_city" usa o nome usual da cidade em ${input.to.writing}.` : ""}
 
 ${keys.map((k) => `${k}: ${JSON.stringify(input.fields[k])}`).join("\n")}`,
     },

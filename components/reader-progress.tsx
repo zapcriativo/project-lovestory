@@ -18,6 +18,7 @@ export function ReaderProgress({
   initialPosition,
   sampleRatio,
   header,
+  saveProgress: canSave = true,
 }: {
   storyId: string;
   /** Posição salva (fração do texto completo). */
@@ -25,6 +26,8 @@ export function ReaderProgress({
   /** Só na amostra: fração do texto completo que ela cobre (story_sample.sample_ratio). */
   sampleRatio?: number;
   header: ReactNode;
+  /** Visitante (sem conta): a barra acompanha a rolagem, mas nada é salvo. */
+  saveProgress?: boolean;
 }) {
   const t = useT();
   const toFull = (local: number) => (sampleRatio === undefined ? local : samplePositionToFull(local, sampleRatio));
@@ -49,6 +52,7 @@ export function ReaderProgress({
     const aboveText = () => body.getBoundingClientRect().top > window.innerHeight * 0.4;
 
     const flush = (value: number) => {
+      if (!canSave) return;
       if (Math.abs(value - lastSaved.current) < 0.01) return;
       lastSaved.current = value;
       const full = sampleRatio === undefined ? value : samplePositionToFull(value, sampleRatio);
@@ -91,7 +95,7 @@ export function ReaderProgress({
       // Sem flush aqui: um save atrasado poderia chegar depois de outro e "voltar" o progresso.
       if (timer.current) clearTimeout(timer.current);
     };
-  }, [storyId, initialPosition, sampleRatio]);
+  }, [storyId, initialPosition, sampleRatio, canSave]);
 
   // Na amostra, a barra mostra quanto da AMOSTRA foi lido (o salvo continua sendo sobre o texto completo).
   const overall = Math.round((sampleRatio === undefined ? toFull(position) : position) * 100);

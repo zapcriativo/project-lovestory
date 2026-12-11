@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { getCategoryBySlug, requireViewer } from "@/lib/data";
+import { getCategoryBySlug, getViewer } from "@/lib/data";
 import { StoryCard, StoryGrid } from "@/components/story-card";
 import { StoryCover } from "@/components/story-cover";
 import { Badge, buttonStyles, Icon } from "@/components/ui";
@@ -18,7 +18,7 @@ export async function generateMetadata({ params }: PageProps<"/categoria/[slug]"
 export default async function CategoryPage({ params }: PageProps<"/categoria/[slug]">) {
   const { slug } = await params;
   const t = await getT();
-  const viewer = await requireViewer();
+  const viewer = await getViewer();
   const data = await getCategoryBySlug(slug, t.locale);
   if (!data) {
     // O tema existe, mas ainda não tem história neste idioma: explica em vez de dar 404.
@@ -30,11 +30,11 @@ export default async function CategoryPage({ params }: PageProps<"/categoria/[sl
 
   return (
     <div className="space-y-10 pt-6">
-      <Link href="/descobrir" className="inline-flex items-center gap-2 text-sm text-muted hover:text-cream">
+      <Link href="/" className="inline-flex items-center gap-2 text-sm text-muted hover:text-cream">
         <Icon name="arrow-left" className="size-4" /> {t("common.back")}
       </Link>
 
-      {viewer.isAdmin && !category.published && (
+      {viewer?.isAdmin && !category.published && (
         <p className="flex flex-wrap items-center gap-2 rounded-xl border border-amber/40 bg-amber/10 px-4 py-3 text-sm text-amber">
           <Badge tone="amber">Admin</Badge> Rascunho: só admins veem esta página.
           <Link href={`/admin/categorias/${category.id}`} className="font-semibold underline-offset-2 hover:underline">
@@ -70,7 +70,7 @@ export default async function CategoryPage({ params }: PageProps<"/categoria/[sl
         {stories.length === 0 ? (
           <div className="space-y-4 rounded-xl border border-line/60 bg-plum px-5 py-8 text-center">
             <p className="text-muted">{t("category.empty")}</p>
-            <Link href="/descobrir" className={buttonStyles.outline}>
+            <Link href="/" className={buttonStyles.outline}>
               {t("category.seeOthers")}
             </Link>
           </div>

@@ -12,7 +12,7 @@ export default async function GuidedPoolPage() {
   return (
     <div className="space-y-6">
       <p className="max-w-2xl text-sm text-muted">
-        Falas que não pertencem a um ato: introdução, transição entre atos, final e falas de brinquedo (a narradora usa quando o casal tem o brinquedo e o ato combina), preenchimento (“continuar”, tocadas entre as instruções) e as ditas ao pular para o próximo. A introdução é a única parte que contas sem Premium ouvem.
+        Falas que não pertencem a um ato: introdução, transição entre atos e falas de brinquedo (a narradora usa quando o casal tem o brinquedo e o ato combina), preenchimento (“continuar”, tocadas entre as instruções) e as ditas ao pular para o próximo. A introdução é a única parte que contas sem Premium ouvem.
       </p>
       <LinesPanel actId={null} lines={lines} kinds={GUIDED_POOL_KINDS} introExample={GUIDED_INTRO_EXAMPLE} />
     </div>

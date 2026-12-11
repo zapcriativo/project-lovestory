@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { getCatalog, getCurrentFreeStory, getProgress, getSeriesForStory, getStoryBySlug, getStoryReading, requireViewer } from "@/lib/data";
+import { getCatalog, getCurrentFreeStory, getProgress, getSeriesForStory, getStoryBySlug, getStoryReading, getViewer } from "@/lib/data";
 import { parseStoryText } from "@/lib/story-text";
 import { StoryBody } from "@/components/story-body";
 import { ReaderProgress } from "@/components/reader-progress";
@@ -9,6 +9,7 @@ import { StoryAudio } from "@/components/story-audio";
 import { audioResumeSeconds, durationLabel, freeKind, needsAudioNotice, storyMinutes } from "@/components/story-meta";
 import { FreeBadge, IntensityFlames } from "@/components/story-badges";
 import { Badge, buttonStyles, Icon } from "@/components/ui";
+import { LoginButton } from "@/components/login-button";
 import { getEnabledLanguages, getT } from "@/lib/i18n/server";
 import { isLocaleCode } from "@/lib/i18n/config";
 import { AudioLanguageMenu, AudioUnavailable, FallbackNotice } from "@/components/language-notices";
@@ -28,7 +29,7 @@ export async function generateMetadata({ params }: PageProps<"/ler/[slug]">): Pr
 export default async function ReaderPage({ params, searchParams }: PageProps<"/ler/[slug]">) {
   const [{ slug }, sp] = await Promise.all([params, searchParams]);
   const t = await getT();
-  const viewer = await requireViewer();
+  const viewer = await getViewer();
   const lang = t.locale;
   // Sem texto no idioma do site, a história vem no original (`isFallback`).
   const data = await getStoryBySlug(slug, lang);
@@ -40,7 +41,8 @@ export default async function ReaderPage({ params, searchParams }: PageProps<"/l
   const audioParam = typeof sp.audio === "string" && isLocaleCode(sp.audio) ? sp.audio : undefined;
   const [reading, progress, enabledLanguages] = await Promise.all([
     getStoryReading(story.id!, lang, audioParam),
-    getProgress(viewer.id, story.id!),
+    // Sem conta não há progresso salvo (o leitor também não grava nada: veja `ReaderProgress`).
+    viewer ? getProgress(viewer.id, story.id!) : Promise.resolve(null),
     getEnabledLanguages(),
   ]);
   // Sem texto nem amostra (não lançada, sem 18+ confirmado): volta para a página da história.
@@ -65,7 +67,8 @@ export default async function ReaderPage({ params, searchParams }: PageProps<"/l
   const protagonists = cast.filter((c) => c.role === "protagonist");
   const leftMinutes = isSample ? Math.max(1, Math.round((storyMinutes(story) ?? 0) * (1 - reading.ratio))) : 0;
   const samplePct = isSample ? Math.round(reading.ratio * 100) : 0;
-  const expired = Boolean(viewer.subscription) && !viewer.hasPremium;
+  const expired = Boolean(viewer?.subscription) && !viewer?.hasPremium;
+  const loginGate = isSample && access.gate === "login";
 
   const modeLabel = isSample
     ? t("reader.modeSample")
@@ -87,6 +90,7 @@ export default async function ReaderPage({ params, searchParams }: PageProps<"/l
       <ReaderProgress
         storyId={story.id!}
         initialPosition={progress?.position ?? 0}
+        saveProgress={Boolean(viewer)}
         sampleRatio={isSample ? reading.ratio : undefined}
         header={
           <Link href={`/historia/${slug}`} className="group flex min-w-0 items-center gap-2" aria-label={t("reader.backTo", { title: story.title ?? "" })}>
@@ -155,6 +159,7 @@ export default async function ReaderPage({ params, searchParams }: PageProps<"/l
               subtitle={protagonists.length ? t("reader.withNames", { names: protagonistNames }) : null}
               startAt={audioStart}
               autoPlay={sp.ouvir === "1"}
+              persist={Boolean(viewer)}
             />
           )}
         </div>
@@ -186,19 +191,31 @@ export default async function ReaderPage({ params, searchParams }: PageProps<"/l
         >
           <p className="text-xs font-semibold tracking-[0.25em] text-amber">{t("reader.endSampleEyebrow")}</p>
           <h2 id="continue-title" className="font-serif text-3xl text-cream">
-            {t("reader.endSampleTitle")}
+            {loginGate ? t("reader.loginTitle") : t("reader.endSampleTitle")}
           </h2>
           <p className="mx-auto max-w-md text-muted">
-            {expired ? `${t("reader.endSampleExpired")} ` : ""}
-            {rich(t(story.has_narration ? "reader.endSampleBodyNarrated" : "reader.endSampleBody", { minutes: leftMinutes, title: story.title ?? "" }), {
-              em: (c) => <em className="text-cream">{c}</em>,
-            })}
+            {loginGate ? (
+              rich(t("reader.loginBody", { title: story.title ?? "" }), { em: (c) => <em className="text-cream">{c}</em> })
+            ) : (
+              <>
+                {expired ? `${t("reader.endSampleExpired")} ` : ""}
+                {rich(t(story.has_narration ? "reader.endSampleBodyNarrated" : "reader.endSampleBody", { minutes: leftMinutes, title: story.title ?? "" }), {
+                  em: (c) => <em className="text-cream">{c}</em>,
+                })}
+              </>
+            )}
           </p>
           <div className="flex flex-col items-center gap-3">
-            <Link href="/assinatura" className={buttonStyles.primary}>
-              {expired ? t("common.reactivate") : t("common.subscribe")} <Icon name="arrow-right" />
-            </Link>
-            <p className="text-xs text-muted">{t("reader.sameSpot")}</p>
+            {loginGate ? (
+              <LoginButton next={`/ler/${slug}`} className={buttonStyles.primary}>
+                {t("common.signInOrSignUp")} <Icon name="arrow-right" />
+              </LoginButton>
+            ) : (
+              <Link href="/assinatura" className={buttonStyles.primary}>
+                {expired ? t("common.reactivate") : t("common.subscribe")} <Icon name="arrow-right" />
+              </Link>
+            )}
+            <p className="text-xs text-muted">{loginGate ? t("reader.loginNote") : t("reader.sameSpot")}</p>
           </div>
           {otherFree && (
             <div className="border-t border-line/60 pt-5">
@@ -240,7 +257,7 @@ export default async function ReaderPage({ params, searchParams }: PageProps<"/l
                 {t("reader.moreWith", { name: protagonists[0].name })}
               </Link>
             )}
-            <Link href="/descobrir" className={nextPart ? buttonStyles.outline : buttonStyles.primary}>
+            <Link href="/" className={nextPart ? buttonStyles.outline : buttonStyles.primary}>
               {t("reader.discoverMore")} <Icon name="arrow-right" />
             </Link>
           </div>

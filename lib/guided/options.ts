@@ -21,13 +21,21 @@ export type GuidedFurniture = (typeof GUIDED_FURNITURE)[number]["id"];
 
 /** O que o casal NÃO quer: atos com essas marcas ficam de fora. */
 export const GUIDED_RESTRICTIONS = [
+  { id: "exibicao", label: "Exibição (um se mostra, o outro olha)" },
+  { id: "masturbacao_mutua", label: "Masturbação mútua" },
   { id: "oral_nela", label: "Oral nela" },
   { id: "oral_nele", label: "Oral nele" },
   { id: "69", label: "69" },
+  // "Anal" exclui TODO ato anal (nela e nele); "Anal nele" exclui só os atos em que ela estimula o ânus dele (esses atos
+  // levam as duas marcas, `anal` e `anal_ele`).
   { id: "anal", label: "Anal" },
+  { id: "anal_ele", label: "Anal nele (dedo, próstata)" },
   { id: "de_quatro", label: "De quatro" },
   { id: "ela_por_cima", label: "Ela por cima" },
   { id: "em_pe", label: "Posições em pé" },
+  // Finais: "os dois gozam juntos" não tem restrição (é o que sobra quando os outros dois são recusados).
+  { id: "gozar_na_boca", label: "Gozar na boca" },
+  { id: "gozar_nos_peitos", label: "Gozar nos peitos" },
 ] as const satisfies readonly GuidedOption[];
 export type GuidedRestriction = (typeof GUIDED_RESTRICTIONS)[number]["id"];
 
@@ -37,6 +45,9 @@ export const GUIDED_TOYS = [
   { id: "sugador", label: "Sugador de clitóris" },
   { id: "vibrador_casal", label: "Vibrador de casal" },
   { id: "anel_peniano", label: "Anel peniano" },
+  // Chicote/palmada em dois sentidos: o banco de falas de brinquedo é por id, então cada sentido é um brinquedo.
+  { id: "chicote_ele_nela", label: "Chicote / palmada: ele nela" },
+  { id: "chicote_ela_nele", label: "Chicote / palmada: ela nele" },
 ] as const satisfies readonly GuidedOption[];
 export type GuidedToy = (typeof GUIDED_TOYS)[number]["id"];
 
@@ -52,17 +63,20 @@ export const GUIDED_DURATIONS = [15, 30, 45] as const;
 export type GuidedMinutes = (typeof GUIDED_DURATIONS)[number];
 
 /** Fases e tipos de fala (iguais aos checks do banco). */
-export const GUIDED_PHASES = ["aquecimento", "ato"] as const;
+export const GUIDED_PHASES = ["aquecimento", "ato", "final"] as const;
 export type GuidedPhase = (typeof GUIDED_PHASES)[number];
-export const GUIDED_CATEGORIES = ["aquecimento", "oral", "posicao", "anal"] as const;
+/** `final` é fase e categoria ao mesmo tempo: o último segmento da sessão é sempre um ato final (sorteado entre os publicados). */
+export const GUIDED_CATEGORIES = ["aquecimento", "exibicao", "masturbacao", "oral", "posicao", "anal", "final"] as const;
 export type GuidedCategory = (typeof GUIDED_CATEGORIES)[number];
 export const GUIDED_LINE_KINDS = ["intro", "instrucao", "incentivo", "brinquedo", "transicao", "final", "continuar", "pular"] as const;
 export type GuidedLineKind = (typeof GUIDED_LINE_KINDS)[number];
 /**
- * Falas do banco geral (sem ato). `continuar` = preenchimento curto e genérico que a narradora solta entre as falas do
+ * Falas do banco geral (sem ato). O tipo `final` NÃO está aqui de propósito: o final agora é um ato (fase `final`, com falas
+ * `instrucao`/`incentivo` por ato). Falas gerais `final` antigas continuam no banco (e em GUIDED_LINE_KINDS), mas o plano
+ * não as usa e o admin não as lista. `continuar` = preenchimento curto e genérico que a narradora solta entre as falas do
  * ato ("Continuem…", "Não parem [breath]"); `pular` = o que ela diz quando a pessoa aperta "Vamos para o próximo".
  */
-export const GUIDED_POOL_KINDS = ["intro", "brinquedo", "transicao", "final", "continuar", "pular"] as const satisfies readonly GuidedLineKind[];
+export const GUIDED_POOL_KINDS = ["intro", "brinquedo", "transicao", "continuar", "pular"] as const satisfies readonly GuidedLineKind[];
 export type GuidedPoolKind = (typeof GUIDED_POOL_KINDS)[number];
 /** Falas de cada ato. */
 export const GUIDED_ACT_KINDS = ["instrucao", "incentivo"] as const satisfies readonly GuidedLineKind[];
@@ -73,13 +87,13 @@ export const GUIDED_LINE_KIND_LABELS: Record<GuidedLineKind, string> = {
   incentivo: "Incentivo",
   brinquedo: "Brinquedo",
   transicao: "Transição",
-  final: "Final",
+  final: "Final (antigo, não usado)",
   continuar: "Continuar (preenchimento)",
   pular: "Pular para o próximo",
 };
 
-/** Como a fala é entregue no TTS xAI: `auto` decide pelo tipo (ver lib/guided/speech-text.ts), `soft` embrulha em <soft>, `plain` não embrulha. */
-export const GUIDED_DELIVERIES = ["auto", "soft", "plain"] as const;
+/** Como a fala é entregue no TTS xAI: `soft` (padrão) embrulha em <soft>, `auto` decide pelo tipo (ver lib/guided/speech-text.ts), `plain` não embrulha. */
+export const GUIDED_DELIVERIES = ["soft", "auto", "plain"] as const;
 export type GuidedDelivery = (typeof GUIDED_DELIVERIES)[number];
 
 /** Versão do estilo de texto das falas geradas: 1 = antes de dez/2026 (robótico), 2 = conversa natural, narradora presente. */
@@ -122,11 +136,11 @@ export const GUIDED_TAGS = [
 
 /**
  * Quantas falas a IA gera por vez (decisão do plano): por ato e nível, 3 instruções + 6 incentivos; no banco geral, por
- * nível, 8 introduções, 3 transições, 3 finais, 2 falas por brinquedo, 12 de preenchimento (`continuar`) e 6 de pular (`pular`).
+ * nível, 8 introduções, 3 transições, 2 falas por brinquedo, 12 de preenchimento (`continuar`) e 6 de pular (`pular`).
  */
 export const GUIDED_LINE_COUNTS = {
   act: { instrucao: 3, incentivo: 6 },
-  pool: { intro: 8, transicao: 3, final: 3, brinquedo: 2, continuar: 12, pular: 6 },
+  pool: { intro: 8, transicao: 3, brinquedo: 2, continuar: 12, pular: 6 },
 } as const;
 
 /** Música da sessão: aleatória entre as publicadas, nenhuma, ou uma escolhida (uuid). */
@@ -164,8 +178,8 @@ export type GuidedOptions = {
 export const DEFAULT_GUIDED_OPTIONS: GuidedOptions = {
   couple: "hetero",
   furniture: ["cama"],
-  /** Anal é opt-in: vem excluído e a leitora desmarca para aceitar. */
-  exclude: ["anal"],
+  /** Anal é opt-in: vem excluído (nela e nele, separados) e a leitora desmarca para aceitar. */
+  exclude: ["anal", "anal_ele"],
   toys: [],
   level: 1,
   minutes: 15,

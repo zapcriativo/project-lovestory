@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { getCharacterBySlug, getSeriesByCharacter, requireViewer } from "@/lib/data";
+import { getCharacterBySlug, getSeriesByCharacter, getViewer } from "@/lib/data";
 import { FreeMonthFeature } from "@/components/free-month-feature";
 import { countryFlag } from "@/lib/format";
 import { formatCountry } from "@/lib/i18n/format";
@@ -23,7 +23,7 @@ export async function generateMetadata({ params }: PageProps<"/personagem/[slug]
 export default async function CharacterPage({ params }: PageProps<"/personagem/[slug]">) {
   const { slug } = await params;
   const t = await getT();
-  const viewer = await requireViewer();
+  const viewer = await getViewer();
   const data = await getCharacterBySlug(slug, t.locale);
   if (!data) {
     // A personagem existe, mas ainda não tem história neste idioma: explica em vez de dar 404.
@@ -39,7 +39,7 @@ export default async function CharacterPage({ params }: PageProps<"/personagem/[
 
   return (
     <div className="space-y-10 pt-6">
-      <Link href="/descobrir" className="inline-flex items-center gap-2 text-sm text-muted hover:text-cream">
+      <Link href="/" className="inline-flex items-center gap-2 text-sm text-muted hover:text-cream">
         <Icon name="arrow-left" className="size-4" /> {t("common.back")}
       </Link>
 
@@ -104,7 +104,7 @@ export default async function CharacterPage({ params }: PageProps<"/personagem/[
         <h2 id="stories-title" className="font-serif text-2xl text-cream">
           {isCouple ? t("character.storiesOfCouple") : t("character.storiesOf", { name: character.name })}
         </h2>
-        {freeStory && !viewer.hasPremium && <FreeMonthFeature story={freeStory} hasPremium={false} variant="compact" />}
+        {freeStory && !viewer?.hasPremium && <FreeMonthFeature story={freeStory} hasPremium={false} variant="compact" />}
         {stories.length === 0 ? (
           <p className="rounded-xl border border-line/60 bg-plum px-5 py-8 text-center text-muted">{t("character.empty")}</p>
         ) : (

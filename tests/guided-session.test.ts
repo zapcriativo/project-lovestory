@@ -34,12 +34,17 @@ function catalog(): GuidedCatalog {
     act({ id: "anal", phase: "ato", category: "anal", furniture: ["cama"], tags: ["anal"] }),
     act({ id: "so-com-brinquedo", phase: "ato", category: "posicao", requiredToy: "sugador" }),
     act({ id: "sem-imagem", phase: "ato", category: "posicao", imagePath: null }),
+    // Finais: "juntos" não tem restrição (é o fallback); boca e peitos podem ser recusados.
+    act({ id: "juntos", phase: "final", category: "final", minSeconds: 60, maxSeconds: 120, position: 310 }),
+    act({ id: "boca", phase: "final", category: "final", tags: ["gozar_na_boca"], minSeconds: 60, maxSeconds: 120, position: 320 }),
+    act({ id: "peitos", phase: "final", category: "final", tags: ["gozar_nos_peitos"], minSeconds: 60, maxSeconds: 120, position: 330 }),
   ];
   const lines: CatalogLine[] = [];
   for (const level of [1, 2] as const) {
     lines.push(line({ kind: "intro", level }), line({ kind: "intro", level }));
     lines.push(line({ kind: "transicao", level }), line({ kind: "transicao", level }));
-    lines.push(line({ kind: "final", level }));
+    // Fala geral `final` antiga: o plano não a usa mais (o final é um ato).
+    lines.push(line({ kind: "final", level, text: "despedida antiga" }));
     lines.push(line({ kind: "brinquedo", level, toy: "vibrador" }), line({ kind: "brinquedo", level, toy: "vibrador_casal" }));
     for (const a of acts) {
       lines.push(line({ kind: "instrucao", level, actId: a.id, audioSeconds: 12 }));
@@ -69,6 +74,77 @@ describe("buildGuidedPlan", () => {
     expect(plan.segments.filter((s) => s.kind === "aquecimento").map((s) => s.actId)).toEqual(["beijo", "roupa"]);
     const firstAct = kinds.indexOf("ato");
     expect(kinds.slice(1, firstAct).every((k) => k === "aquecimento")).toBe(true);
+  });
+
+  it("o final é um ato final, sempre o último, com imagem e instrução; nunca a fala geral `final`", () => {
+    const c = catalog();
+    const finals = new Set(c.acts.filter((a) => a.phase === "final").map((a) => a.id));
+    const seen = new Set<string>();
+    for (let seed = 1; seed < 60; seed++) {
+      for (const level of [1, 2] as const) {
+        const plan = buildGuidedPlan(c, opts({ furniture: ["cama"], minutes: [15, 30, 45][seed % 3] as 15, level, exclude: [] }), seededRandom(seed));
+        const last = plan.segments.at(-1)!;
+        expect(last.kind).toBe("final");
+        expect(plan.segments.filter((s) => s.kind === "final")).toHaveLength(1);
+        expect(finals.has(last.actId!)).toBe(true);
+        seen.add(last.actId!);
+        expect(last.imagePath).toBe(`atos/${last.actId}.webp`);
+        const cues = last.cues.filter((q) => q.kind !== "transicao");
+        expect(cues[0].kind).toBe("instrucao");
+        expect(plan.segments.flatMap((s) => s.cues).some((q) => q.kind === "final")).toBe(false);
+        expect(plan.segments.flatMap((s) => s.cues).every((q) => !q.text.includes("despedida antiga"))).toBe(true);
+      }
+    }
+    expect([...seen].sort()).toEqual(["boca", "juntos", "peitos"]); // o sorteio alcança os três
+  });
+
+  it("final: respeita as restrições (gozar na boca / nos peitos); sobra o 'juntos'", () => {
+    for (let seed = 1; seed < 40; seed++) {
+      const noMouth = buildGuidedPlan(catalog(), opts({ exclude: ["gozar_na_boca"], minutes: 15 }), seededRandom(seed));
+      expect(noMouth.segments.at(-1)!.actId).not.toBe("boca");
+      const onlyTogether = buildGuidedPlan(catalog(), opts({ exclude: ["gozar_na_boca", "gozar_nos_peitos"], minutes: 15 }), seededRandom(seed));
+      expect(onlyTogether.segments.at(-1)!.actId).toBe("juntos");
+      const noBreasts = buildGuidedPlan(catalog(), opts({ exclude: ["gozar_nos_peitos"], minutes: 15 }), seededRandom(seed));
+      expect(noBreasts.segments.at(-1)!.actId).not.toBe("peitos");
+    }
+  });
+
+  it("final: sem nenhum apto a sessão termina sem final, sem erro; o que não está pronto vai para `skipped`", () => {
+    const c = catalog();
+    c.acts = c.acts.filter((a) => a.id !== "juntos");
+    const none = buildGuidedPlan(c, opts({ exclude: ["gozar_na_boca", "gozar_nos_peitos"], minutes: 15 }), seededRandom(3));
+    expect(none.segments.some((s) => s.kind === "final")).toBe(false);
+    expect(none.segments.at(-1)!.kind).toBe("ato");
+    expect(none.segments.length).toBeGreaterThan(2);
+    // Final sem imagem: fora, registrado em skipped.acts, e o outro assume.
+    const c2 = catalog();
+    c2.acts.find((a) => a.id === "boca")!.imagePath = null;
+    c2.lines = c2.lines.filter((l) => l.actId !== "peitos");
+    const plan = buildGuidedPlan(c2, opts({ minutes: 15 }), seededRandom(5));
+    expect(plan.segments.at(-1)!.actId).toBe("juntos");
+    expect(plan.skipped.acts.map((x) => [x.actId, x.reason])).toEqual(expect.arrayContaining([["boca", "no_image"], ["peitos", "no_instruction"]]));
+    // Com a restrição aplicada, o final recusado nem aparece em skipped (como os demais atos recusados).
+    const recused = buildGuidedPlan(c2, opts({ minutes: 15, exclude: ["gozar_na_boca"] }), seededRandom(5));
+    expect(recused.skipped.acts.map((x) => x.actId)).not.toContain("boca");
+  });
+
+  it("final: segmento fecha com o respiro depois da última fala, sem sobrepor cues, e a soma cabe na duração", () => {
+    for (let seed = 1; seed < 40; seed++) {
+      for (const minutes of [15, 30, 45] as const) {
+        const plan = buildGuidedPlan(catalog(), opts({ furniture: [], toys: ["sugador"], minutes }), seededRandom(seed));
+        const last = plan.segments.at(-1)!;
+        expect(last.kind).toBe("final");
+        const end = Math.max(...last.cues.map((q) => q.at + q.seconds));
+        expect(last.seconds).toBeGreaterThanOrEqual(Math.ceil(end + GUIDED_TIMING.finalPad));
+        for (let i = 1; i < last.cues.length; i++) expect(last.cues[i].at).toBeGreaterThanOrEqual(last.cues[i - 1].at + last.cues[i - 1].seconds);
+        expect(plan.totalSeconds).toBeLessThanOrEqual(minutes * 60 + 60);
+      }
+    }
+  });
+
+  it("introOnly (conta grátis): só a introdução, sem final", () => {
+    const plan = buildGuidedPlan(catalog(), opts(), seededRandom(1), { introOnly: true });
+    expect(plan.segments.map((s) => s.kind)).toEqual(["intro"]);
   });
 
   it("respeita móveis, restrições e brinquedo exigido; ignora ato sem imagem", () => {

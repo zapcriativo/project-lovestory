@@ -213,7 +213,7 @@ function Slide({ slide, priority }: { slide: HeroSlide; priority: boolean }) {
 
       <div className="relative flex min-h-[480px] max-w-xl flex-col justify-end gap-4 px-6 pb-14 md:gap-5 md:min-h-[440px] md:px-10">
         <p className="text-xs font-semibold tracking-[0.25em] text-cream/90">{t("discover.featured")}</p>
-        <h1 className="font-serif text-4xl leading-[1.02] text-cream sm:text-5xl md:text-6xl">{slide.title}</h1>
+        <h2 className="font-serif text-4xl leading-[1.02] text-cream sm:text-5xl md:text-6xl">{slide.title}</h2>
         {slide.tagline && <p className="max-w-md text-lg text-cream/85">{slide.tagline}</p>}
         {(slide.meta || slide.locked || slide.alwaysFree || slide.tags?.some((t) => t.kind === "intensity")) && (
           <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-cream/80">

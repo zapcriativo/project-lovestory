@@ -3,7 +3,7 @@ import Link from "next/link";
 import { buttonStyles } from "@/components/ui";
 import { getT } from "@/lib/i18n/server";
 import { signupsOpen } from "@/lib/signups";
-import { SignUpForm } from "./sign-up-form";
+import { SignUpForm } from "@/components/sign-up-form";
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())("meta.signUp") };

@@ -29,7 +29,8 @@ As regras moram no banco (`supabase/migrations`, pasta herdada do início do pro
 | --- | --- |
 | Cadastro só com 18+ e aceite dos termos | trigger `handle_new_user` |
 | História visível quando publicada e `publish_at <= now()` (data e hora livres, horário de Brasília) | `story_is_released`, RLS em `stories` |
-| Plano grátis (conta logada): **amostra** de toda história lançada, do início até ~25% do texto, cortada em fim de parágrafo, sem áudio | `story_sample_cut` (coluna gerada `story_contents.sample`), `story_sample()` |
+| Plano grátis (conta logada **ou visitante, site aberto**): **amostra** de toda história lançada, do início até ~25% do texto, cortada em fim de parágrafo, sem áudio | `story_sample_cut` (coluna gerada `story_contents.sample`), `story_sample()` |
+| **Visitante** (sem login) lê como conta grátis: catálogo, amostra, sempre grátis e grátis do mês inteiras; nada pessoal e nenhuma escrita | papel `anon`: políticas `visitor` (migration `20261228000000`), `story_access`; `proxy.ts` só protege as áreas pessoais |
 | **Grátis do mês**: uma história por vez, numa janela início/fim (padrão: mês corrente em Brasília), completa (texto + áudio) para qualquer conta; fora da janela volta à amostra | `monthly_free_stories` (sem sobreposição), `is_free_now` |
 | **Sempre grátis**: o admin liga/desliga por história (`setAlwaysFree`); lançada, fica completa (texto + áudio) para qualquer conta 18+, sem prazo | `stories.always_free`, `is_free_now` |
 | Premium libera tudo; cancelada vale até o fim do período; expirada volta à amostra, com progresso salvo | `has_premium`, `story_access` |

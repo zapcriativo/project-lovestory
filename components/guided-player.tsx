@@ -4,11 +4,12 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { GuidedSession, GuidedSessionCue } from "@/lib/actions/guided";
-import { SceneMusic } from "@/components/scene-music";
+import { MusicPlaylist } from "@/components/music-playlist";
 import { Layer } from "@/components/image-layer";
 import { buttonStyles, cx, Icon } from "@/components/ui";
 import { cleanCaption, GuidedTimeline, pickSkipLine, shortSessionNotice, type MusicAction, type PlayRequest } from "@/components/guided-timeline";
 import { formatDuration } from "@/lib/format";
+import { useT } from "@/lib/i18n/client";
 
 export { cleanCaption };
 
@@ -66,7 +67,8 @@ type WakeLockLike = { release: () => Promise<void> };
  */
 export function GuidedPlayer({ session, kit, onExit }: { session: GuidedSession; kit: GuidedAudioKit; onExit: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const { segments, locked } = session;
+  const { segments } = session;
+  const t = useT();
   const skipLines = session.skipLines;
 
   const timeline = useMemo(() => new GuidedTimeline(segments), [segments]);
@@ -90,7 +92,7 @@ export function GuidedPlayer({ session, kit, onExit }: { session: GuidedSession;
   const voiceBusyRef = useRef(false);
   const exitedRef = useRef(false);
   const playBtnRef = useRef<HTMLButtonElement>(null);
-  const musicRef = useRef<SceneMusic | null>(null);
+  const musicRef = useRef<MusicPlaylist | null>(null);
   const captionUntilRef = useRef(0);
   const lastSkipLineRef = useRef<string | null>(null);
   /** "Vamos para o próximo": fading = a fala corrente sai; line = a fala de pular toca (ao acabar, avança). */
@@ -167,15 +169,16 @@ export function GuidedPlayer({ session, kit, onExit }: { session: GuidedSession;
 
   // Música em loop (AudioContext criado no clique).
   useEffect(() => {
-    if (!session.music || !kit.ctx) return;
-    const music = new SceneMusic(session.music.url, kit.ctx);
+    const urls = session.musicTracks?.length ? session.musicTracks.map((t) => t.url) : session.music ? [session.music.url] : [];
+    if (!urls.length || !kit.ctx) return;
+    const music = new MusicPlaylist(urls, kit.ctx);
     music.unlock();
     musicRef.current = music;
     return () => {
       music.dispose();
       musicRef.current = null;
     };
-  }, [session.music, kit.ctx]);
+  }, [session.music, session.musicTracks, kit.ctx]);
 
   const ducked = voiceActive || skipping;
   // Volume da música: só depois de um `play` do roteiro, ligada, com a sessão tocando e abaixada durante a fala.
@@ -372,6 +375,17 @@ export function GuidedPlayer({ session, kit, onExit }: { session: GuidedSession;
   const visible = new Set([segIdx, prevIdx, segIdx + 1].filter((i) => i >= 0 && i < segments.length));
   const showAvatar = !finished && seg && !seg.imageUrl;
 
+  // Sessão grátis é única e sem retomada: avisa antes de fechar/recarregar a aba por acidente.
+  useEffect(() => {
+    if (!session.freeTrial || finished) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [session.freeTrial, finished]);
+
   const requestClose = () => {
     setConfirmEnd(true);
   };
@@ -387,7 +401,7 @@ export function GuidedPlayer({ session, kit, onExit }: { session: GuidedSession;
     "inline-flex size-12 items-center justify-center rounded-full bg-night/60 text-cream ring-1 ring-line transition hover:bg-wine focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose disabled:opacity-40";
   const pct = total ? Math.min(100, Math.round((elapsed / total) * 100)) : 100;
   const narratorName = session.narrator?.name ?? "A narradora";
-  const shortNotice = shortSessionNotice({ locked, totalSeconds: total, targetSeconds: session.targetSeconds, skipped: session.skipped });
+  const shortNotice = shortSessionNotice({ locked: false, totalSeconds: total, targetSeconds: session.targetSeconds, skipped: session.skipped });
 
   return (
     <dialog
@@ -445,32 +459,24 @@ export function GuidedPlayer({ session, kit, onExit }: { session: GuidedSession;
               </span>
             ))}
 
+          {session.freeTrial && !finished && <p className="max-w-md text-center text-xs text-amber">{t("guided.freeLeaveNote")}</p>}
+
           {finished && !expired && (
             <div className="relative max-w-md space-y-4 rounded-2xl border border-line/60 bg-night/80 p-6 backdrop-blur">
-              {locked ? (
-                <>
-                  <h3 className="font-serif text-2xl text-cream">Quer continuar?</h3>
-                  <p className="text-sm text-muted">
-                    Você ouviu a introdução. A sessão completa, com atos guiados, ilustrações e música, é exclusiva para assinantes Premium.
-                  </p>
-                  <div className="flex flex-col gap-2 sm:flex-row sm:justify-center">
-                    <Link href="/assinatura" className={buttonStyles.primary}>
-                      Conhecer o Premium
-                    </Link>
-                    <button type="button" onClick={exit} className={buttonStyles.ghost}>
-                      Voltar
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <h3 className="font-serif text-2xl text-cream">Foi um prazer guiar vocês</h3>
-                  <p className="text-sm text-muted">Quando quiserem, montem outra sessão com escolhas diferentes.</p>
-                  <button type="button" onClick={exit} className={buttonStyles.primary} autoFocus>
-                    Voltar
-                  </button>
-                </>
+              <h3 className="font-serif text-2xl text-cream">Foi um prazer guiar vocês</h3>
+              <p className="text-sm text-muted">Quando quiserem, montem outra sessão com escolhas diferentes.</p>
+              {session.freeTrial && (
+                <div className="space-y-2 rounded-xl border border-amber/30 bg-amber/10 p-3 text-sm">
+                  <p className="font-medium text-cream">{t("guided.endTitle")}</p>
+                  <p className="text-muted">{t("guided.endBody")}</p>
+                  <Link href="/assinatura" className="font-medium text-amber underline underline-offset-2 hover:text-cream">
+                    {t("guided.premiumCta")}
+                  </Link>
+                </div>
               )}
+              <button type="button" onClick={exit} className={buttonStyles.primary} autoFocus>
+                Voltar
+              </button>
             </div>
           )}
 
@@ -522,7 +528,7 @@ export function GuidedPlayer({ session, kit, onExit }: { session: GuidedSession;
                 onClick={() => setMusicOn((v) => !v)}
                 aria-pressed={musicOn}
                 aria-label={musicOn ? "Desligar a música" : "Ligar a música"}
-                disabled={!session.music}
+                disabled={!session.music && !session.musicTracks?.length}
                 className={cx(ctrl, "relative", !musicOn && "text-muted")}
               >
                 <Icon name="music" className="size-5" />
@@ -564,7 +570,7 @@ export function GuidedPlayer({ session, kit, onExit }: { session: GuidedSession;
               <h3 id="guided-end-title" className="font-serif text-2xl text-cream">
                 Encerrar a sessão?
               </h3>
-              <p className="text-sm text-muted">Ao sair, a sessão não pode ser retomada de onde parou.</p>
+              <p className="text-sm text-muted">{session.freeTrial ? t("guided.freeLeaveConfirm") : "Ao sair, a sessão não pode ser retomada de onde parou."}</p>
               <div className="flex gap-2">
                 <button type="button" onClick={() => setConfirmEnd(false)} autoFocus className={cx(buttonStyles.primary, "flex-1")}>
                   Continuar

@@ -84,7 +84,10 @@ export function StoryAudio({
   subtitle = null,
   startAt = 0,
   autoPlay,
+  persist = true,
 }: {
+  /** false = visitante: a escuta não é salva (sem conta não há progresso). */
+  persist?: boolean;
   storyId: string;
   title: string;
   narrationSrc: string | null;
@@ -343,6 +346,7 @@ export function StoryAudio({
       {narrationSrc && (
         <NarrationPlayer
           storyId={storyId}
+          persist={persist}
           title={title}
           src={narrationSrc}
           knownDuration={narrationSeconds}
@@ -381,6 +385,7 @@ export function StoryAudio({
 }
 
 function NarrationPlayer({
+  persist,
   storyId,
   title,
   src,
@@ -394,6 +399,7 @@ function NarrationPlayer({
   subtitle,
   sound,
 }: {
+  persist: boolean;
   storyId: string;
   title: string;
   src: string;
@@ -442,7 +448,7 @@ function NarrationPlayer({
   const lastSavedAt = useRef(0);
   const save = useCallback(
     (seconds: number, force = false) => {
-      if (!Number.isFinite(seconds)) return;
+      if (!persist || !Number.isFinite(seconds)) return;
       const now = Date.now();
       if (!force && now - lastSavedAt.current < SAVE_EVERY_MS) return;
       if (Math.abs(seconds - lastSaved.current) < 1) return;
@@ -452,7 +458,7 @@ function NarrationPlayer({
         .then(redirectIfSessionExpired)
         .catch(() => {});
     },
-    [storyId, audioLanguage],
+    [storyId, audioLanguage, persist],
   );
 
   // --- Eventos do <audio> ---

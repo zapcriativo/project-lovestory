@@ -48,7 +48,7 @@ export async function toggleFollowCharacter(characterId: string): Promise<Follow
   }
 
   if (result.slug) revalidatePath(`/personagem/${result.slug}`);
-  revalidatePath("/descobrir");
+  revalidatePath("/");
   revalidatePath("/biblioteca");
   return { following: result.following };
 }

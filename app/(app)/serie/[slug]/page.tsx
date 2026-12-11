@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { getSeriesBySlug, requireViewer, type CatalogStory } from "@/lib/data";
+import { getSeriesBySlug, getViewer, type CatalogStory } from "@/lib/data";
 import { CharacterAvatar } from "@/components/character-avatar";
 import { StoryCover } from "@/components/story-cover";
 import { freeKind, freeRing } from "@/components/story-meta";
@@ -20,7 +20,7 @@ export async function generateMetadata({ params }: PageProps<"/serie/[slug]">): 
 export default async function SeriesPage({ params }: PageProps<"/serie/[slug]">) {
   const { slug } = await params;
   const t = await getT();
-  const viewer = await requireViewer();
+  const viewer = await getViewer();
   const data = await getSeriesBySlug(slug, t.locale);
   if (!data) {
     // A série existe, mas ainda não tem parte neste idioma: explica em vez de dar 404.
@@ -33,11 +33,11 @@ export default async function SeriesPage({ params }: PageProps<"/serie/[slug]">)
 
   return (
     <div className="space-y-10 pt-6">
-      <Link href="/descobrir" className="inline-flex items-center gap-2 text-sm text-muted hover:text-cream">
+      <Link href="/" className="inline-flex items-center gap-2 text-sm text-muted hover:text-cream">
         <Icon name="arrow-left" className="size-4" /> {t("common.back")}
       </Link>
 
-      {viewer.isAdmin && !series.published && (
+      {viewer?.isAdmin && !series.published && (
         <p className="flex flex-wrap items-center gap-2 rounded-xl border border-amber/40 bg-amber/10 px-4 py-3 text-sm text-amber">
           <Badge tone="amber">Admin</Badge> Rascunho: só admins veem esta página.
           <Link href={`/admin/series/${series.id}`} className="font-semibold underline-offset-2 hover:underline">

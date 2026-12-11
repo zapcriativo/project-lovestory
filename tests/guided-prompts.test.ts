@@ -17,7 +17,8 @@ import { GUIDED_ACT_NEGATIVE, GUIDED_ACT_STYLE, guidedActImagePrompt } from "@/l
 import { guidedTtsText } from "@/lib/guided/speech-text";
 import { buildGuidedMusicPrompt, GUIDED_MUSIC_PRESETS } from "@/lib/guided/music";
 import { MUSIC_PREFIX } from "@/lib/ai/music";
-import { GUIDED_LINE_COUNTS, GUIDED_TOYS } from "@/lib/guided/options";
+import { GUIDED_CATEGORIES, GUIDED_LINE_COUNTS, GUIDED_LINE_KINDS, GUIDED_PHASES, GUIDED_POOL_KINDS, GUIDED_RESTRICTIONS, GUIDED_TOYS } from "@/lib/guided/options";
+import { guidedLinesPerCall } from "@/lib/guided/estimate";
 
 const act = { name: "Oral nela na cadeira", phase: "ato" as const, description: "Ela sentada na cadeira, ele ajoelhado." };
 const system = (p: { messages: { role: string; content: string }[] }) => p.messages.find((m) => m.role === "system")!.content;
@@ -55,6 +56,49 @@ describe("prompts das falas", () => {
   });
 });
 
+describe("ato final (Prazer Guiado)", () => {
+  const finale = { name: "Ele goza na boca dela", phase: "final" as const, description: "Ela ajoelhada, ele de pé à frente." };
+
+  it("o prompt do ato final conduz ao clímax e ao relaxamento, sem despedida; as regras de segurança seguem inteiras", () => {
+    for (const level of [1, 2] as const) {
+      const p = buildGuidedActLinesPrompt({ act: finale, level });
+      expect(user(p)).toContain("ATO FINAL");
+      expect(user(p)).toMatch(/clímax/);
+      expect(user(p)).toMatch(/relaxamento|relaxando/);
+      expect(user(p)).toMatch(/NÃO se despeça/);
+      expect(user(p)).toContain(GUIDED_LEVEL_STYLE[level]);
+      expect(system(p)).toContain(SAFETY_RULES);
+      expect(system(p)).toContain(ACTS_CONSENT);
+      expect(system(p)).toContain(GUIDED_SAFETY);
+      expect(user(p)).toContain(`EXATAMENTE ${GUIDED_LINE_COUNTS.act.instrucao}`);
+      expect(user(p)).toContain(`EXATAMENTE ${GUIDED_LINE_COUNTS.act.incentivo}`);
+    }
+    // Atos comuns e aquecimento não ganham o bloco do final.
+    expect(user(buildGuidedActLinesPrompt({ act, level: 2 }))).not.toContain("ATO FINAL");
+    expect(user(buildGuidedActLinesPrompt({ act: { ...act, phase: "aquecimento" }, level: 1 }))).not.toContain("ATO FINAL");
+  });
+
+  it("o banco geral não pede nem parseia mais `final` (tipo preservado só para linhas antigas)", () => {
+    expect(GUIDED_POOL_KINDS).not.toContain("final");
+    expect(GUIDED_LINE_KINDS).toContain("final");
+    for (const level of [1, 2] as const) {
+      const p = buildGuidedPoolLinesPrompt({ level });
+      expect(user(p)).not.toContain('"finals"');
+      expect((p.jsonSchema.schema as { properties: Record<string, unknown> }).properties).not.toHaveProperty("finals");
+    }
+    expect("final" in GUIDED_LINE_COUNTS.pool).toBe(false);
+    expect(guidedLinesPerCall("pool")).toBe(GUIDED_LINE_COUNTS.pool.intro + GUIDED_LINE_COUNTS.pool.transicao + GUIDED_LINE_COUNTS.pool.brinquedo * GUIDED_TOYS.length + GUIDED_LINE_COUNTS.pool.continuar + GUIDED_LINE_COUNTS.pool.pular);
+  });
+
+  it("fase/categoria final existem e as restrições dos finais aparecem na tela de escolhas", () => {
+    expect(GUIDED_PHASES).toContain("final");
+    expect(GUIDED_CATEGORIES).toContain("final");
+    const ids = GUIDED_RESTRICTIONS.map((r) => r.id) as string[];
+    expect(ids).toEqual(expect.arrayContaining(["gozar_na_boca", "gozar_nos_peitos"]));
+    expect(ids).not.toContain("gozar_juntos"); // o "juntos" é o fallback: sem restrição
+  });
+});
+
 describe("normalizeGuidedLine", () => {
   it("mantém as marcas aceitas, tira tags, marcas desconhecidas e aspas", () => {
     expect(normalizeGuidedLine('"<soft>Devagar… [BREATH] assim. [whisper] [pause] Isso.</soft>"', "incentivo")).toBe("Devagar… [breath] assim. [pause] Isso.");
@@ -76,9 +120,9 @@ describe("normalizeGuidedLine", () => {
   it("parse das falas: limpa, tira repetidas e ignora brinquedo desconhecido", () => {
     expect(parseGuidedActLines({ instructions: ["Sente.", "Sente."], encouragements: ["Isso."] }).map((l) => l.kind)).toEqual(["instrucao", "incentivo"]);
     const pool = parseGuidedPoolLines({ intros: ["Oi."], transitions: [], finals: ["Fim."], toys: { vibrador: ["Liga."], foguete: ["?"] } });
+    // `finals` não vale mais: o final é um ato (falas do ato), não do banco geral.
     expect(pool.map((l) => [l.kind, l.toy])).toEqual([
       ["intro", null],
-      ["final", null],
       ["brinquedo", "vibrador"],
     ]);
   });

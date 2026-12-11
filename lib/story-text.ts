@@ -248,8 +248,29 @@ function pronounRegex(lang: string): { f: RegExp; m: RegExp } {
   return { f: re(f), m: re(m) };
 }
 
-/** Quem é o sujeito da fala numa "marcação" (trecho de narração entre travessões). */
-function findSpeaker(tag: string, people: Named[], recent: string[], lang = "pt-BR"): string | null {
+/** Pronome e verbos de elocução da 1ª pessoa do idioma (o "eu" do texto narrado por uma personagem). */
+function firstPersonRegex(lang: string): { pronoun: RegExp; verbs: RegExp | null } {
+  const { pronoun, verbs } = languageProfile(lang).firstPerson;
+  return {
+    pronoun: new RegExp(`(^|[^\\p{L}])(${pronoun.toLowerCase()})(?![\\p{L}])`, "u"),
+    verbs: verbs.length ? new RegExp(`(?<![a-z])(${verbs.map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?![a-z])`) : null,
+  };
+}
+
+/** Posição do "eu" (pronome ou verbo de elocução na 1ª pessoa) na marcação, ou -1. */
+function firstPersonAt(tag: string, lang: string): number {
+  const re = firstPersonRegex(lang);
+  const pronoun = re.pronoun.exec(tag.toLowerCase());
+  const verb = re.verbs?.exec(fold(tag));
+  const at = [pronoun ? pronoun.index + (pronoun[1]?.length ?? 0) : -1, verb ? verb.index : -1].filter((n) => n >= 0);
+  return at.length ? Math.min(...at) : -1;
+}
+
+/**
+ * Quem é o sujeito da fala numa "marcação" (trecho de narração entre travessões). `narrator`: texto em 1ª pessoa, o
+ * "eu" ("— Vem — eu disse") resolve para a narradora (sem a opção, nada muda).
+ */
+function findSpeaker(tag: string, people: Named[], recent: string[], lang = "pt-BR", narrator?: string): string | null {
   const text = fold(tag);
   let best: { at: number; name: string | null; pronoun?: "f" | "m" } | null = null;
   for (const p of people) {
@@ -262,6 +283,10 @@ function findSpeaker(tag: string, people: Named[], recent: string[], lang = "pt-
   const mm = re.m.exec(lower);
   const pronoun = fm && mm ? (fm.index <= mm.index ? { index: fm.index, g: "f" as const } : { index: mm.index, g: "m" as const }) : fm ? { index: fm.index, g: "f" as const } : mm ? { index: mm.index, g: "m" as const } : null;
   if (pronoun && (!best || pronoun.index < best.at)) best = { at: pronoun.index, name: null, pronoun: pronoun.g };
+  if (narrator) {
+    const me = firstPersonAt(tag, lang);
+    if (me >= 0 && (!best || me < best.at)) return narrator;
+  }
   if (!best) return null;
   if (best.name) return best.name;
   const matches = people.filter((p) => p.gender === best!.pronoun);
@@ -271,16 +296,17 @@ function findSpeaker(tag: string, people: Named[], recent: string[], lang = "pt-
   return matches.length > 1 && recentMatch ? recentMatch.name : null;
 }
 
-function looksLikeTag(piece: string, people: Named[], lang = "pt-BR"): boolean {
+function looksLikeTag(piece: string, people: Named[], lang = "pt-BR", firstPerson = false): boolean {
   const text = fold(piece).trim();
   const head = text.split(/\s+/).slice(0, 4).join(" ");
   const verbs = verbRegex(lang);
   if (verbs?.test(head)) return true;
+  if (firstPerson && firstPersonAt(head, lang) >= 0) return true;
   if (/^[a-z]/.test(piece.trim())) return true; // continuação em minúscula depois da fala: é marcação
   const first = text.match(/^([a-z]+)(,?)\s+([a-z]+)/);
   if (first && !first[2]) {
     const re = pronounRegex(lang);
-    const subject = re.f.test(first[1]) || re.m.test(first[1]) || people.some((p) => p.key.split(" ")[0] === first[1]);
+    const subject = re.f.test(first[1]) || re.m.test(first[1]) || people.some((p) => p.key.split(" ")[0] === first[1]) || (firstPerson && firstPersonAt(first[1], lang) >= 0);
     return subject && !/[?!]/.test(text.slice(0, 40));
   }
   return false;
@@ -327,7 +353,7 @@ function quotedPieces(paragraph: string, style: "quotes-en" | "quotes-fr", stric
  * Estilos com travessão/raya: parágrafo iniciado por ele; a marcação do narrador (verbo de elocução ou continuação em
  * minúscula) vem entre travessões. Estilos com aspas: ver quotedPieces.
  */
-export function splitDialogueParagraph(paragraph: string, lang = "pt-BR", opts: { strict?: boolean; people?: Named[] } = {}): DialoguePiece[] | null {
+export function splitDialogueParagraph(paragraph: string, lang = "pt-BR", opts: { strict?: boolean; people?: Named[]; firstPerson?: boolean } = {}): DialoguePiece[] | null {
   const style: DialogueStyle = dialogueStyleFor(lang);
   const strict = opts.strict ?? true;
   if (style === "quotes-en" || style === "quotes-fr") return quotedPieces(paragraph, style, strict);
@@ -344,7 +370,7 @@ export function splitDialogueParagraph(paragraph: string, lang = "pt-BR", opts: 
   const parts: DialoguePiece[] = [];
   let previousWasSpeech = false;
   for (const piece of pieces) {
-    const isTag: boolean = previousWasSpeech && looksLikeTag(piece, people, lang);
+    const isTag: boolean = previousWasSpeech && looksLikeTag(piece, people, lang, opts.firstPerson);
     parts.push({ kind: isTag ? "narration" : "speech", text: piece });
     previousWasSpeech = !isTag;
   }
@@ -357,7 +383,9 @@ export function splitDialogueParagraph(paragraph: string, lang = "pt-BR", opts: 
  * nome/pronome na marcação ("— Vem — disse Marina"); sem marcação, alterna entre os dois últimos falantes; sem pista,
  * fica `ambiguous` (narrador por padrão). `lang` = idioma do TEXTO (padrão pt-BR).
  */
-export function segmentForNarration(body: string, cast: NarrationCast[], lang = "pt-BR"): NarrationSegment[] {
+export function segmentForNarration(body: string, cast: NarrationCast[], lang = "pt-BR", opts: { narratorName?: string } = {}): NarrationSegment[] {
+  // 1ª pessoa: o "eu" da marcação resolve para a narradora (só se ela está no elenco falante).
+  const narrator = opts.narratorName && cast.some((c) => fold(c.name) === fold(opts.narratorName!)) ? cast.find((c) => fold(c.name) === fold(opts.narratorName!))!.name : undefined;
   const people = castIndex(cast);
   const segments: NarrationSegment[] = [];
   const history: string[] = []; // falantes distintos, o mais recente primeiro
@@ -383,11 +411,11 @@ export function segmentForNarration(body: string, cast: NarrationCast[], lang = 
     paragraphIndex++;
     const start = segments.length;
 
-    const parts = block.type === "p" ? splitDialogueParagraph(paragraph, lang, { strict: true, people }) : null;
+    const parts = block.type === "p" ? splitDialogueParagraph(paragraph, lang, { strict: true, people, firstPerson: Boolean(narrator) }) : null;
     if (parts) {
       let speaker: string | null = null;
       for (const part of parts) {
-        if (part.kind === "narration") speaker = findSpeaker(part.text, people, history, lang) ?? speaker;
+        if (part.kind === "narration") speaker = findSpeaker(part.text, people, history, lang, narrator) ?? speaker;
       }
       let ambiguous = false;
       if (!speaker) {

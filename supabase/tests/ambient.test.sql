@@ -101,7 +101,7 @@ select pg_temp.logout();
 
 -- Sem login ----------------------------------------------------------------------
 set local role anon;
-select throws_ok($$ select ambient_plan from public.story_contents $$, '42501', null, 'visitante (anon) não lê o plano');
+select is((select count(*)::int from public.story_contents where story_id = 'e0000000-0000-0000-0000-0000000000a1'), 0, 'visitante (anon) não lê o plano de história paga');
 reset role;
 
 -- Admin e integridade -------------------------------------------------------------

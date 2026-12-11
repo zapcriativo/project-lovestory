@@ -22,6 +22,7 @@ import {
 import { SIGNED_URL_TTL_SECONDS, signStoryMediaFor } from "@/lib/story-media";
 import { getSession, getSessionUserId, hasSessionCookie, userIdFromSession } from "@/lib/auth-session";
 import { stripControlChars } from "@/lib/sanitize";
+import { PATH_HEADER } from "@/lib/constants";
 import { storyAccess, type StoryAccess } from "@/lib/access";
 import { ACTS, type ActGroup } from "@/lib/ai/acts";
 import { storage } from "@/lib/storage";
@@ -73,6 +74,7 @@ export type { ReaderIntimateImage };
 import { couplesOfMembers, storyIdsByCharacter } from "@/lib/character-stories";
 import { locateInSeries, numberVisibleParts } from "@/lib/series";
 import { signGuidedMediaFor } from "@/lib/guided-media";
+import { guidedAccessFromDb, type GuidedAccess } from "@/lib/guided/access";
 import { loadDefaultNarrator, loadGuidedNarrators, parseAudioParts, toCatalogAct, toCatalogLine } from "@/lib/guided/catalog";
 import { actFits, actReadiness } from "@/lib/guided/session";
 import {
@@ -263,7 +265,11 @@ async function effectiveTextLanguage(tx: Tx, storyId: string, lang?: string): Pr
   return { original: story.original, language: t ? lang : story.original };
 }
 
-/** Quem está lendo, com tudo que a interface precisa para decidir cadeados. Cacheado por request. */
+/**
+ * Quem está lendo, com tudo que a interface precisa para decidir cadeados. Cacheado por request.
+ * **`null` = visitante** (sem login; o site é aberto): leitura como conta grátis, sem progresso, biblioteca, seguir, conta,
+ * assinatura ou Prazer Guiado. Telas e actions pessoais usam `requireViewer()`; as de leitura aceitam `null`.
+ */
 export const getViewer = cache(async () => {
   const session = await getSession();
   const userId = userIdFromSession(session);
@@ -300,19 +306,31 @@ export type PremiumSource = "subscription" | "grant" | null;
 
 export type Viewer = NonNullable<Awaited<ReturnType<typeof getViewer>>>;
 
+/**
+ * Telas/ações pessoais (conta, assinatura, biblioteca, leituras, admin). Visitante vai para a home com o pop-up de login
+ * aberto: `/?entrar=1&next=<caminho pedido>` (o caminho vem do cabeçalho que o proxy põe em toda requisição).
+ */
 export async function requireViewer(): Promise<Viewer> {
   const viewer = await getViewer();
   if (!viewer) {
+    const requestHeaders = await headers();
     // Há token mas não há perfil/usuário (sessão órfã, ex.: conta apagada ou db:reset): o proxy acharia que
-    // há sessão e devolveria /entrar para cá. /auth/sair limpa os cookies e leva a /entrar uma vez só.
-    redirect((await getSessionUserId()) || hasSessionCookie(await headers()) ? "/auth/sair" : "/entrar");
+    // há sessão. /auth/sair limpa os cookies e volta para a home (com o pop-up) uma vez só.
+    if ((await getSessionUserId()) || hasSessionCookie(requestHeaders)) redirect("/auth/sair");
+    redirect(loginUrl(requestHeaders.get(PATH_HEADER)));
   }
   return viewer;
 }
 
+/** `/?entrar=1&next=<caminho>`: home com o pop-up de login aberto. `next` só entra se for caminho interno seguro e não for a própria home. */
+export function loginUrl(next?: string | null): string {
+  const safe = next && next.startsWith("/") && !next.startsWith("//") && !/[\\\u0000-\u001f]/.test(next) && next !== "/" ? next : null;
+  return safe ? `/?entrar=1&next=${encodeURIComponent(safe)}` : "/?entrar=1";
+}
+
 export async function requireAdmin(): Promise<Viewer> {
   const viewer = await requireViewer();
-  if (!viewer.isAdmin) redirect("/descobrir");
+  if (!viewer.isAdmin) redirect("/");
   return viewer;
 }
 
@@ -358,11 +376,8 @@ async function loadTags(tx: Tx, lang?: string) {
   return rows.map((t) => (names.has(t.id) ? { ...t, name: names.get(t.id)! } : t));
 }
 
-/**
- * Tags (com o nome no idioma `lang` quando há tradução). Visitante (anon) não tem permissão de leitura em nenhuma
- * tabela de conteúdo: as leituras devolvem vazio/null sem ir ao banco.
- */
-export const getTags = cache(async (lang?: string) => ((await getSessionUserId()) ? withSessionDb((tx) => loadTags(tx, lang)) : []));
+/** Tags (com o nome no idioma `lang` quando há tradução). Servem também ao visitante (site aberto). */
+export const getTags = cache(async (lang?: string) => withSessionDb((tx) => loadTags(tx, lang)));
 
 type TagLite = Pick<TagRow, "slug" | "name" | "kind">;
 
@@ -500,7 +515,6 @@ async function loadCharacters(tx: Tx, { origin, protagonistsOnly = false, lang }
  * explicitamente, então admin não vê protagonistas de rascunho/agendada).
  */
 export async function getCharacters(opts: { origin?: string; protagonistsOnly?: boolean; lang?: string } = {}): Promise<CharacterSummary[]> {
-  if (!(await getSessionUserId())) return [];
   return withSessionDb((tx) => loadCharacters(tx, opts));
 }
 
@@ -677,8 +691,7 @@ async function loadCatalog(tx: Tx, viewer: Viewer | null, filters: CatalogFilter
  */
 export async function getCatalog(filters: CatalogFilters = {}, only?: { storyIds: string[] }) {
   const viewer = await getViewer();
-  if (!viewer) return [];
-  return withViewer(viewer.id, (tx) => loadCatalog(tx, viewer, filters, only));
+  return withViewer(viewer?.id ?? null, (tx) => loadCatalog(tx, viewer, filters, only));
 }
 
 export type CatalogStory = Awaited<ReturnType<typeof loadCatalog>>[number];
@@ -695,8 +708,7 @@ export type CatalogStory = Awaited<ReturnType<typeof loadCatalog>>[number];
 export const getStoryBySlug = cache(async (rawSlug: string, lang?: string) => {
   const slug = stripControlChars(rawSlug);
   const viewer = await getViewer();
-  if (!viewer) return null;
-  return withViewer(viewer.id, async (tx) => {
+  return withViewer(viewer?.id ?? null, async (tx) => {
     const [row] = await tx.select().from(story_catalog).where(eq(story_catalog.slug, slug)).limit(1);
     if (!row) return null;
     const [story] = await localizeStories(tx, [row], lang);
@@ -720,6 +732,12 @@ export const getStoryBySlug = cache(async (rawSlug: string, lang?: string) => {
       access,
       /** Só quando `access.level === "sample"`: fração (0–1) do texto completo coberta pela amostra (no idioma mostrado); senão null. */
       sampleRatio,
+      /** "story" (história) ou "anonymous" (conto anônimo enviado). */
+      format: story.format as "story" | "anonymous",
+      /** Pessoa do texto: "third" ou "first" (contada por uma personagem). */
+      pointOfView: story.point_of_view as "third" | "first",
+      /** Assinatura do conto anônimo ("Sidney - Nova York"): só quando format = anonymous e há nome; senão null. A assinatura não está no texto. */
+      signature: storySignature(story),
       /** Idioma em que o texto veio (o pedido, se há texto nele; senão o original). */
       language: story.language,
       /** O idioma pedido não tem texto nesta história: veio o original. */
@@ -727,6 +745,12 @@ export const getStoryBySlug = cache(async (rawSlug: string, lang?: string) => {
     };
   });
 });
+
+/** Assinatura do conto anônimo (nome e cidade); null fora do formato anônimo ou sem nome. */
+export function storySignature(s: { format: string; signature_name: string | null; signature_city: string | null }): { name: string; city: string } | null {
+  const name = s.signature_name?.trim();
+  return s.format === "anonymous" && name ? { name, city: s.signature_city?.trim() ?? "" } : null;
+}
 
 export type StoryDetail = NonNullable<Awaited<ReturnType<typeof getStoryBySlug>>>;
 
@@ -790,7 +814,7 @@ const isSecondsList = (v: unknown): v is number[] => Array.isArray(v) && v.lengt
 
 /**
  * Lê do banco, sob o RLS de `userId`, o texto que a pessoa pode ver: completo (RLS de story_contents e de
- * story_translation_contents) ou, se não, a amostra do idioma (função story_sample). null = nada (visitante, não
+ * story_translation_contents) ou, se não, a amostra do idioma (função story_sample). null = nada (não
  * lançada). Separado de getStoryReading para que a regra de acesso seja testável sem Storage.
  * `lang`: idioma pedido (sem tradução pronta, cai no original; `language` diz qual veio). Sem `lang`, o original.
  */
@@ -913,7 +937,6 @@ async function signStoryMedia(paths: string[], ttl = SIGNED_URL_TTL_SECONDS, lan
  * Sem narração no `audioLang`, `narrationUrl` vem null (a interface mostra "Áudio não disponível no seu idioma").
  */
 export async function getStoryReading(storyId: string, lang?: string, audioLang?: string): Promise<StoryReading | null> {
-  if (!(await getSessionUserId())) return null;
   const fromDb = await withSessionDb((tx) => readStoryTextFromDb(tx, storyId, lang));
   if (!fromDb) return null;
   if (fromDb.mode === "sample") {
@@ -1103,14 +1126,13 @@ export type CharacterDetail = CharacterSummary & {
 export async function getCharacterBySlug(rawSlug: string, lang?: string) {
   const slug = stripControlChars(rawSlug);
   const viewer = await getViewer();
-  if (!viewer) return null;
-  return withViewer(viewer.id, async (tx) => {
+  return withViewer(viewer?.id ?? null, async (tx) => {
     const [row] = await tx.select().from(character_catalog).where(eq(character_catalog.slug, slug)).limit(1);
     if (!row) return null;
     // Com `lang`, "tem história lançada" passa a ser "tem história lançada com texto neste idioma".
     const counts = await characterCountsIn(tx, lang);
     const released = counts ? (counts.get(row.id)?.published ?? 0) : (row.published_stories ?? 0);
-    if (!viewer.isAdmin && (row.status !== "published" || !(released > 0))) return null;
+    if (!viewer?.isAdmin && (row.status !== "published" || !(released > 0))) return null;
 
     const [localized] = await localizeSummaryRows(tx, [{ id: row.id, name: row.name, avatar_alt: row.avatar_alt }], lang);
     const [bioRow] = lang
@@ -1131,11 +1153,14 @@ export async function getCharacterBySlug(rawSlug: string, lang?: string) {
     const storyIds = [...((await storyIdsByCharacter(tx, [row.id])).get(row.id) ?? [])];
     const list = (await loadCatalog(tx, viewer, { lang }, { storyIds })).sort((a, b) => (a.publish_at ?? "").localeCompare(b.publish_at ?? ""));
 
-    const [follow] = await tx
-      .select({ character_id: character_follows.character_id })
-      .from(character_follows)
-      .where(and(eq(character_follows.user_id, viewer.id), eq(character_follows.character_id, row.id)))
-      .limit(1);
+    // Visitante não segue ninguém (seguir exige conta).
+    const [follow] = viewer
+      ? await tx
+          .select({ character_id: character_follows.character_id })
+          .from(character_follows)
+          .where(and(eq(character_follows.user_id, viewer.id), eq(character_follows.character_id, row.id)))
+          .limit(1)
+      : [];
     const isFollowing = Boolean(follow);
 
     return {
@@ -1247,11 +1272,10 @@ async function localizeCategories<T extends { id: string; name: string; descript
 
 /**
  * Categorias que as leitoras veem (prateleira "Explorar por tema"): publicadas e com ao menos uma história lançada,
- * na ordem do admin (sort_order, depois nome). Visitante sem login: [].
+ * na ordem do admin (sort_order, depois nome). Serve também ao visitante.
  * Com `lang`: só as que têm história com texto neste idioma (`published_stories` conta só essas) e nome/descrição traduzidos.
  */
 export async function getCategories(lang?: string): Promise<CategorySummary[]> {
-  if (!(await getSessionUserId())) return [];
   return withSessionDb(async (tx) => {
     const counts = await categoryCountsIn(tx, lang);
     const rows = await tx
@@ -1272,13 +1296,12 @@ export async function getCategories(lang?: string): Promise<CategorySummary[]> {
 export async function getCategoryBySlug(rawSlug: string, lang?: string): Promise<{ category: CategoryDetail; stories: CatalogStory[] } | null> {
   const slug = stripControlChars(rawSlug);
   const viewer = await getViewer();
-  if (!viewer) return null;
-  return withViewer(viewer.id, async (tx) => {
+  return withViewer(viewer?.id ?? null, async (tx) => {
     const [row] = await tx.select().from(category_catalog).where(eq(category_catalog.slug, slug)).limit(1);
     if (!row) return null;
     const counts = await categoryCountsIn(tx, lang);
     const released = counts ? (counts.get(row.id) ?? 0) : (row.published_stories ?? 0);
-    if (!viewer.isAdmin && (!row.published || !(released > 0))) return null;
+    if (!viewer?.isAdmin && (!row.published || !(released > 0))) return null;
     const links = await tx.select({ story_id: story_categories.story_id }).from(story_categories).where(eq(story_categories.category_id, row.id));
     const list = await loadCatalog(tx, viewer, { lang }, { storyIds: links.map((l) => l.story_id) });
     const [category] = await localizeCategories(tx, [{ ...toCategorySummary(row), published_stories: released }], lang);
@@ -1350,12 +1373,11 @@ export async function getSeriesBySlug(
 ): Promise<{ series: SeriesSummary & { published: boolean }; parts: { part: number; story: CatalogStory }[]; total: number } | null> {
   const slug = stripControlChars(rawSlug);
   const viewer = await getViewer();
-  if (!viewer) return null;
-  return withViewer(viewer.id, async (tx) => {
+  return withViewer(viewer?.id ?? null, async (tx) => {
     const [row] = await tx.select().from(series_catalog).where(eq(series_catalog.slug, slug)).limit(1);
     if (!row) return null;
     const [summary] = await toSeriesSummaries(tx, [row], lang);
-    if (!viewer.isAdmin && (!row.published || !(summary.published_stories > 0))) return null;
+    if (!viewer?.isAdmin && (!row.published || !(summary.published_stories > 0))) return null;
     const links = await tx
       .select({ story_id: series_stories.story_id })
       .from(series_stories)
@@ -1401,12 +1423,11 @@ export type StorySeries = {
 export async function getSeriesForStory(storyId: string, lang?: string): Promise<StorySeries | null> {
   if (!UUID_RE.test(storyId)) return null;
   const viewer = await getViewer();
-  if (!viewer) return null;
-  return withViewer(viewer.id, async (tx) => {
+  return withViewer(viewer?.id ?? null, async (tx) => {
     const [link] = await tx.select({ series_id: series_stories.series_id }).from(series_stories).where(eq(series_stories.story_id, storyId)).limit(1);
     if (!link) return null;
     const [row] = await tx.select().from(series_catalog).where(eq(series_catalog.id, link.series_id)).limit(1);
-    if (!row || (!viewer.isAdmin && !row.published)) return null;
+    if (!row || (!viewer?.isAdmin && !row.published)) return null;
 
     const siblings = await tx
       .select({ story_id: series_stories.story_id })
@@ -1461,8 +1482,7 @@ export async function getSeriesForStory(storyId: string, lang?: string): Promise
 export async function getSeriesByCharacter(characterId: string, lang?: string): Promise<SeriesSummary[]> {
   if (!UUID_RE.test(characterId)) return [];
   const viewer = await getViewer();
-  if (!viewer) return [];
-  return withViewer(viewer.id, async (tx) => {
+  return withViewer(viewer?.id ?? null, async (tx) => {
     const couples = (await couplesOfMembers(tx, [characterId])).get(characterId) ?? [];
     const rows = await tx
       .select()
@@ -1471,6 +1491,48 @@ export async function getSeriesByCharacter(characterId: string, lang?: string): 
       .orderBy(asc(series_catalog.sort_order), asc(series_catalog.title));
     // Com `lang`, só as séries com ao menos uma história neste idioma.
     return (await toSeriesSummaries(tx, rows, lang)).filter((s) => !lang || s.published_stories > 0);
+  });
+}
+
+// --- SEO (sitemap) --------------------------------------------------------------------
+
+/** Páginas públicas para o sitemap: só o que um visitante enxerga (lançado/publicado, com ao menos uma história lançada). */
+export type SitemapEntries = {
+  stories: { slug: string; updatedAt: string }[];
+  categories: { slug: string; updatedAt: string }[];
+  series: { slug: string; updatedAt: string }[];
+  characters: { slug: string; updatedAt: string }[];
+};
+
+/**
+ * Lê como VISITANTE (papel anon: o RLS já esconde rascunho, agendada e o que não está publicado) e ainda filtra de forma
+ * explícita. Independe de sessão e de cookies, então serve ao robô que monta o sitemap.
+ */
+export async function getSitemapEntries(): Promise<SitemapEntries> {
+  const nowIso = new Date().toISOString();
+  return withViewer(null, async (tx) => {
+    const storyRows = await tx
+      .select({ slug: story_catalog.slug, updated_at: story_catalog.updated_at })
+      .from(story_catalog)
+      .where(and(eq(story_catalog.status, "published"), lte(story_catalog.publish_at, nowIso)))
+      .orderBy(desc(story_catalog.publish_at));
+    const categoryRows = await tx
+      .select({ slug: category_catalog.slug, updated_at: category_catalog.updated_at })
+      .from(category_catalog)
+      .where(and(eq(category_catalog.published, true), gt(category_catalog.published_stories, 0)))
+      .orderBy(asc(category_catalog.sort_order));
+    const seriesRows = await tx
+      .select({ slug: series_catalog.slug, updated_at: series_catalog.updated_at })
+      .from(series_catalog)
+      .where(and(eq(series_catalog.published, true), gt(series_catalog.published_stories, 0)))
+      .orderBy(asc(series_catalog.sort_order));
+    const characterRows = await tx
+      .select({ slug: character_catalog.slug, updated_at: character_catalog.updated_at })
+      .from(character_catalog)
+      .where(and(eq(character_catalog.status, "published"), gt(character_catalog.published_stories, 0)))
+      .orderBy(asc(character_catalog.sort_order));
+    const map = (rows: { slug: string; updated_at: string }[]) => rows.map((r) => ({ slug: r.slug, updatedAt: r.updated_at }));
+    return { stories: map(storyRows), categories: map(categoryRows), series: map(seriesRows), characters: map(characterRows) };
   });
 }
 
@@ -1733,6 +1795,11 @@ export async function getAdminStory(id: string) {
   const mediaUrls: Record<string, string> = Object.fromEntries(await signStoryMedia(paths));
   return {
     story,
+    /** "story" ou "anonymous"; pessoa do texto; assinatura (só no anônimo) e a personagem que narra (para o formulário do admin). */
+    format: story.format as "story" | "anonymous",
+    pointOfView: story.point_of_view as "third" | "first",
+    signature: storySignature(story),
+    narratorCharacterId: story.narrator_character_id,
     tagIds: tagLinks.map((t) => t.tag_id),
     /** Ids das categorias da história (checkboxes do formulário). */
     categoryIds: categoryLinks.map((c) => c.category_id),
@@ -2064,15 +2131,32 @@ export async function getActReferencesForAdmin(): Promise<ActWithReferences[]> {
 
 // --- Prazer Guiado ---------------------------------------------------------------------------
 //
-// Leitura com o papel da pessoa (RLS): a adulta sem Premium vê a narradora, os atos publicados (nome, móveis) e os títulos
-// das músicas; Premium vê também as falas. Os arquivos (imagens, áudios, músicas) só saem por URL assinada
-// (lib/guided-media.ts) e quem monta a sessão é startGuidedSession (lib/actions/guided.ts).
+// Leitura com o papel da pessoa (RLS). Login obrigatório (visitante nunca lê nada do Prazer Guiado). Premium/admin e a conta
+// grátis com a sessão grátis disponível leem o catálogo completo; quem já usou a sessão grátis só vê a narradora, os atos
+// publicados (nome, móveis), os títulos das músicas e as introduções. Os arquivos (imagens, áudios, músicas) só saem por URL
+// assinada (lib/guided-media.ts) e quem monta a sessão é startGuidedSession (lib/actions/guided.ts).
 
 export type GuidedNarratorView = { id: string; name: string; description: string; avatarUrl: string | null; avatarAlt: string | null; isDefault: boolean };
 
 /**
- * Dados da tela de escolha do Prazer Guiado (/prazer-guiado). `locked` = conta sem o recurso completo (sem Premium):
- * mostra o selo Premium e, ao iniciar, toca só a introdução. `available.furniture[id]` = quantos atos publicados com
+ * Estado de acesso ao Prazer Guiado de quem olha (`viewer` nulo = visitante). Só lê o banco quando há conta.
+ */
+export async function getGuidedAccess(): Promise<{ access: GuidedAccess }> {
+  const viewer = await getViewer();
+  if (!viewer) return { access: "signed_out" };
+  const state = await withViewer(viewer.id, async (tx) => {
+    const { rows } = await tx.execute<{ access: string }>(sql`select public.guided_access() as access`);
+    return { access: guidedAccessFromDb(rows[0]?.access) };
+  });
+  // Sem idade confirmada ('none'): nada liberado; a tela pede a confirmação (isAdult) e trata como conta grátis sem cota.
+  return { access: state.access === "none" ? "free_used" : state.access };
+}
+
+/**
+ * Dados da tela de escolha do Prazer Guiado (/prazer-guiado; login obrigatório). `guidedAccess`: "premium" (ilimitado) |
+ * "free_available" (conta grátis que ainda não usou a sua única sessão completa: mostrar "1 sessão grátis" e o formulário) |
+ * "free_used" (já usou: mostrar o convite para /assinatura em vez do formulário;, sem retomada) | "signed_out" (só se `getGuidedAccess` for usado sem conta).
+ * `locked` (obsoleto) = `guidedAccess === "free_used"`. `available.furniture[id]` = quantos atos publicados com
  * ilustração cabem naquele móvel (0 = pode esconder/desabilitar). `music.ready` = tem áudio. `isAdult` false: a tela
  * deve pedir a confirmação de idade (startGuidedSession recusa). `narrators` traz SÓ a narradora padrão publicada (as falas
  * são gravadas na voz dela; escolher outra narradora não existe ainda).
@@ -2080,7 +2164,7 @@ export type GuidedNarratorView = { id: string; name: string; description: string
 export async function getGuidedSetup() {
   const viewer = await requireViewer();
   const data = await withViewer(viewer.id, async (tx) => {
-    const { rows } = await tx.execute<{ ok: boolean }>(sql`select public.can_use_guided() as ok`);
+    const { rows } = await tx.execute<{ access: string }>(sql`select public.guided_access() as access`);
     const narrators = await loadGuidedNarrators(tx);
     const acts = await tx.select().from(guided_acts).where(eq(guided_acts.published, true));
     const music = await tx
@@ -2088,12 +2172,15 @@ export async function getGuidedSetup() {
       .from(guided_music)
       .where(eq(guided_music.published, true))
       .orderBy(asc(guided_music.position));
-    return { canUse: Boolean(rows[0]?.ok), narrators, acts, music };
+    return { dbAccess: guidedAccessFromDb(rows[0]?.access), narrators, acts, music };
   });
+  const guidedAccess: GuidedAccess = data.dbAccess === "none" ? "free_used" : data.dbAccess;
   const ready = data.acts.filter((a) => a.phase === "ato" && a.image_path).map(toCatalogAct);
   const countFor = (furniture: string) => ready.filter((a) => actFits(a, { furniture: [furniture] as never, exclude: [], toys: [] })).length;
   return {
-    locked: !data.canUse,
+    guidedAccess,
+    /** Obsoleto: use `guidedAccess`. */
+    locked: guidedAccess === "free_used",
     isAdult: viewer.isAdult,
     isPremium: viewer.hasPremium,
     // Só uma voz narra as falas (a da narradora padrão): até haver falas por narradora, a tela recebe só ela.
@@ -2177,6 +2264,8 @@ export async function getGuidedAdminOverview() {
     narrators: await tx.select().from(guided_narrators).orderBy(asc(guided_narrators.sort_order), asc(guided_narrators.name)),
     narrator: await loadDefaultNarrator(tx),
   }));
+  // Falas gerais `final` antigas ficam no banco, mas o plano não as usa mais: não entram nas contagens.
+  data.lines = data.lines.filter((l) => l.act_id || l.kind !== "final");
   const lines = data.lines.map(toCatalogLine);
   const urls = await signGuidedMediaFor(admin.id, [
     ...data.acts.flatMap((a) => (a.image_path ? [a.image_path] : [])),
@@ -2261,11 +2350,11 @@ export async function getGuidedAdminAct(id: string) {
   };
 }
 
-/** Aba "Falas gerais": introduções, transições, finais e falas de brinquedo, por nível. */
+/** Aba "Falas gerais": introduções, transições, falas de brinquedo, preenchimento e pular, por nível (sem as `final` antigas). */
 export async function getGuidedAdminPool() {
   const admin = await requireAdmin();
   const data = await withViewer(admin.id, async (tx) => ({
-    lines: await tx.select().from(guided_lines).where(sql`${guided_lines.act_id} is null`).orderBy(asc(guided_lines.kind), asc(guided_lines.position)),
+    lines: await tx.select().from(guided_lines).where(sql`${guided_lines.act_id} is null and ${guided_lines.kind} <> 'final'`).orderBy(asc(guided_lines.kind), asc(guided_lines.position)),
     narrator: await loadDefaultNarrator(tx),
   }));
   const lines = await adminLines(admin.id, data.lines, data.narrator?.voice ?? null);

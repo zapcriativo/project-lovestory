@@ -246,7 +246,8 @@ select is((select count(*)::int from public.story_contents where story_id = pg_t
 select ok(not public.can_read_story_media(pg_temp.sid('x-always') || '/narracao.mp3'), 'sem login: sem áudio');
 select pg_temp.logout();
 set local role anon;
-select throws_ok($$ select * from public.story_contents $$, '42501', null, 'visitante (anon) não lê story_contents');
+select is((select count(*)::int from public.story_contents where story_id = (select id from public.stories where slug = 'x-pub')), 0,
+  'visitante (anon) não lê o texto completo de história que não é grátis');
 reset role;
 
 -- Premium ----------------------------------------------------------------------
@@ -331,7 +332,7 @@ select pg_temp.logout();
 select is((select body from public.story_contents where story_id = pg_temp.story('x-free')) like 'Parágrafo 1%', true,
   'leitora não alterou o texto (update sem efeito)');
 set local role anon;
-select throws_ok($$ select * from public.story_sample(gen_random_uuid()) $$, '42501', null, 'visitante sem login não chama story_sample');
+select is((select count(*)::int from public.story_sample(gen_random_uuid())), 0, 'visitante: story_sample de história inexistente não devolve nada');
 reset role;
 
 select * from finish();

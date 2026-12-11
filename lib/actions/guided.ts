@@ -2,16 +2,18 @@
 
 import { sql } from "drizzle-orm";
 import { z } from "zod";
-import { characterAvatarUrl, requireViewer } from "@/lib/data";
-import { withViewer } from "@/lib/db/client";
+import { characterAvatarUrl, getViewer } from "@/lib/data";
+import { pgErrorCode, withViewer, type Tx } from "@/lib/db/client";
 import { guided_sessions } from "@/lib/db/schema";
-import { GUIDED_SIGNED_URL_TTL_SECONDS, signGuidedMediaFor } from "@/lib/guided-media";
+import { GUIDED_SIGNED_URL_TTL_SECONDS, signGuidedMediaIn } from "@/lib/guided-media";
+import { guidedAccessFromDb, type GuidedErrorCode } from "@/lib/guided/access";
 import { loadGuidedCatalog, loadGuidedNarrators } from "@/lib/guided/catalog";
 import { DEFAULT_GUIDED_OPTIONS, FURNITURE_IDS, RESTRICTION_IDS, TOY_IDS, type GuidedLineKind, type GuidedOptions } from "@/lib/guided/options";
-import { buildGuidedPlan, planMediaPaths, type GuidedSegmentKind } from "@/lib/guided/session";
+import { buildGuidedPlan, planMediaPaths, seededRandom, type GuidedSegmentKind } from "@/lib/guided/session";
 
-// Prazer Guiado (leitora): monta a sessão no servidor. O acesso vem do banco (RLS + can_use_guided +
-// readable_guided_media): sem Premium o catálogo só traz as introduções, e a sessão volta com `locked: true`.
+// Prazer Guiado (leitora): monta a sessão no servidor. Login obrigatório. O acesso vem do banco (`guided_access()`, RLS,
+// `readable_guided_media`): Premium/admin ilimitado; conta grátis faz UMA sessão completa, uma única vez, para sempre
+// (`guided_sessions.free_trial`, índice único parcial); quem já usou vê o convite (`guided_free_used`).
 
 const ids = (list: readonly string[]) => z.enum(list as [string, ...string[]]);
 
@@ -62,15 +64,20 @@ export type GuidedSessionSegment = {
 
 export type GuidedSession = {
   sessionId: string;
-  /** true = conta sem Premium: só a introdução; depois, mostrar o convite para /assinatura. */
+  /** Obsoleto: sempre false (não existe mais o modo "só introdução"). */
   locked: boolean;
+  /** true = esta é a sessão grátis da conta (a única; já foi gasta ao iniciar). */
+  freeTrial: boolean;
   level: 1 | 2;
   /** Soma dos segmentos (pode ser menor que o pedido se houver poucos atos prontos). */
   totalSeconds: number;
   targetSeconds: number;
   segments: GuidedSessionSegment[];
+  /** Primeira faixa (compatibilidade). */
   music: { id: string; title: string; url: string } | null;
-  /** Falas `pular` do nível, assinadas. Conta grátis: []. */
+  /** Lista na ordem de reprodução (inclui a primeira; até 8). Uma só = loop; várias = em sequência, voltando à primeira. */
+  musicTracks: { id: string; title: string; url: string }[];
+  /** Falas `pular` do nível, assinadas. */
   skipLines: GuidedSkipLineOut[];
   /**
    * O que ficou de fora por não estar pronto (sem imagem, instrução ou incentivo com áudio), só para aviso do admin/QA:
@@ -84,47 +91,73 @@ export type GuidedSession = {
 
 export type GuidedSessionResult =
   | ({ ok: true } & GuidedSession)
-  | { ok: false; code: "invalid" | "not_adult" | "no_content" | "error"; error: string };
+  | {
+      ok: false;
+      /**
+       * `not_signed_in` (visitante), `not_adult` (sem idade confirmada), `invalid` (escolhas inválidas), `guided_free_used` (conta grátis
+       * que já usou a sessão; mostrar o convite para /assinatura),
+       * `no_content` (nada pronto/publicado para essas escolhas; NÃO gasta a sessão grátis), `error` (falha; NÃO gasta a sessão grátis).
+       */
+      code: GuidedErrorCode;
+      error: string;
+    };
+
+class GuidedAbort extends Error {
+  constructor(readonly result: Extract<GuidedSessionResult, { ok: false }>) {
+    super(result.code);
+  }
+}
+
+const abort = (code: Extract<GuidedSessionResult, { ok: false }>["code"], error: string): never => {
+  throw new GuidedAbort({ ok: false, code, error });
+};
+
+const FREE_USED_MESSAGE = "Você já usou a sua sessão grátis do Prazer Guiado. Assine o Premium para continuar.";
+const NOT_SIGNED_IN_MESSAGE = "Entre na sua conta para usar o Prazer Guiado.";
+
+type Viewer = NonNullable<Awaited<ReturnType<typeof getViewer>>>;
 
 /**
- * Inicia uma sessão. Entrada: as escolhas da tela (ver `GuidedSessionInput`; tudo tem padrão). Saída: o roteiro com URLs
- * assinadas (TTL 3 h) e o registro em guided_sessions. Conta sem Premium: `locked: true` e só o segmento de introdução
- * (ou nenhum, se não houver introdução pronta). Erros: `invalid` (escolhas inválidas), `not_adult` (conta sem idade
- * confirmada), `no_content` (Premium, mas nada pronto/publicado para essas escolhas), `error` (falha inesperada).
+ * Monta o roteiro (sorteio aleatório), registra a sessão e assina os arquivos, TUDO na mesma transação:
+ * se qualquer passo antes de entregar falhar (catálogo, sem conteúdo, assinatura), nada fica registrado e a sessão grátis
+ * NÃO é gasta. Registrar vem antes de assinar porque a regra de arquivos no banco (readable_guided_media) só libera os
+ * arquivos completos de conta grátis nesta MESMA transação, depois que a linha da sessão grátis existe (`guided_free_delivering()`):
+ * numa chamada posterior a conta grátis só consegue o áudio das introduções.
  */
-export async function startGuidedSession(input: GuidedSessionInput): Promise<GuidedSessionResult> {
-  const viewer = await requireViewer();
-  if (!viewer.isAdult) return { ok: false, code: "not_adult", error: "Confirme sua idade para usar o Prazer Guiado." };
-  const parsed = optionsSchema.safeParse(input ?? {});
-  if (!parsed.success) return { ok: false, code: "invalid", error: "Confira as escolhas." };
-  const options: GuidedOptions = {
-    ...parsed.data,
-    furniture: [...new Set(parsed.data.furniture)] as GuidedOptions["furniture"],
-    exclude: [...new Set(parsed.data.exclude)] as GuidedOptions["exclude"],
-    toys: [...new Set(parsed.data.toys)] as GuidedOptions["toys"],
-    narratorId: parsed.data.narratorId ?? null,
-  };
+async function assembleSession(
+  tx: Tx,
+  viewer: Viewer,
+  options: GuidedOptions,
+  freeTrial: boolean,
+): Promise<GuidedSession> {
+  const catalog = await loadGuidedCatalog(tx);
+  const narrators = await loadGuidedNarrators(tx);
+  const plan = buildGuidedPlan(catalog, options, seededRandom(Math.floor(Math.random() * 2 ** 31)));
+  if (!plan.segments.some((s) => s.kind === "ato" || s.kind === "aquecimento")) {
+    return abort("no_content", "Ainda não há atos prontos para essas escolhas. Tente outros móveis ou restrições.");
+  }
+  const narratorRow = narrators.find((n) => n.id === options.narratorId) ?? narrators[0] ?? null;
 
-  let loaded;
+  let sessionId: string;
   try {
-    loaded = await withViewer(viewer.id, async (tx) => {
-      const { rows } = await tx.execute<{ ok: boolean }>(sql`select public.can_use_guided() as ok`);
-      const catalog = await loadGuidedCatalog(tx);
-      const narrators = await loadGuidedNarrators(tx);
-      return { canUse: Boolean(rows[0]?.ok), catalog, narrators };
-    });
+    const [row] = await tx
+      .insert(guided_sessions)
+      .values({
+        user_id: viewer.id,
+        options: { ...options, narratorId: narratorRow?.id ?? null },
+        planned_seconds: plan.totalSeconds,
+        free_trial: freeTrial,
+      })
+      .returning({ id: guided_sessions.id });
+    sessionId = row.id;
   } catch (e) {
-    console.error("[guided] catálogo", e);
-    return { ok: false, code: "error", error: "Não foi possível preparar a sessão. Tente de novo." };
+    // Outra aba gastou a sessão grátis no mesmo instante (índice único 23505) ou a política recusou (42501).
+    const code = pgErrorCode(e);
+    if (freeTrial && (code === "23505" || code === "42501")) return abort("guided_free_used", FREE_USED_MESSAGE);
+    throw e;
   }
 
-  const locked = !loaded.canUse;
-  const plan = buildGuidedPlan(loaded.catalog, options, Math.random, { introOnly: locked });
-  if (!locked && !plan.segments.some((s) => s.kind === "ato" || s.kind === "aquecimento")) {
-    return { ok: false, code: "no_content", error: "Ainda não há atos prontos para essas escolhas. Tente outros móveis ou restrições." };
-  }
-
-  const urls = await signGuidedMediaFor(viewer.id, planMediaPaths(plan), GUIDED_SIGNED_URL_TTL_SECONDS);
+  const urls = await signGuidedMediaIn(tx, planMediaPaths(plan), GUIDED_SIGNED_URL_TTL_SECONDS);
   const segments: GuidedSessionSegment[] = plan.segments.map((s) => ({
     kind: s.kind,
     actId: s.actId,
@@ -138,42 +171,33 @@ export async function startGuidedSession(input: GuidedSessionInput): Promise<Gui
       return [{ at: c.at, lineId: c.lineId, kind: c.kind, audioUrl, seconds: c.seconds, text: c.text, music: c.music }];
     }),
   }));
-  const skipLines: GuidedSkipLineOut[] = locked
-    ? []
-    : plan.skipLines.flatMap((l) => {
-        const audioUrl = urls.get(l.audioPath);
-        return audioUrl ? [{ lineId: l.lineId, audioUrl, seconds: l.seconds, text: l.text }] : [];
-      });
-  const skipped = { warmups: plan.skipped.warmups.length, acts: plan.skipped.acts.length, short: !locked && plan.totalSeconds < plan.targetSeconds * 0.7 };
-  if (!locked && (skipped.warmups || skipped.acts || skipped.short)) {
+  // Nada de áudio assinado nos atos/aquecimentos = falha de áudio/storage: desfaz tudo (a cota não é gasta).
+  const audible = segments.some((s) => (s.kind === "ato" || s.kind === "aquecimento") && s.cues.some((c) => c.audioUrl));
+  if (!audible) return abort("error", "Não foi possível preparar a sessão. Tente de novo.");
+
+  const skipLines: GuidedSkipLineOut[] = plan.skipLines.flatMap((l) => {
+    const audioUrl = urls.get(l.audioPath);
+    return audioUrl ? [{ lineId: l.lineId, audioUrl, seconds: l.seconds, text: l.text }] : [];
+  });
+  const skipped = { warmups: plan.skipped.warmups.length, acts: plan.skipped.acts.length, short: plan.totalSeconds < plan.targetSeconds * 0.7 };
+  if (skipped.warmups || skipped.acts || skipped.short) {
     console.warn(`[guided] sessão com conteúdo faltando: ${skipped.warmups} passos e ${skipped.acts} atos fora (${plan.skipped.warmups.concat(plan.skipped.acts).map((x) => `${x.name}:${x.reason}`).join(", ")}); ${plan.totalSeconds}s de ${plan.targetSeconds}s`);
   }
-  const musicUrl = plan.music?.audioPath ? urls.get(plan.music.audioPath) : undefined;
-  const narratorRow = loaded.narrators.find((n) => n.id === options.narratorId) ?? loaded.narrators[0] ?? null;
-
-  let sessionId: string;
-  try {
-    sessionId = await withViewer(viewer.id, async (tx) => {
-      const [row] = await tx
-        .insert(guided_sessions)
-        .values({ user_id: viewer.id, options: { ...options, narratorId: narratorRow?.id ?? null }, planned_seconds: plan.totalSeconds, locked })
-        .returning({ id: guided_sessions.id });
-      return row.id;
-    });
-  } catch (e) {
-    console.error("[guided] registro da sessão", e);
-    return { ok: false, code: "error", error: "Não foi possível iniciar a sessão. Tente de novo." };
-  }
+  const musicTracks = plan.musicTracks.flatMap((m) => {
+    const url = m.audioPath ? urls.get(m.audioPath) : undefined;
+    return url ? [{ id: m.id, title: m.title, url }] : [];
+  });
 
   return {
-    ok: true,
     sessionId,
-    locked,
+    locked: false,
+    freeTrial,
     level: plan.level,
     totalSeconds: plan.totalSeconds,
     targetSeconds: plan.targetSeconds,
     segments,
-    music: plan.music && musicUrl ? { id: plan.music.id, title: plan.music.title, url: musicUrl } : null,
+    music: musicTracks[0] ?? null,
+    musicTracks,
     skipLines,
     skipped,
     narrator: narratorRow
@@ -181,4 +205,54 @@ export async function startGuidedSession(input: GuidedSessionInput): Promise<Gui
       : null,
     expiresAt: new Date(Date.now() + GUIDED_SIGNED_URL_TTL_SECONDS * 1000).toISOString(),
   };
+}
+
+async function guardViewer(): Promise<{ ok: true; viewer: Viewer } | { ok: false; result: Extract<GuidedSessionResult, { ok: false }> }> {
+  const viewer = await getViewer();
+  if (!viewer) return { ok: false, result: { ok: false, code: "not_signed_in", error: NOT_SIGNED_IN_MESSAGE } };
+  if (!viewer.isAdult) return { ok: false, result: { ok: false, code: "not_adult", error: "Confirme sua idade para usar o Prazer Guiado." } };
+  return { ok: true, viewer };
+}
+
+function failure(e: unknown, tag: string): Extract<GuidedSessionResult, { ok: false }> {
+  if (e instanceof GuidedAbort) return e.result;
+  console.error(`[guided] ${tag}`, e);
+  return { ok: false, code: "error", error: "Não foi possível preparar a sessão. Tente de novo." };
+}
+
+/**
+ * Inicia uma sessão (login obrigatório). Entrada: as escolhas da tela (ver `GuidedSessionInput`; tudo tem padrão). Saída: o
+ * roteiro completo com URLs assinadas (TTL 3 h). Regra de acesso (decidida no banco, `guided_access()`):
+ *  - Premium/admin: ilimitado; registra uma sessão normal.
+ *  - Conta grátis com a sessão disponível: recebe a sessão COMPLETA e a cota é gasta ao iniciar (`freeTrial: true`), mas só se o
+ *    roteiro chegar assinado: erro antes disso desfaz o registro e NÃO gasta. Duas abas ao mesmo tempo: só uma ganha.
+ *  - Conta grátis que já usou: `guided_free_used` (sem conteúdo). Não existe retomada: sair ou recarregar perde a sessão.
+ * Erros: `not_signed_in`, `not_adult`, `invalid`, `guided_free_used`, `no_content`, `error`.
+ */
+export async function startGuidedSession(input: GuidedSessionInput): Promise<GuidedSessionResult> {
+  const guard = await guardViewer();
+  if (!guard.ok) return guard.result;
+  const { viewer } = guard;
+  const parsed = optionsSchema.safeParse(input ?? {});
+  if (!parsed.success) return { ok: false, code: "invalid", error: "Confira as escolhas." };
+  const options: GuidedOptions = {
+    ...parsed.data,
+    furniture: [...new Set(parsed.data.furniture)] as GuidedOptions["furniture"],
+    exclude: [...new Set(parsed.data.exclude)] as GuidedOptions["exclude"],
+    toys: [...new Set(parsed.data.toys)] as GuidedOptions["toys"],
+    narratorId: parsed.data.narratorId ?? null,
+  };
+
+  try {
+    const session = await withViewer(viewer.id, async (tx) => {
+      const { rows } = await tx.execute<{ access: string }>(sql`select public.guided_access() as access`);
+      const access = guidedAccessFromDb(rows[0]?.access);
+      if (access === "none") return abort("not_adult", "Confirme sua idade para usar o Prazer Guiado.");
+      if (access === "free_used") return abort("guided_free_used", FREE_USED_MESSAGE);
+      return assembleSession(tx, viewer, options, access === "free_available");
+    });
+    return { ok: true, ...session };
+  } catch (e) {
+    return failure(e, "início da sessão");
+  }
 }

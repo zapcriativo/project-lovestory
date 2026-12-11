@@ -21,6 +21,7 @@ const es: Messages = {
     discoverStories: "Descubrir historias",
     skipSeconds: "Retroceder {seconds} segundos",
     forwardSeconds: "Avanzar {seconds} segundos",
+    signInOrSignUp: "Entrar o crear cuenta",
   },
 
   plurals: {
@@ -79,11 +80,35 @@ const es: Messages = {
     search: "Buscar",
     guided: "Placer guiado",
     guidedShort: "Guiado",
+    signIn: "Entrar",
   },
 
   guided: {
     title: "Placer guiado",
     onlyPortuguese: "Disponible solo en portugués por ahora. Puedes usarlo igualmente.",
+    freeNotice: "Tu cuenta gratuita incluye 1 sesión completa de Placer guiado. Después, solo con Premium.",
+    freeConfirm: "Al empezar, usan tu sesión gratuita. Es única y no se puede pausar ni retomar: si salen o recargan la página durante la sesión, se pierde y la sesión gratuita se gasta. Si algo falla antes de que la sesión comience, no se gasta.",
+    freeAck: "Entendido: la sesión gratuita es única, no se puede retomar y se pierde si salgo o recargo la página.",
+    freeLeaveNote: "Sesión gratuita: si sales o recargas la página, termina y no se puede retomar.",
+    freeLeaveConfirm: "Si sales, la sesión gratuita termina y no se puede retomar. Ya se gastó.",
+    start: "Empezar",
+    startFree: "Empezar mi sesión gratuita",
+    preparing: "Preparando la sesión…",
+    usedTitle: "Ya usaste tu sesión gratuita",
+    usedBody: "La cuenta gratuita incluye una sesión completa de Placer guiado, y ya se usó. Con Premium puedes hacer todas las sesiones que quieras.",
+    premiumCta: "Conocer Premium",
+    retry: "Intentar de nuevo",
+    notSpent: "Tu sesión gratuita no se gastó.",
+    endTitle: "¿Te gustó?",
+    endBody: "Con Premium puedes hacer todas las sesiones que quieras.",
+    errors: {
+      not_signed_in: "Inicia sesión para usar Placer guiado.",
+      not_adult: "Confirma tu edad para usar Placer guiado.",
+      invalid: "Revisa las opciones e inténtalo de nuevo.",
+      guided_free_used: "Ya usaste tu sesión gratuita de Placer guiado. Suscríbete a Premium para continuar.",
+      no_content: "Todavía no hay contenido listo para estas opciones. Cambia algo e inténtalo de nuevo.",
+      error: "No pudimos preparar la sesión ahora. Inténtalo de nuevo.",
+    },
   },
 
   accountMenu: {
@@ -103,20 +128,18 @@ const es: Messages = {
     terms: "Términos y privacidad",
   },
 
-  landing: {
-    kicker: "HISTORIAS PARA MAYORES DE 18",
-    title: "Historias para leer <em>entre líneas</em>.",
-    subtitle: "Romance, deseo y encuentros improbables, para leer de una vez o escuchar con la luz apagada.",
-    createFree: "Crear cuenta gratis",
-    signupsSoonButton: "Registros próximamente",
-    haveAccount: "Ya tengo cuenta",
-    signupsSoonNote: "Pronto se abrirán nuevos registros.",
-    point1Title: "Historias completas, para leer o escuchar",
-    point1Text: "Relatos completos, desde unos pocos minutos hasta una noche entera, con narración y una voz para cada personaje.",
-    point2Title: "Empieza gratis",
-    point2Text: "Con la cuenta gratuita lees el comienzo de todas las historias, algunas completas y con narración y, cada mes, una más.",
-    point3Title: "Premium lo abre todo",
-    point3Text: "La suscripción mensual desbloquea todo el catálogo, texto y audio. ¿Cancelaste? Tu progreso queda guardado.",
+  home: {
+    metaTitle: "Entrelinhas: historias eróticas para leer y escuchar",
+    metaDescription: "Historias eróticas completas para mayores de 18 años. Lee gratis el comienzo de todas y escucha con narración las marcadas como Gratis.",
+    title: "Historias para leer y escuchar entre líneas",
+    subtitle: "Romance, deseo y encuentros improbables, para leer de una vez o escuchar con la luz apagada. Empieza gratis, sin necesidad de cuenta.",
+  },
+
+  authModal: {
+    aria: "Iniciar sesión o crear cuenta",
+    tabs: "Iniciar sesión o crear cuenta",
+    tabSignIn: "Entrar",
+    tabSignUp: "Crear cuenta",
   },
 
   auth: {
@@ -151,6 +174,8 @@ const es: Messages = {
     text: "Entrelinhas publica ficción con contenido sexual y es exclusivo para personas de 18 años o más. Al continuar, confirmas que eres mayor de edad.",
     confirm: "Tengo 18 años o más",
     leave: "Salir",
+    proceed: "Continuar",
+    cancel: "Cancelar",
   },
 
   offline: {
@@ -252,6 +277,7 @@ const es: Messages = {
 
   story: {
     about: "Sobre la historia",
+    sentBy: "Enviado por {name}",
     withNarration: "con narración",
     signedOutPrompt: "Para leer, confirma que tienes 18 años o más.",
     confirmAge: "Confirmar edad",
@@ -310,6 +336,9 @@ const es: Messages = {
     nextPart: "Siguiente parte de la serie · Parte {part}",
     moreWith: "Más con {name}",
     discoverMore: "Descubrir más historias",
+    loginTitle: "Entra para seguir leyendo",
+    loginBody: "Crea una cuenta gratis o entra para guardar tu progreso y ver cómo continuar <em>{title}</em>.",
+    loginNote: "Es rápido y vuelves a este mismo punto.",
   },
 
   library: {

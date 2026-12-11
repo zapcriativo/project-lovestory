@@ -23,6 +23,8 @@ export type StoryFormValues = {
   tagIds: string[];
   categoryIds: string[];
   cast: { characterId: string; role: "protagonist" | "supporting" }[];
+  /** Só no conto anônimo: assinatura (nome/cidade), ponto de vista e quem narra (informativos, exceto a assinatura). */
+  anonymous?: { signatureName: string; signatureCity: string; pointOfView: "third" | "first"; narratorName: string | null };
 };
 
 export type CategoryOption = { id: string; name: string; published: boolean };
@@ -83,6 +85,19 @@ export function StoryForm({
         <Field label="Slug (URL)" name="slug" defaultValue={values.slug} required pattern="[a-z0-9]+(-[a-z0-9]+)*" />
       </div>
       <Field label="Chamada curta" name="tagline" defaultValue={values.tagline} maxLength={200} />
+      {values.anonymous && (
+        <fieldset className="space-y-3 rounded-xl border border-line/60 bg-plum/40 p-4">
+          <legend className="px-1 text-sm font-medium text-cream">Conto anônimo enviado</legend>
+          <div className="grid gap-4 md:grid-cols-2">
+            <Field label="Assinatura (nome)" name="signature_name" defaultValue={values.anonymous.signatureName} maxLength={60} />
+            <Field label="Cidade" name="signature_city" defaultValue={values.anonymous.signatureCity} maxLength={60} />
+          </div>
+          <p className="text-xs text-muted">
+            Ponto de vista: {values.anonymous.pointOfView === "first" ? "primeira pessoa" : "terceira pessoa"}
+            {values.anonymous.narratorName ? ` · Narra: ${values.anonymous.narratorName}` : ""}
+          </p>
+        </fieldset>
+      )}
       <label className="block space-y-1.5">
         <span className="text-sm font-medium text-cream">Sinopse</span>
         <textarea

@@ -18,6 +18,7 @@ export default async function GuidedAdminPage() {
     imageUrl: a.imageUrl,
     levels: a.levels,
   });
+  const of = (phase: (typeof o.acts)[number]["phase"]) => o.acts.filter((a) => a.phase === phase).map(toItem);
   return (
     <div className="space-y-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -37,14 +38,23 @@ export default async function GuidedAdminPage() {
         <h2 id="warm-title" className="font-serif text-2xl text-cream">
           Aquecimento
         </h2>
-        <ActList items={o.acts.filter((a) => a.phase === "aquecimento").map(toItem)} others={o.acts.filter((a) => a.phase !== "aquecimento").map(toItem)} phase="aquecimento" />
+        <ActList items={of("aquecimento")} before={[]} after={[...of("ato"), ...of("final")]} />
       </section>
 
       <section aria-labelledby="acts-title" className="space-y-3">
         <h2 id="acts-title" className="font-serif text-2xl text-cream">
           Atos
         </h2>
-        <ActList items={o.acts.filter((a) => a.phase === "ato").map(toItem)} others={o.acts.filter((a) => a.phase !== "ato").map(toItem)} phase="ato" />
+        <p className="max-w-2xl text-sm text-muted">Na sessão a ordem é por categoria: exibição, masturbação mútua, sexo oral, posições e anal (depois do aquecimento e antes do final). O tempo de cada ato diminui nas sessões curtas.</p>
+        <ActList items={of("ato")} before={of("aquecimento")} after={of("final")} />
+      </section>
+
+      <section aria-labelledby="final-title" className="space-y-3">
+        <h2 id="final-title" className="font-serif text-2xl text-cream">
+          Finais
+        </h2>
+        <p className="max-w-2xl text-sm text-muted">A sessão termina sempre em um destes (sorteado entre os publicados que a pessoa não recusou). Têm imagem, instruções e incentivos como os atos.</p>
+        <ActList items={of("final")} before={[...of("aquecimento"), ...of("ato")]} after={[]} />
       </section>
 
       <PoolSummary pool={o.pool} />

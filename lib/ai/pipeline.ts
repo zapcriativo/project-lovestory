@@ -120,6 +120,7 @@ import { matchAvatarPaths, MAX_CAST_STORIES, nextFreeSlug, reconcileCast, slugif
 import { actForImage, actForPose, defaultActs, MAX_ACTS, normalizeActs, preferredPosesForImages, posesForActs } from "@/lib/ai/acts";
 import { drawActReferenceImage, loadActReferencePaths } from "@/lib/ai/act-reference-files";
 import { buildSceneLook, cleanLookField } from "@/lib/ai/scene-look";
+import { resolveNarrator, resolveSignature } from "@/lib/ai/pov";
 import {
   ambientPlanPrompt,
   ambientPlanSchema,
@@ -129,6 +130,7 @@ import {
   intimateSceneSchema,
   listenMomentsPrompt,
   listenMomentsSchema,
+  isFirstPerson,
   partPrompt,
   partSchema,
   sceneImagePrompt,
@@ -204,13 +206,49 @@ export function translationStepKinds(languages: readonly string[], o: { text: bo
   ];
 }
 
+/**
+ * Ponto de vista da história (colunas de `stories`), para os jobs derivados (renarrar, traduzir, ambiente, música, mais
+ * imagens) não o perderem. 3ª pessoa/história: nada a acrescentar (os settings ficam como sempre foram).
+ */
+async function storyPovSettings(tx: Tx, storyId: string): Promise<Pick<GenerationSettings, "pointOfView" | "format" | "narratorId">> {
+  const [row] = await tx
+    .select({ point_of_view: stories.point_of_view, format: stories.format, narrator_character_id: stories.narrator_character_id })
+    .from(stories)
+    .where(eq(stories.id, storyId))
+    .limit(1);
+  if (!row || (row.point_of_view !== "first" && row.format !== "anonymous")) return {};
+  return {
+    pointOfView: "first",
+    ...(row.format === "anonymous" ? { format: "anonymous" as const } : {}),
+    ...(row.narrator_character_id ? { narratorId: row.narrator_character_id } : {}),
+  };
+}
+
+/** Nome de quem narra em 1ª pessoa (a personagem gravada na história; senão a da bíblia), ou undefined em 3ª pessoa. */
+async function narratorNameOf(db: DbRunner, storyId: string, settings: Pick<GenerationSettings, "pointOfView" | "format">, bible?: Pick<Bible, "narrator"> | null): Promise<string | undefined> {
+  if (!isFirstPerson(settings)) return undefined;
+  const [row] = await db((tx) =>
+    tx.select({ name: characters.name }).from(stories).innerJoin(characters, eq(characters.id, stories.narrator_character_id)).where(eq(stories.id, storyId)).limit(1),
+  );
+  return row?.name || bible?.narrator?.trim() || undefined;
+}
+
 export async function createGenerationJob(input: { theme: string; context: string; settings: GenerationSettings; userId: string }) {
   const settings0 = input.settings;
   const db = viewerDb(input.userId);
   // Geração completa (não só de mídia): os atos/posições da cena íntima entram no job. Sem escolha: padrão sorteado
   // (4 atos, o 1º sempre sexo oral); a lista fica gravada para a retomada e a página do job mostrarem os mesmos atos.
   const fullGeneration = !settings0.narrationOnly && !settings0.ambientOnly && !settings0.musicOnly && !settings0.listenImagesOnly;
-  const settings: GenerationSettings = fullGeneration ? { ...settings0, acts: settings0.acts?.length ? normalizeActs(settings0.acts) : defaultActs() } : settings0;
+  const settings1: GenerationSettings = fullGeneration ? { ...settings0, acts: settings0.acts?.length ? normalizeActs(settings0.acts) : defaultActs() } : settings0;
+  // Conto anônimo é sempre em 1ª pessoa; "quem narra" só vale em 1ª pessoa.
+  const first = settings1.format === "anonymous" || settings1.pointOfView === "first";
+  const { narratorId: narratorId0, ...settingsRest } = settings1;
+  const settings: GenerationSettings = {
+    ...settingsRest,
+    pointOfView: first ? "first" : "third",
+    format: settings1.format === "anonymous" ? "anonymous" : "story",
+    ...(first && narratorId0 ? { narratorId: narratorId0 } : {}),
+  };
 
   const steps = generationStepKinds(settings);
 
@@ -224,6 +262,9 @@ export async function createGenerationJob(input: { theme: string; context: strin
         status: "draft",
         target_minutes: settings.targetMinutes,
         original_language: settings.language || "pt-BR",
+        point_of_view: settings.pointOfView ?? "third",
+        format: settings.format ?? "story",
+        narrator_character_id: settings.narratorId ?? null,
       })
       .returning({ id: stories.id });
 
@@ -294,6 +335,7 @@ export async function createNarrationJob(input: { storyId: string; userId: strin
       ambient: false,
       textModel: previous.textModel || veniceModels.text(),
       narrationOnly: true,
+      ...(await storyPovSettings(tx, input.storyId)),
     };
 
     const [job] = await tx
@@ -363,6 +405,7 @@ export async function createTranslationJob(input: { storyId: string; userId: str
       translateTo: languages,
       translateNarration: narration,
       translationOnly: true,
+      ...(await storyPovSettings(tx, input.storyId)),
     };
     const [job] = await tx
       .insert(generation_jobs)
@@ -474,6 +517,7 @@ export async function createMusicJob(input: { storyId: string; userId: string })
       ambient: true,
       musicOnly: true,
       textModel: textModel || veniceModels.text(),
+      ...(await storyPovSettings(tx, input.storyId)),
     };
     const [job] = await tx
       .insert(generation_jobs)
@@ -523,6 +567,7 @@ export async function createAmbientJob(input: { storyId: string; userId: string 
       ambientOnly: true,
       ambientPrompt,
       ...(textModel ? { textModel } : {}),
+      ...(await storyPovSettings(tx, input.storyId)),
     };
     const [job] = await tx
       .insert(generation_jobs)
@@ -797,10 +842,24 @@ async function runBible(db: DbRunner, job: Job, settings: GenerationSettings, st
   const { assignments, characters: bibleCharacters } = reconcileCast(bible.characters ?? [], cast);
   bible.characters = bibleCharacters;
 
+  // Ponto de vista: em 1ª pessoa precisa haver quem narra (a escolhida no formulário ou a que a IA indicou, sempre uma
+  // personagem da bíblia); no conto anônimo, a assinatura (nome fictício + cidade). Em 3ª pessoa os campos ficam vazios.
+  const firstPerson = isFirstPerson(settings);
+  if (firstPerson) {
+    const forced = settings.narratorId ? cast.find((c) => c.id === settings.narratorId)?.name : undefined;
+    if (settings.narratorId && !forced) throw new Error("A personagem escolhida para narrar não está no elenco; gere novamente.");
+    bible.narrator = resolveNarrator(bible.characters, bible.narrator, forced);
+    bible.signature = settings.format === "anonymous" ? resolveSignature(bible.signature, bible.setting) : { name: "", city: "" };
+  } else {
+    bible.narrator = "";
+    bible.signature = { name: "", city: "" };
+  }
+
   // Gravação: uma transação só (história, tags, elenco novo, vínculos, vozes e bíblia). Falhou no meio, nada
   // fica pela metade (antes, uma nova tentativa duplicava as personagens criadas).
   const fresh = assignments.filter((a) => a.type === "new");
   const newCharacterIds: string[] = [];
+  const idByName = new Map<string, string>();
   await db(async (tx) => {
     // Slug único a partir do título.
     const base = slugify(bible.title, "historia");
@@ -845,6 +904,7 @@ async function runBible(db: DbRunner, job: Job, settings: GenerationSettings, st
     for (const a of assignments) {
       if (a.type === "existing") {
         links.push({ story_id: storyId, character_id: a.character.id, role: a.role });
+        idByName.set(a.character.name, a.character.id);
         continue;
       }
       const characterSlug = nextFreeSlug(slugify(a.character.name, "personagem"), takenSlugs);
@@ -862,12 +922,25 @@ async function runBible(db: DbRunner, job: Job, settings: GenerationSettings, st
         })
         .returning({ id: characters.id });
       newCharacterIds.push(created.id);
+      idByName.set(a.character.name, created.id);
       links.push({ story_id: storyId, character_id: created.id, role: a.role });
     }
     await tx.delete(story_characters).where(eq(story_characters.story_id, storyId));
     if (links.length) await tx.insert(story_characters).values(links);
 
     // Vozes da narração: sugere (e grava) para quem ainda não tem, para o admin poder trocar na revisão.
+    // Quem narra e a assinatura ficam na história (os jobs derivados leem daqui); a assinatura NÃO entra no texto.
+    const narratorCharacterId = firstPerson ? (idByName.get(bible.narrator ?? "") ?? null) : null;
+    await tx
+      .update(stories)
+      .set({
+        point_of_view: firstPerson ? "first" : "third",
+        format: settings.format === "anonymous" ? "anonymous" : "story",
+        narrator_character_id: narratorCharacterId,
+        signature_name: settings.format === "anonymous" ? bible.signature?.name || null : null,
+        signature_city: settings.format === "anonymous" ? bible.signature?.city || null : null,
+      })
+      .where(eq(stories.id, storyId));
     if (settings.narration && isMultiVoiceModel(veniceModels.tts())) await ensureStoryVoices(tx, storyId, veniceModels.tts());
 
     await tx.insert(story_contents).values({ story_id: storyId }).onConflictDoNothing({ target: story_contents.story_id });
@@ -1017,7 +1090,8 @@ async function runSceneImage(db: DbRunner, job: Job, bible: Bible, settings: Gen
   let generated: Awaited<ReturnType<typeof generateSceneImage>>;
   try {
     // Quem aparece, a roupa e o lugar/hora vêm da passagem (a parte do texto): sem o que a IA disse, os nomes citados no trecho.
-    const look = buildSceneLook({ characters: draft?.image_cast, outfit: draft?.image_outfit, place: draft?.image_place, props: draft?.image_props, mood_light: draft?.image_mood_light }, bible.characters, draft?.body ?? "");
+    const narrator = await narratorNameOf(db, storyId, settings, bible);
+    const look = buildSceneLook({ characters: draft?.image_cast, outfit: draft?.image_outfit, place: draft?.image_place, props: draft?.image_props, mood_light: draft?.image_mood_light }, bible.characters, draft?.body ?? "", narrator);
     // Imagem de cena nº 0 da história: enquadramento sorteado (as do modo ouvir seguem a partir do 1).
     generated = await generateSceneImage(sceneImagePrompt(scene, bible, "wide", { ...look, shot: compositionFor(0, "scene", storySeed(storyId)) }), { aspect: "16:9" });
   } catch (e) {
@@ -1074,8 +1148,10 @@ async function runIntimateScene(db: DbRunner, bible: Bible, settings: Generation
   if (!paragraphs.length) throw new Error("A história ainda não tem texto para analisar.");
 
   const clip = (t: string) => (t.length > INTIMATE_PARAGRAPH_CLIP ? t.slice(0, INTIMATE_PARAGRAPH_CLIP) + "…" : t);
+  const narrator = await narratorNameOf(db, storyId, settings, bible);
   const { content: answer, costUsd } = await chat(
     intimateScenePrompt({
+      narrator,
       paragraphs: paragraphs.map(clip),
       characters: bible.characters.map((c) => ({ name: c.name, age: c.age, visual: c.visual })),
       setting: bible.setting,
@@ -1092,6 +1168,7 @@ async function runIntimateScene(db: DbRunner, bible: Bible, settings: Generation
     bible.characters.map((c) => c.name),
     settings.intensity,
     settings.acts ?? [],
+    narrator,
   );
   return { result: scene, costUsd };
 }
@@ -1419,7 +1496,7 @@ async function mapLimited<T, R>(items: T[], limit: number, fn: (item: T, index: 
 }
 
 /** Pede à IA o falante das falas ambíguas. Falha ou resposta estranha: fica o que as heurísticas decidiram. */
-async function resolveAmbiguousSpeakers(segments: NarrationSegment[], names: string[], model?: string): Promise<number> {
+async function resolveAmbiguousSpeakers(segments: NarrationSegment[], names: string[], model?: string, narrator?: string): Promise<number> {
   const ambiguous = segments.filter((s) => s.ambiguous).slice(0, MAX_AMBIGUOUS_LINES);
   if (!ambiguous.length || names.length < 2) return 0;
   const clip = (t: string, n: number) => (t.length > n ? t.slice(0, n) + "…" : t);
@@ -1430,7 +1507,7 @@ async function resolveAmbiguousSpeakers(segments: NarrationSegment[], names: str
     after: clip(segments[s.id + 1]?.text ?? "", 220),
   }));
   try {
-    const { content, costUsd } = await chat(speakerPrompt(items, names), {
+    const { content, costUsd } = await chat(speakerPrompt(items, names, narrator), {
       jsonSchema: speakerSchema,
       maxTokens: 2000,
       temperature: 0,
@@ -1484,8 +1561,14 @@ async function planStoryNarration(db: DbRunner, storyId: string, opts: { intensi
   const model = veniceModels.tts();
   // Leituras (e as vozes sugeridas, que são gravadas) numa transação curta; a IA que resolve falantes ambíguos roda depois.
   // `language` (tradução): o plano segue o texto ORIGINAL (cena, efeitos e falantes por índice de parágrafo) e fala o traduzido.
-  const { originalBody, body, originalLanguage, ttsLanguage, analysis, cast } = await db(async (tx) => {
-    const [story] = await tx.select({ original_language: stories.original_language }).from(stories).where(eq(stories.id, storyId)).limit(1);
+  const { originalBody, body, originalLanguage, ttsLanguage, analysis, cast, narratorName } = await db(async (tx) => {
+    const [story] = await tx.select({ original_language: stories.original_language, point_of_view: stories.point_of_view }).from(stories).where(eq(stories.id, storyId)).limit(1);
+    // 1ª pessoa: o "eu" do texto é a narradora (a personagem gravada na história).
+    const [narratorRow] =
+      story?.point_of_view === "first"
+        ? await tx.select({ name: characters.name }).from(stories).innerJoin(characters, eq(characters.id, stories.narrator_character_id)).where(eq(stories.id, storyId)).limit(1)
+        : [];
+    const narratorName = narratorRow?.name;
     const originalLanguage = story?.original_language || "pt-BR";
     const target = opts.language ?? originalLanguage;
     const [lang] = await tx.select({ tts_language: languagesTable.tts_language }).from(languagesTable).where(eq(languagesTable.code, target)).limit(1);
@@ -1501,10 +1584,10 @@ async function planStoryNarration(db: DbRunner, storyId: string, opts: { intensi
       body = translated?.body ?? "";
     }
     const ttsLanguage = lang?.tts_language || target;
-    if (!plainTextForNarration(body) || !plainTextForNarration(originalBody)) return { originalBody, body, originalLanguage, ttsLanguage, analysis: null, cast: null };
+    if (!plainTextForNarration(body) || !plainTextForNarration(originalBody)) return { originalBody, body, originalLanguage, ttsLanguage, analysis: null, cast: null, narratorName };
     const analysis = await latestIntimateScene(tx, storyId);
     const cast = isMultiVoiceModel(model) ? await ensureStoryVoices(tx, storyId, model) : null;
-    return { originalBody, body, originalLanguage, ttsLanguage, analysis, cast };
+    return { originalBody, body, originalLanguage, ttsLanguage, analysis, cast, narratorName };
   });
   const text = plainTextForNarration(body);
   if (!text) throw new Error(opts.language ? "O texto traduzido ainda não existe. Traduza o texto antes de narrar." : "A história ainda não tem texto para narrar.");
@@ -1525,8 +1608,8 @@ async function planStoryNarration(db: DbRunner, storyId: string, opts: { intensi
     return { model, requests, llmCost: 0, voices: [veniceModels.ttsVoice()], ambiguousLeft: 0, effects: 0, format: "mp3" as const, scene: null, ttsLanguage };
   }
   const people = cast.members.map((m) => ({ name: m.name, gender: m.gender }));
-  const originalSegments = segmentForNarration(originalBody, people, originalLanguage);
-  const llmCost = await resolveAmbiguousSpeakers(originalSegments, people.map((p) => p.name), opts.textModel);
+  const originalSegments = segmentForNarration(originalBody, people, originalLanguage, { narratorName });
+  const llmCost = await resolveAmbiguousSpeakers(originalSegments, people.map((p) => p.name), opts.textModel, narratorName);
   const segments = opts.language ? segmentTranslationByParagraph(body, originalSegments, people, opts.language) : originalSegments;
   const voices = new Map(cast.members.map((m) => [m.name, m.voice]));
   const pauses = pauseStyleFor(model);
@@ -1843,6 +1926,7 @@ async function runTranslateText(db: DbRunner, settings: GenerationSettings, stor
         chunk: [progress.chunksDone + 1, ranges.length],
         previousTail: progress.translated.slice(-2).join("\n\n") || undefined,
         model: settings.textModel,
+        firstPerson: isFirstPerson(settings),
       });
       cost += done.costUsd;
       progress.translated.push(...done.paragraphs);
@@ -1897,6 +1981,7 @@ async function runTranslateMeta(db: DbRunner, settings: GenerationSettings, stor
     to,
     context: "Título, chamada, sinopse e descrição da capa de uma história erótica para adultos.",
     model: settings.textModel,
+    firstPerson: isFirstPerson(settings),
   });
   await db((tx) =>
     tx
@@ -2107,6 +2192,7 @@ export async function createListenImagesJob(input: { storyId: string; userId: st
       ambient: false,
       listenImagesOnly: true,
       textModel: info.textModel || veniceModels.text(),
+      ...(await storyPovSettings(tx, input.storyId)),
     };
     const [job] = await tx
       .insert(generation_jobs)
@@ -2392,6 +2478,7 @@ async function runListenImages(db: DbRunner, job: Job, bible: Bible | null, sett
     if (!info.hasText) throw new Error("A história ainda não tem texto.");
     if (info.needed <= 0 || !cast) return { result: { skipped: `Já há imagens suficientes: ${listenTotalsText(info)}, meta ${info.target}.`, inText: info.inText, listen: info.listen } };
     const { characters: people, setting } = cast;
+    const narrator = await narratorNameOf(db, storyId, settings, bible);
     const intensity = settings.intensity ?? info.intensity;
     const clip = (t: string) => (t.length > INTIMATE_PARAGRAPH_CLIP ? t.slice(0, INTIMATE_PARAGRAPH_CLIP) + "…" : t);
     // Posições já usadas nas imagens íntimas da cena principal (as do modo ouvir saem diferentes delas).
@@ -2401,6 +2488,7 @@ async function runListenImages(db: DbRunner, job: Job, bible: Bible | null, sett
     const participants = sceneRow?.participants?.length ?? 0;
     const { content: answer, costUsd } = await chat(
       listenMomentsPrompt({
+        narrator,
         paragraphs: info.paragraphs.map(clip),
         characters: people,
         setting,
@@ -2449,6 +2537,7 @@ async function runListenImages(db: DbRunner, job: Job, bible: Bible | null, sett
 
   const { cast, sceneRow } = await db(async (tx) => ({ cast: await listenCast(tx, bible, storyId), sceneRow: await latestIntimateScene(tx, storyId) }));
   const { characters: castPeople, setting, palette } = cast;
+  const narrator = await narratorNameOf(db, storyId, settings, bible);
   const people = castPeople.filter((c) => !sceneRow?.participants?.length || sceneRow.participants.includes(c.name));
   const subjects = (people.length ? people : castPeople).map((c) => ({ name: c.name, age: c.age, visual: c.visual }));
   const generated = { ...progress.generated };
@@ -2502,7 +2591,7 @@ async function runListenImages(db: DbRunner, job: Job, bible: Bible | null, sett
           } else {
             // Quem aparece, a roupa e o lugar/hora vêm da passagem do texto (momento da IA + trecho ao redor).
             const passage = storyParas.slice(Math.max(0, moment.paragraph - 1), moment.paragraph + 2).join("\n");
-            const look = buildSceneLook({ characters: moment.characters, outfit: moment.outfit, place: moment.place, props: moment.props, mood_light: moment.mood }, castPeople, passage);
+            const look = buildSceneLook({ characters: moment.characters, outfit: moment.outfit, place: moment.place, props: moment.props, mood_light: moment.mood }, castPeople, passage, narrator);
             const prompt = sceneImagePrompt(
               `${sanitizeIntimateScene(moment.prompt)}${moment.converted ? ", both fully clothed in outfits that fit the place and time, tender and romantic, no nudity" : ""}`,
               { characters: castPeople, setting, art_direction: palette },

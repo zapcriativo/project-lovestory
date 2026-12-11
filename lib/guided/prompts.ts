@@ -3,7 +3,7 @@
 // lib/ai/prompts.ts), repetidas aqui sem mudança; as regras próprias do guiado só somam restrições.
 
 import { ACTS_CONSENT, SAFETY_RULES } from "@/lib/ai/prompts";
-import { GUIDED_LINE_COUNTS, GUIDED_POOL_KINDS, GUIDED_TOYS, toyLabel, type GuidedLevel, type GuidedLineKind, type GuidedPoolKind } from "@/lib/guided/options";
+import { GUIDED_LINE_COUNTS, GUIDED_POOL_KINDS, GUIDED_TOYS, toyLabel, type GuidedLevel, type GuidedLineKind, type GuidedPhase, type GuidedPoolKind } from "@/lib/guided/options";
 import { parseSilenceSeconds, silenceTag, stripMusicTags } from "@/lib/guided/tags";
 
 /** Marcas de voz/som aceitas no texto das falas, mais as de música (que dividem a fala em partes; ver lib/guided/tags.ts). */
@@ -106,7 +106,8 @@ export const GUIDED_VARIETY = `Variedade OBRIGATÓRIA dentro do lote: nenhuma fa
 export const GUIDED_SAFETY = `Regras do Prazer Guiado (somam às obrigatórias, nunca as substituem):
 - O casal que ouve é de dois adultos que escolheram juntos esta experiência. Trate os dois como adultos; nunca mencione idade jovem, escola, uniforme ou qualquer coisa que lembre menores.
 - Consentimento e cuidado o tempo todo: convide, não obrigue; lembre de vez em quando que podem ir mais devagar, trocar ou parar quando quiserem. Nada de dor, sufocamento/asfixia, tapas fortes, humilhação, coerção ou álcool/drogas.
-- Anal só com muito lubrificante, calma, e quando ela quiser e pedir; ele avança só com o sim dela.
+- Bater só existe no brinquedo "chicote / palmada" (quando o casal o escolheu): palmadas ou chicotadas LEVES, de brincadeira, com a força combinada antes, aos poucos, com olhar e pergunta, parando na hora se um pedir. Nunca para machucar: sem dor como objetivo, sem marcas, sem humilhação de verdade, sem amarrar nem prender. Fora desse brinquedo, nada de bater.
+- Anal e estímulo no ânus (dele ou dela) só com muito lubrificante, calma e o sim de quem recebe; quem faz avança só quando o outro pedir, e para quando ele ou ela quiser. Unha curta e limpeza são bem-vindas, dita uma vez, sem sermão.
 - Segurança física: no chuveiro, pé firme e cuidado com o piso; brinquedos só os que o casal tem, limpos e no uso normal.
 - Não cite pessoas reais ou famosas, marcas, nem nomes do casal.`;
 
@@ -114,11 +115,18 @@ const SYSTEM = [GUIDED_VOICE, SAFETY_RULES, ACTS_CONSENT, GUIDED_SAFETY].join("\
 
 export type GuidedActPromptInput = {
   name: string;
-  phase: "aquecimento" | "ato";
+  phase: GuidedPhase;
   description: string;
   /** Brinquedos que combinam (rótulos entram no prompt só como contexto). */
   toys?: readonly string[];
 };
+
+/**
+ * Só no ato final: a sessão termina nele, então não há despedida geral depois. As falas levam ao clímax, ao ápice e ao
+ * relaxamento logo depois, sem encerrar a sessão nem se despedir (o fim vem do próprio ato).
+ */
+export const GUIDED_FINALE_RULES = `
+Este é o ATO FINAL da sessão: o clímax acontece aqui. A instrução posiciona os dois e já conduz a tensão até o ápice. Os incentivos acompanham a subida (cada vez mais perto, segura, deixa chegar), o ápice em si (a narradora vibra junto, sem exagero) e o relaxamento logo depois (o corpo mole, o fôlego voltando, um carinho, um beijo). Cuide do consentimento: quem faz avisa e quem recebe quer. NÃO se despeça, NÃO encerre a sessão, NÃO agradeça nem diga "fim", "terminamos" ou "até a próxima": o ato termina por si só.`;
 
 type JsonSchema = { name: string; schema: object };
 
@@ -129,17 +137,26 @@ export type GuidedLinesPrompt = {
   jsonSchema: JsonSchema;
 };
 
-type PoolCounts = { intro: number; transicao: number; final: number; brinquedo: number; continuar: number; pular: number };
+/**
+ * Os dois chicotes ("chicote_ele_nela": ele bate nela; "chicote_ela_nele": ela bate nele) têm falas próprias. O sentido
+ * vem do id e do rótulo; esta regra mantém o clima: brincadeira consensual, leve e combinada (as SAFETY_RULES e o
+ * GUIDED_SAFETY continuam valendo por inteiro).
+ */
+export const CHICOTE_RULES = ` Para "chicote_ele_nela" quem bate é ELE, nela; para "chicote_ela_nele" quem bate é ELA, nele: a fala nunca troca o sentido. Chicote/palmada é brincadeira consensual e de intensidade moderada: palmadas e chicotadas LEVES, combinadas antes ("só de leve, tá?"), aos poucos, com olhar e pergunta ("assim está bom?", "mais devagar?"), e para na hora se um pedir. Sem dor como objetivo, sem humilhação de verdade, sem marcas nem ferimento, sem amarrar nem prender.`;
+
+type PoolCounts = { intro: number; transicao: number; brinquedo: number; continuar: number; pular: number };
 
 /** Falas de UM ato (ou passo de aquecimento) num nível: instruções + incentivos. */
 export function buildGuidedActLinesPrompt(input: { act: GuidedActPromptInput; level: GuidedLevel; counts?: { instrucao: number; incentivo: number } }): GuidedLinesPrompt {
   const counts = input.counts ?? GUIDED_LINE_COUNTS.act;
   const { act } = input;
   const warmup = act.phase === "aquecimento";
-  const user = `Escreva as falas da narradora do Prazer Guiado para este ${warmup ? "passo do aquecimento" : "ato"}.
-${warmup ? "Passo do aquecimento" : "Ato"}: ${act.name}
+  const finale = act.phase === "final";
+  const user = `Escreva as falas da narradora do Prazer Guiado para este ${warmup ? "passo do aquecimento" : finale ? "ato final" : "ato"}.
+${warmup ? "Passo do aquecimento" : finale ? "Ato final" : "Ato"}: ${act.name}
 O que acontece (escrito por nós; siga a posição e o clima): ${act.description || act.name}
 ${warmup ? "No aquecimento o casal ainda está se despindo: não antecipe o sexo, foque no passo." : ""}
+Se a descrição trouxer marcações "Nível 1:" e "Nível 2:", siga SÓ a do nível pedido abaixo.${finale ? GUIDED_FINALE_RULES : ""}
 
 ${GUIDED_LEVEL_STYLE[input.level]}
 ${GUIDED_LEVEL_SOUNDS[input.level]}
@@ -149,8 +166,8 @@ ${examplesBlock("instrucao", "instrução")}
 ${examplesBlock("incentivo", "incentivo")}
 
 Devolva JSON com:
-- "instructions": EXATAMENTE ${counts.instrucao} versões diferentes da instrução de abertura (2 a 4 frases, até ${GUIDED_MAX_CHARS.instrucao} caracteres): explica como se posicionar e o que fazer, com a narradora presente comentando o que vê e sente. Só UMA delas toca por sessão.
-- "encouragements": EXATAMENTE ${counts.incentivo} incentivos curtos e diferentes entre si (1 ou 2 frases, até ${GUIDED_MAX_CHARS.incentivo} caracteres), ditos no meio do ${warmup ? "passo" : "ato"}: ritmo, respiração, olhar, ajustar o movimento, elogio de quem está assistindo.
+- "instructions": EXATAMENTE ${counts.instrucao} versões diferentes da instrução de abertura (2 a 4 frases, até ${GUIDED_MAX_CHARS.instrucao} caracteres): explica como se posicionar e o que fazer${finale ? ", conduzindo os dois até o clímax" : ""}, com a narradora presente comentando o que vê e sente. Só UMA delas toca por sessão.
+- "encouragements": EXATAMENTE ${counts.incentivo} incentivos curtos e diferentes entre si (1 ou 2 frases, até ${GUIDED_MAX_CHARS.incentivo} caracteres), ditos no meio do ${warmup ? "passo" : "ato"}: ${finale ? "a tensão subindo, o ritmo, a respiração, deixar chegar, e depois do ápice o corpo relaxando, o fôlego voltando, o carinho" : "ritmo, respiração, olhar, ajustar o movimento, elogio de quem está assistindo"}.
 
 ${GUIDED_VARIETY}`;
   return {
@@ -171,7 +188,7 @@ ${GUIDED_VARIETY}`;
 }
 
 /**
- * Falas do banco geral num nível: introduções, transições, finais, falas por brinquedo, preenchimento (`continuar`) e
+ * Falas do banco geral num nível: introduções, transições, falas por brinquedo, preenchimento (`continuar`) e
  * "pular". `kinds` limita o pedido a alguns tipos (padrão: todos).
  */
 export function buildGuidedPoolLinesPrompt(input: { level: GuidedLevel; counts?: PoolCounts; kinds?: readonly GuidedPoolKind[] }): GuidedLinesPrompt {
@@ -191,14 +208,9 @@ export function buildGuidedPoolLinesPrompt(input: { level: GuidedLevel; counts?:
       text: `"transitions": EXATAMENTE ${counts.transicao} transições curtas (1 ou 2 frases, até ${GUIDED_MAX_CHARS.transicao} caracteres) para mudar de posição sem perder o ritmo, sem citar qual vem.`,
       schema: stringArray(counts.transicao),
     },
-    final: {
-      key: "finals",
-      text: `"finals": EXATAMENTE ${counts.final} finais (2 a 4 frases, até ${GUIDED_MAX_CHARS.final} caracteres): leva os dois ao clímax no tempo deles e depois ao carinho, ao abraço e ao descanso.`,
-      schema: stringArray(counts.final),
-    },
     brinquedo: {
       key: "toys",
-      text: `"toys": para CADA brinquedo (${toys}), EXATAMENTE ${counts.brinquedo} falas (1 ou 2 frases, até ${GUIDED_MAX_CHARS.brinquedo} caracteres) convidando a usar aquele brinquedo no ato em curso, sem citar posição.`,
+      text: `"toys": para CADA brinquedo (${toys}), EXATAMENTE ${counts.brinquedo} falas (1 ou 2 frases, até ${GUIDED_MAX_CHARS.brinquedo} caracteres) convidando a usar aquele brinquedo no ato em curso, sem citar posição.${CHICOTE_RULES}`,
       schema: { type: "object", properties: toyProps, required: GUIDED_TOYS.map((t) => t.id), additionalProperties: false },
     },
     continuar: {
@@ -215,7 +227,7 @@ export function buildGuidedPoolLinesPrompt(input: { level: GuidedLevel; counts?:
   const active = GUIDED_POOL_KINDS.filter((k) => kinds.has(k));
   const examples = active
     .filter((k): k is Exclude<GuidedPoolKind, "brinquedo"> => k !== "brinquedo")
-    .map((k) => examplesBlock(k, { intro: "introdução", transicao: "transição", final: "final", continuar: "preenchimento", pular: "pular" }[k]))
+    .map((k) => examplesBlock(k, { intro: "introdução", transicao: "transição", continuar: "preenchimento", pular: "pular" }[k]))
     .join("\n\n");
   const user = `Escreva as falas GERAIS da narradora do Prazer Guiado (valem para qualquer sessão).
 
@@ -383,12 +395,11 @@ export function parseGuidedActLines(raw: unknown, level: GuidedLevel = 2): Gener
 
 /** Falas do banco geral a partir do JSON da IA (já parseado). Brinquedo desconhecido é ignorado. */
 export function parseGuidedPoolLines(raw: unknown, level: GuidedLevel = 2): GeneratedGuidedLine[] {
-  const r = (raw ?? {}) as { intros?: unknown; transitions?: unknown; finals?: unknown; toys?: Record<string, unknown>; continues?: unknown; skips?: unknown };
+  const r = (raw ?? {}) as { intros?: unknown; transitions?: unknown; toys?: Record<string, unknown>; continues?: unknown; skips?: unknown };
   const toys = r.toys && typeof r.toys === "object" ? r.toys : {};
   return dedupe([
     ...listOf(r.intros).map((t) => ({ kind: "intro" as const, toy: null, text: generated(t, "intro", level) })),
     ...listOf(r.transitions).map((t) => ({ kind: "transicao" as const, toy: null, text: generated(t, "transicao", level) })),
-    ...listOf(r.finals).map((t) => ({ kind: "final" as const, toy: null, text: generated(t, "final", level) })),
     ...GUIDED_TOYS.flatMap((toy) => listOf(toys[toy.id]).map((t) => ({ kind: "brinquedo" as const, toy: toy.id as string, text: generated(t, "brinquedo", level) }))),
     ...listOf(r.continues).map((t) => ({ kind: "continuar" as const, toy: null, text: generated(t, "continuar", level) })),
     ...listOf(r.skips).map((t) => ({ kind: "pular" as const, toy: null, text: generated(t, "pular", level) })),

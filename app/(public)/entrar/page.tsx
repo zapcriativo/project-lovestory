@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { getT } from "@/lib/i18n/server";
 import { signupsOpen } from "@/lib/signups";
-import { SignInForm } from "./sign-in-form";
+import { SignInForm } from "@/components/sign-in-form";
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())("meta.signIn") };

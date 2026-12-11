@@ -26,7 +26,7 @@ type Item = { id: string; name: string; category: string; published: boolean; ha
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Lista de uma fase com subir/descer (grava a ordem de todos os atos) e publicar/despublicar. */
-export function ActList({ items: initial, others, phase }: { items: Item[]; others: Item[]; phase: "aquecimento" | "ato" }) {
+export function ActList({ items: initial, before, after }: { items: Item[]; before: Item[]; after: Item[] }) {
   const router = useRouter();
   const [items, setItems] = useState(initial);
   const [source, setSource] = useState(initial);
@@ -45,8 +45,8 @@ export function ActList({ items: initial, others, phase }: { items: Item[]; othe
     [next[i], next[j]] = [next[j], next[i]];
     setItems(next);
     setError(null);
-    // A posição é global: grava aquecimento primeiro e depois atos, preservando a outra fase como está.
-    const all = phase === "aquecimento" ? [...next, ...others] : [...others, ...next];
+    // A posição é global: grava as fases na ordem (aquecimento, atos, finais), preservando as outras como estão.
+    const all = [...before, ...next, ...after];
     start(async () => {
       const r = await reorderGuidedActs(all.map((a) => a.id));
       if (!r.ok) {

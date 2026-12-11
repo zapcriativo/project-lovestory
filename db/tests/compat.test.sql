@@ -43,7 +43,7 @@ reset role;
 
 -- (b) anon continua barrado onde já era -------------------------------------------
 set local role anon;
-select throws_ok($$ select * from public.story_contents $$, '42501', null, 'anon segue barrado (42501) em story_contents');
+select throws_ok($$ select * from public.profiles $$, '42501', null, 'anon segue barrado (42501) em profiles');
 reset role;
 
 select * from finish();

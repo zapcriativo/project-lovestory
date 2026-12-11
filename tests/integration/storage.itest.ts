@@ -128,6 +128,8 @@ describe("(b) URLs assinadas só com acesso", () => {
   const sign = (who: string | null, story: string) => media.signStoryMediaFor(who, KINDS.map((k) => `${story}/${k}`));
   it("visitante e conta grátis: nada, em história não liberada (chamando direto a função)", async () => {
     expect((await sign(null, S.paid)).size).toBe(0);
+    expect((await sign(null, S.other)).size).toBe(0);
+    expect((await media.signStoryMediaFor(null, [`../${S.always}/x.mp3`, "qualquer/coisa.mp3"])).size).toBe(0);
     expect((await sign(U.free, S.paid)).size).toBe(0);
     expect((await sign(U.free, S.other)).size).toBe(0);
     expect((await sign(U.expired, S.paid)).size).toBe(0); // Premium expirada volta ao grátis
@@ -137,6 +139,9 @@ describe("(b) URLs assinadas só com acesso", () => {
     expect((await sign(U.premium, S.paid)).size).toBe(KINDS.length);
     expect((await sign(U.free, S.always)).size).toBe(KINDS.length);
     expect((await sign(U.free, S.monthly)).size).toBe(KINDS.length);
+    // visitante (sem conta) também: abertas a todos. O banco decide como papel anon.
+    expect((await sign(null, S.always)).size).toBe(KINDS.length);
+    expect((await sign(null, S.monthly)).size).toBe(KINDS.length);
     expect((await sign(U.expired, S.always)).size).toBe(KINDS.length);
   });
   it("amostra grátis: só as imagens COMUNS que caem dentro dela (nunca íntima, áudio ou fora da amostra)", async () => {
@@ -155,6 +160,7 @@ describe("(b) URLs assinadas só com acesso", () => {
     const signed = await sign(U.free, S.other);
     expect([...signed.keys()].sort()).toEqual([`${S.other}/cena.webp`, `${S.other}/ouvir.webp`]);
     // visitante = conta grátis: as mesmas imagens comuns da amostra, nada além
+    expect([...(await sign(null, S.other)).keys()].sort()).toEqual([`${S.other}/cena.webp`, `${S.other}/ouvir.webp`]);
     // a URL assinada abre de verdade
     expect((await fetch(signed.get(`${S.other}/cena.webp`)!)).status).toBe(200);
     // o que o leitor recebe (lib/data.ts): só a amostra, com o arquivo das comuns

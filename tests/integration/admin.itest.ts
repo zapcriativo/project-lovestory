@@ -144,17 +144,17 @@ async function newStory(opts: { title?: string; status?: "draft" | "published"; 
 }
 
 describe("(a) leitora comum é barrada nas ações de admin", () => {
-  it("as ações exigem admin: redirecionam para /descobrir e nada é gravado", async () => {
+  it("as ações exigem admin: redirecionam para a home e nada é gravado", async () => {
     session.userId = ids.reader;
     const before = await svc(async (tx) => Number((await tx.execute(sql`select count(*)::int as n from public.tags where slug like ${`itest-adm-${RUN}-%`}`)).rows[0].n));
-    expect(await redirectedTo(admin.createTag(null, fd({ name: "X", slug: slug("leitora-tag"), kind: "style" })))).toBe("/descobrir");
-    expect(await redirectedTo(admin.saveStory(null, fd({ title: "Nova", slug: slug("leitora"), status: "draft" })))).toBe("/descobrir");
-    expect(await redirectedTo(admin.setAlwaysFree(randomUUID(), true))).toBe("/descobrir");
-    expect(await redirectedTo(admin.setFreeMonth({ storyId: randomUUID() }))).toBe("/descobrir");
-    expect(await redirectedTo(generation.startGeneration(null, fd({ theme: "um tema de teste bem longo", minutes: "5", intensity: "leve" })))).toBe("/descobrir");
-    expect(await redirectedTo(listen.generateListenImages(randomUUID()))).toBe("/descobrir");
-    expect(await redirectedTo(ambient.generateSceneMusic(randomUUID()))).toBe("/descobrir");
-    expect(await redirectedTo(voices.renarrateStory(randomUUID()))).toBe("/descobrir");
+    expect(await redirectedTo(admin.createTag(null, fd({ name: "X", slug: slug("leitora-tag"), kind: "style" })))).toBe("/");
+    expect(await redirectedTo(admin.saveStory(null, fd({ title: "Nova", slug: slug("leitora"), status: "draft" })))).toBe("/");
+    expect(await redirectedTo(admin.setAlwaysFree(randomUUID(), true))).toBe("/");
+    expect(await redirectedTo(admin.setFreeMonth({ storyId: randomUUID() }))).toBe("/");
+    expect(await redirectedTo(generation.startGeneration(null, fd({ theme: "um tema de teste bem longo", minutes: "5", intensity: "leve" })))).toBe("/");
+    expect(await redirectedTo(listen.generateListenImages(randomUUID()))).toBe("/");
+    expect(await redirectedTo(ambient.generateSceneMusic(randomUUID()))).toBe("/");
+    expect(await redirectedTo(voices.renarrateStory(randomUUID()))).toBe("/");
     const after = await svc(async (tx) => Number((await tx.execute(sql`select count(*)::int as n from public.tags where slug like ${`itest-adm-${RUN}-%`}`)).rows[0].n));
     expect(after).toBe(before);
   });
@@ -639,10 +639,10 @@ describe("(g) categorias e séries (admin)", () => {
 
   it("leitora comum é barrada: redireciona e nada é gravado", async () => {
     session.userId = ids.reader;
-    expect(await redirectedTo(adminCategories.saveCategory(null, fd({ name: "Hack", slug: slug("cat-hack") })))).toBe("/descobrir");
-    expect(await redirectedTo(adminSeries.saveSeries(null, fd({ title: "Hack", slug: slug("ser-hack") })))).toBe("/descobrir");
-    expect(await redirectedTo(adminSeries.setSeriesStories({ seriesId: randomUUID(), storyIds: [] }))).toBe("/descobrir");
-    expect(await redirectedTo(adminCategories.reorderCategories({ ids: [randomUUID()] }))).toBe("/descobrir");
+    expect(await redirectedTo(adminCategories.saveCategory(null, fd({ name: "Hack", slug: slug("cat-hack") })))).toBe("/");
+    expect(await redirectedTo(adminSeries.saveSeries(null, fd({ title: "Hack", slug: slug("ser-hack") })))).toBe("/");
+    expect(await redirectedTo(adminSeries.setSeriesStories({ seriesId: randomUUID(), storyIds: [] }))).toBe("/");
+    expect(await redirectedTo(adminCategories.reorderCategories({ ids: [randomUUID()] }))).toBe("/");
     expect(await svc((tx) => tx.select().from(schema.categories).where(eq(schema.categories.slug, slug("cat-hack"))))).toHaveLength(0);
     expect(await svc((tx) => tx.select().from(schema.series).where(eq(schema.series.slug, slug("ser-hack"))))).toHaveLength(0);
   });

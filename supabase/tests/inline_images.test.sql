@@ -132,12 +132,19 @@ select pg_temp.logout();
 
 -- Visitante ---------------------------------------------------------------------------
 set local role anon;
-select throws_ok($$ select public.can_read_story_media('e3000000-0000-0000-0000-000000000001/cena.webp') $$,
-  '42501', null, 'visitante: não chama can_read_story_media');
-select throws_ok($$ select * from public.readable_story_media(array['e3000000-0000-0000-0000-000000000001/cena.webp']) $$,
-  '42501', null, 'visitante: não chama readable_story_media');
-select throws_ok($$ select * from public.story_inline_images('e3000000-0000-0000-0000-000000000001') $$,
-  '42501', null, 'visitante: não chama story_inline_images');
+select is(public.can_read_story_media('e3000000-0000-0000-0000-000000000001/cena.webp'), true,
+  'visitante: lê a imagem de cena dentro da amostra (como a conta grátis)');
+select set_eq(
+  $$ select * from public.readable_story_media(array['e3000000-0000-0000-0000-000000000001/cena.webp',
+       'e3000000-0000-0000-0000-000000000001/intima.webp', 'e3000000-0000-0000-0000-000000000001/ouvir-intima.webp',
+       'e3000000-0000-0000-0000-000000000001/ouvir-6.webp', 'e3000000-0000-0000-0000-000000000001/narracao.mp3']) $$,
+  $$ values ('e3000000-0000-0000-0000-000000000001/cena.webp') $$,
+  'visitante: só a imagem comum da amostra; íntimas, fora da amostra e áudio, nunca');
+select results_eq(
+  $$ select asset_id::text, locked, path is null from public.story_inline_images('e3000000-0000-0000-0000-000000000001')
+     where intimate $$,
+  $$ values ('f3000000-0000-0000-0000-000000000004', true, true) $$,
+  'visitante: imagem íntima da amostra só como cadeado (sem arquivo)');
 reset role;
 
 -- Sem história: nada

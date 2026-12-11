@@ -4,6 +4,7 @@ import { useState, useTransition } from "react";
 import { followStory, unfollowStory } from "@/lib/actions/library";
 import { buttonStyles, cx, Icon } from "@/components/ui";
 import { redirectIfSessionExpired } from "@/components/session-expired";
+import { useAuthDialog } from "@/components/auth-dialogs";
 import { useT } from "@/lib/i18n/client";
 
 export function FollowButton({
@@ -16,24 +17,28 @@ export function FollowButton({
   variant?: "icon" | "full";
 }) {
   const t = useT();
+  const { openLogin, signedIn } = useAuthDialog();
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
-  const toggle = () =>
+  const toggle = () => {
+    // Visitante: salvar é pessoal, então abre o pop-up de login (e volta para esta página).
+    if (!signedIn) return openLogin();
     start(async () => {
       setError(null);
       if (following) {
         const removed = await unfollowStory(storyId);
         if (redirectIfSessionExpired(removed)) return;
-        if (!removed.ok) setError(removed.error === "not_signed_in" ? t("follow.signInToContinue") : t("follow.removeError"));
+        if (!removed.ok && removed.error === "not_signed_in") return openLogin();
+        if (!removed.ok) setError(t("follow.removeError"));
         return;
       }
       const result = await followStory(storyId);
       if (redirectIfSessionExpired(result)) return;
-      if (!result.ok) {
-        setError(result.error === "not_signed_in" ? t("follow.signInToSave") : t("follow.saveError"));
-      }
+      if (!result.ok && result.error === "not_signed_in") return openLogin();
+      if (!result.ok) setError(t("follow.saveError"));
     });
+  };
 
   const label = following ? t("follow.remove") : t("follow.save");
 

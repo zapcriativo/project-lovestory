@@ -35,6 +35,11 @@ export type LanguageProfile = {
   pronouns: { f: string; m: string };
   /** Verbos de elocução (formas em minúsculas, sem acento) que marcam "quem disse" fora do pt-BR. */
   speechVerbs: readonly string[];
+  /**
+   * 1ª pessoa (texto contado por uma personagem): o pronome do "eu" e verbos de elocução conjugados na 1ª pessoa
+   * (minúsculas, sem acento; em "— Vem — eu disse" o "eu" resolve para a narradora). Idioma sem lista: só o pronome.
+   */
+  firstPerson: { pronoun: string; verbs: readonly string[] };
   /** Exemplos de vocabulário da cena de sexo por intensidade; null = pedir o equivalente natural no idioma. */
   vocabulary: { media: string | null; intensa: string | null };
 };
@@ -49,6 +54,15 @@ const PT_BR: LanguageProfile = {
   pronouns: { f: "ela", m: "ele" },
   // pt-BR usa a lista própria de lib/story-text.ts (ELOCUTION_VERBS); aqui fica vazia de propósito.
   speechVerbs: [],
+  firstPerson: {
+    pronoun: "eu",
+    verbs: [
+      "falei", "perguntei", "respondi", "sussurrei", "murmurei", "gemi", "gritei", "exclamei", "completei", "continuei",
+      "acrescentei", "retruquei", "insisti", "pedi", "suspirei", "provoquei", "ri", "sorri", "confessei", "admiti",
+      "expliquei", "comentei", "ordenei", "implorei", "balbuciei", "rebati", "emendei", "cochichei", "declarei", "ofeguei",
+      "interrompi", "brinquei", "avisei", "alertei", "chamei", "indaguei", "questionei", "soltei", "devolvi",
+    ],
+  },
   vocabulary: {
     media: "sexo, seios, coxas, língua, tesão, excitação, gozar, molhada, duro",
     intensa: "chupar, foder, gozar, pau, buceta, bunda, peitos, tesão, gostosa",
@@ -64,6 +78,7 @@ const EN: LanguageProfile = {
   wordsPerMinute: 155,
   pronouns: { f: "she", m: "he" },
   speechVerbs: [],
+  firstPerson: { pronoun: "I", verbs: [] },
   vocabulary: {
     media: "sex, breasts, thighs, tongue, arousal, desire, come, wet, hard",
     intensa: "suck, fuck, come, cock, pussy, ass, tits, horny, hot",
@@ -84,6 +99,10 @@ const ES: LanguageProfile = {
     "comento", "ordeno", "imploro", "balbuceo", "contesto", "declaro", "jadeo", "interrumpio", "bromeo", "aviso",
     "advirtio", "llamo", "solto", "devolvio", "respondieron", "dijeron", "preguntaron",
   ],
+  firstPerson: {
+    pronoun: "yo",
+    verbs: ["dije", "hable", "pregunte", "respondi", "susurre", "murmure", "gemi", "grite", "exclame", "anadi", "pedi", "suspire", "confese", "explique", "comente", "ordene", "implore", "conteste", "declare", "jadee", "interrumpi", "bromee", "avise", "llame", "solte"],
+  },
   vocabulary: {
     media: "sexo, senos, muslos, lengua, excitación, deseo, correrse, mojada, duro",
     intensa: "chupar, follar, correrse, polla, coño, culo, tetas, cachonda, buena",
@@ -103,6 +122,7 @@ const FR: LanguageProfile = {
     "repliqua", "insista", "supplia", "soupira", "provoqua", "rit", "sourit", "avoua", "admit", "expliqua", "commenta",
     "ordonna", "balbutia", "declara", "haleta", "interrompit", "plaisanta", "prevint", "appela", "lacha",
   ],
+  firstPerson: { pronoun: "je", verbs: ["dis", "parlai", "demandai", "repondis", "murmurai", "chuchotai", "gemis", "criai", "ajoutai", "continuai", "suppliai", "soupirai", "avouai", "expliquai", "commentai", "ordonnai", "declarai", "haletai", "plaisantai", "appelai", "lachai"] },
   vocabulary: {
     media: "sexe, seins, cuisses, langue, excitation, désir, jouir, mouillée, dur",
     intensa: "sucer, baiser, jouir, bite, chatte, cul, seins, bandante, chaude",
@@ -134,7 +154,7 @@ export function languageProfile(code: string | null | undefined, names?: { name?
   const builtin = builtinProfileCode(String(code ?? "").trim() ? code : DEFAULT_LANGUAGE);
   if (builtin) return LANGUAGE_PROFILES[builtin];
   const label = String(names?.name || names?.nativeName || code || EN.writing).trim();
-  return { ...EN, code: String(code ?? "").trim() || EN.code, writing: label, vocabulary: { media: null, intensa: null }, speechVerbs: [] };
+  return { ...EN, code: String(code ?? "").trim() || EN.code, writing: label, vocabulary: { media: null, intensa: null }, speechVerbs: [], firstPerson: { pronoun: "I", verbs: [] } };
 }
 
 /** Caracteres por palavra do idioma (desconhecido: o do inglês). */

@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { coverUrl, getCatalog, getCategories, getCharacters, getCurrentFreeStory, getFollowedCharactersNews, getLibrary, getOrigins, requireViewer } from "@/lib/data";
+import { coverUrl, getCatalog, getCategories, getCharacters, getCurrentFreeStory, getFollowedCharactersNews, getLibrary, getOrigins, getViewer } from "@/lib/data";
 import { HeroCarousel, type HeroSlide } from "@/components/hero-carousel";
 import { StoryCard, StoryGrid } from "@/components/story-card";
 import { CollectionCard } from "@/components/collection-card";
@@ -17,10 +17,17 @@ import { FreeMonthFeature } from "@/components/free-month-feature";
 import { fullPositionToSample } from "@/lib/access";
 
 export async function generateMetadata(): Promise<Metadata> {
-  return { title: (await getT())("meta.discover") };
+  const t = await getT();
+  return {
+    title: { absolute: t("home.metaTitle") },
+    description: t("home.metaDescription"),
+    alternates: { canonical: "/" },
+    openGraph: { title: t("home.metaTitle"), description: t("home.metaDescription"), type: "website", siteName: "Entrelinhas", locale: t.locale },
+    robots: { index: true, follow: true },
+  };
 }
 
-export default async function DiscoverPage({ searchParams }: PageProps<"/descobrir">) {
+export default async function DiscoverPage({ searchParams }: PageProps<"/">) {
   const params = await searchParams;
   const personagem = typeof params.personagem === "string" && /^[a-z0-9-]{1,80}$/.test(params.personagem) ? params.personagem : undefined;
   const origem = typeof params.origem === "string" && isCountryCode(params.origem.toUpperCase()) ? params.origem.toUpperCase() : undefined;
@@ -28,14 +35,14 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
   const t = await getT();
   // Idioma do site: só entra o que tem texto nele (o banco filtra; ver `lang` em lib/data.ts).
   const lang = t.locale;
-  const viewer = await requireViewer();
+  const viewer = await getViewer();
   const [all, filtered, characters, origins, news, library, freeStory, categories] = await Promise.all([
     getCatalog({ lang }),
     getCatalog({ character: personagem, origin: origem, lang }),
     getCharacters({ origin: origem, protagonistsOnly: true, lang }),
     getOrigins({ protagonistsOnly: true, lang }),
     getFollowedCharactersNews(new Date(), lang),
-    getLibrary(viewer, lang),
+    viewer ? getLibrary(viewer, lang) : Promise.resolve([]),
     getCurrentFreeStory(lang),
     getCategories(lang),
   ]);
@@ -81,7 +88,7 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
     if (next.personagem) sp.set("personagem", next.personagem);
     if (next.origem) sp.set("origem", next.origem);
     const q = sp.toString();
-    return q ? `/descobrir?${q}` : "/descobrir";
+    return q ? `/?${q}` : "/";
   };
   const selectedCharacter = characters.find((c) => c.slug === personagem);
   const hasFilter = Boolean(personagem || origem);
@@ -90,10 +97,20 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
 
   return (
     <div className="space-y-12 pt-4 md:pt-6">
+      {/* h1 único da home. Para o visitante é a apresentação do site; para quem já entrou fica só para leitores de tela e buscadores. */}
+      {viewer ? (
+        <h1 className="sr-only">{t("home.title")}</h1>
+      ) : (
+        <header className="space-y-2">
+          <h1 className="font-serif text-3xl leading-tight text-cream md:text-4xl">{t("home.title")}</h1>
+          <p className="max-w-2xl text-muted">{t("home.subtitle")}</p>
+        </header>
+      )}
+
       <HeroCarousel slides={slides} />
 
       {freeStory && (
-        <FreeMonthFeature story={freeStory} hasPremium={viewer.hasPremium} progress={progressBySlug.get(freeStory.slug)?.progress?.position} />
+        <FreeMonthFeature story={freeStory} hasPremium={Boolean(viewer?.hasPremium)} progress={progressBySlug.get(freeStory.slug)?.progress?.position} />
       )}
 
       {/* Aqui só o que existe no idioma do site; a biblioteca e "Minhas leituras" mostram tudo (no original, se for o caso). */}
@@ -226,7 +243,7 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
               {hasFilter ? t("discover.noMatch") : showLanguageNotes ? t("language.emptyDiscover", { language: languageName }) : t("discover.comingSoon")}
             </p>
             {hasFilter && (
-              <Link href="/descobrir" className={buttonStyles.outline}>
+              <Link href="/" className={buttonStyles.outline}>
                 {t("common.clearFilters")}
               </Link>
             )}
@@ -241,7 +258,7 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/descobr
 
         {filtered.length > 0 && (
           <div className="space-y-4">
-            {!viewer.hasPremium && (
+            {!viewer?.hasPremium && (
               <p className="text-sm leading-relaxed text-muted">
                 <span className="mr-1.5 inline-block align-[-3px]">
                   <Icon name="lock" className="size-4" />

@@ -258,7 +258,28 @@ export function assignCastVoices<T extends VoiceProfile & { id: string; voice?: 
   characters: T[],
   narratorVoice?: string | null,
   model: string = DEFAULT_TTS_MODEL,
+  opts: { narratorId?: string | null } = {},
 ): { narrator: string; voices: Map<string, string> } {
+  // 1ª pessoa: a narradora é uma personagem do elenco, e o narrador usa a voz dela (sem reservar uma voz à parte).
+  const narratorChar = opts.narratorId ? characters.find((c) => c.id === opts.narratorId) : undefined;
+  if (narratorChar) {
+    const taken = new Set<string>();
+    const voices = new Map<string, string>();
+    for (const c of characters) {
+      if (isVoiceFor(model, c.voice)) {
+        voices.set(c.id, c.voice);
+        taken.add(c.voice);
+      }
+    }
+    // A narradora escolhe primeiro; depois, os outros.
+    for (const c of [narratorChar, ...characters.filter((o) => o !== narratorChar)]) {
+      if (voices.has(c.id)) continue;
+      const voice = suggestVoice(c, taken, model);
+      voices.set(c.id, voice);
+      taken.add(voice);
+    }
+    return { narrator: voices.get(narratorChar.id)!, voices };
+  }
   const narrator = isVoiceFor(model, narratorVoice) ? narratorVoice : defaultNarratorVoice(model);
   const taken = new Set<string>([narrator]);
   const voices = new Map<string, string>();

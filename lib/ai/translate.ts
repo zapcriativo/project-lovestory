@@ -45,6 +45,8 @@ export async function translateParagraphChunk(input: {
   chunk: [number, number];
   previousTail?: string;
   model?: string;
+  /** Texto narrado em 1ª pessoa: a tradução mantém a 1ª pessoa. */
+  firstPerson?: boolean;
   /** Troca da chamada à IA (testes). */
   call?: typeof chat;
 }): Promise<{ paragraphs: string[]; costUsd: number; retried: boolean }> {
@@ -84,6 +86,8 @@ export async function translateFields(input: {
   to: LanguageProfile | string;
   context: string;
   model?: string;
+  /** Título/chamada/sinopse em 1ª pessoa: mantém a 1ª pessoa. */
+  firstPerson?: boolean;
   call?: typeof chat;
 }): Promise<{ values: Record<string, string>; costUsd: number }> {
   const from = typeof input.from === "string" ? languageProfile(input.from) : input.from;
@@ -92,7 +96,7 @@ export async function translateFields(input: {
   const keys = Object.keys(filled);
   const values: Record<string, string> = Object.fromEntries(Object.keys(input.fields).map((k) => [k, ""]));
   if (!keys.length) return { values, costUsd: 0 };
-  const { content, costUsd } = await (input.call ?? chat)(translateFieldsPrompt({ fields: filled, from, to, context: input.context }), {
+  const { content, costUsd } = await (input.call ?? chat)(translateFieldsPrompt({ fields: filled, from, to, context: input.context, firstPerson: input.firstPerson }), {
     jsonSchema: translateFieldsSchema(keys),
     maxTokens: 2_000 + keys.length * 500,
     temperature: 0.3,

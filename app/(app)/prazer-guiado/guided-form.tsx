@@ -4,6 +4,9 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, useTransition, type ReactNode } from "react";
 import { startGuidedSession, type GuidedSession } from "@/lib/actions/guided";
+import type { GuidedErrorCode } from "@/lib/guided/access";
+import { useAuthDialog } from "@/components/auth-dialogs";
+import { useT } from "@/lib/i18n/client";
 import type { getGuidedSetup } from "@/lib/data";
 import { createGuidedAudioKit, disposeGuidedAudioKit, GuidedPlayer, type GuidedAudioKit } from "@/components/guided-player";
 import { Badge, buttonStyles, cx, FormMessage, Icon } from "@/components/ui";
@@ -24,11 +27,7 @@ type Choices = {
 
 const STORAGE_KEY = "entrelinhas:guided:v1";
 
-const ERROR_TEXT: Record<string, string> = {
-  invalid: "Confira as escolhas e tente de novo.",
-  not_adult: "Confirme sua idade para usar o Prazer Guiado.",
-  error: "Não foi possível iniciar agora. Tente de novo.",
-};
+const ERROR_CODES: readonly string[] = ["not_signed_in", "not_adult", "invalid", "guided_free_used", "no_content", "error"];
 
 function toggle(list: string[], id: string) {
   return list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
@@ -99,7 +98,13 @@ export function GuidedForm({ setup }: { setup: Setup }) {
     musicMode: "random",
     musicId: null,
   });
-  const [error, setError] = useState<string | null>(null);
+  const t = useT();
+  const { openLogin } = useAuthDialog();
+  const [error, setError] = useState<GuidedErrorCode | null>(null);
+  /** Aceite de que a sessão grátis é única e sem retomada. */
+  const [ack, setAck] = useState(false);
+  /** A sessão grátis acabou de ser gasta (ou o servidor disse que já foi): a tela vira o convite. */
+  const [usedNow, setUsedNow] = useState(false);
   const [pending, startTransition] = useTransition();
   const [active, setActive] = useState<{ session: GuidedSession; kit: GuidedAudioKit } | null>(null);
   const startingRef = useRef(false);
@@ -124,7 +129,11 @@ export function GuidedForm({ setup }: { setup: Setup }) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setChoices((c) => ({
         furniture: valid(saved.furniture, usableFurniture),
-        exclude: valid(saved.exclude, setup.restrictions.map((r) => r.id)),
+        // Escolhas salvas antes de existir "Anal nele": quem recusou "Anal" continua recusando o anal nele (opt-in).
+        exclude: (() => {
+          const ex = valid(saved.exclude, setup.restrictions.map((r) => r.id));
+          return ex.includes("anal") && !ex.includes("anal_ele") && setup.restrictions.some((r) => r.id === "anal_ele") ? [...ex, "anal_ele"] : ex;
+        })(),
         toys: valid(saved.toys, setup.toys.map((t) => t.id)),
         narratorId: setup.narrators.some((n) => n.id === saved.narratorId) ? (saved.narratorId ?? c.narratorId) : c.narratorId,
         level: saved.level === 2 ? 2 : 1,
@@ -151,7 +160,10 @@ export function GuidedForm({ setup }: { setup: Setup }) {
     );
   }
 
-  const start = () => {
+  const freeAvailable = setup.guidedAccess === "free_available" && !usedNow;
+  const used = setup.guidedAccess === "free_used" || usedNow;
+
+  const run = () => {
     if (startingRef.current || active) return;
     startingRef.current = true;
     setError(null);
@@ -176,13 +188,22 @@ export function GuidedForm({ setup }: { setup: Setup }) {
           music: choices.musicMode === "none" ? "none" : choices.musicMode === "pick" && choices.musicId ? choices.musicId : "random",
         });
       } catch {
-        result = { ok: false as const, code: "error" as const, error: ERROR_TEXT.error };
+        result = { ok: false as const, code: "error" as const, error: "" };
       }
       startingRef.current = false;
       if (!result.ok) {
         disposeGuidedAudioKit(kit);
-        setError(result.code === "no_content" ? result.error : (ERROR_TEXT[result.code] ?? ERROR_TEXT.error));
+        const code: GuidedErrorCode = ERROR_CODES.includes(result.code) ? result.code : "error";
+        if (code === "not_signed_in") openLogin();
+        if (code === "guided_free_used") {
+          setUsedNow(true);
+        }
+        setError(code);
         return;
+      }
+      // A sessão grátis é gasta ao iniciar: se a tela voltar, já mostra o convite .
+      if (result.freeTrial) {
+        setUsedNow(true);
       }
       setActive({ session: result, kit });
     });
@@ -194,24 +215,47 @@ export function GuidedForm({ setup }: { setup: Setup }) {
     setActive(null);
   };
 
-  const canStart = setup.isAdult && !pending;
+  const canStart = setup.isAdult && !pending && (!freeAvailable || ack);
+  const player = active && <GuidedPlayer session={active.session} kit={active.kit} onExit={leave} />;
+  const errorBox = error && (
+    <div role="alert" className="space-y-2 rounded-lg border border-rose/40 bg-rose/10 px-3 py-2 text-sm text-rose">
+      <p>{t(`guided.errors.${error}`)}</p>
+      {(error === "error" || error === "no_content") && freeAvailable && <p className="text-cream">{t("guided.notSpent")}</p>}
+      {(error === "error" || error === "not_signed_in") && (
+        <button type="button" onClick={() => (error === "not_signed_in" ? openLogin() : run())} disabled={pending} className={buttonStyles.outline}>
+          {error === "not_signed_in" ? t("nav.signIn") : t("guided.retry")}
+        </button>
+      )}
+    </div>
+  );
+
+  if (used) {
+    return (
+      <div className="space-y-5">
+        <div className="space-y-4 rounded-2xl border border-amber/40 bg-amber/10 p-5 md:p-6">
+          <Badge tone="amber">
+            <Icon name="lock" className="size-3.5" /> Premium
+          </Badge>
+          <h2 className="font-serif text-2xl text-cream">{t("guided.usedTitle")}</h2>
+          <p className="text-sm text-cream">{t("guided.usedBody")}</p>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <Link href="/assinatura" className={buttonStyles.primary}>
+              {t("guided.premiumCta")}
+            </Link>
+          </div>
+        </div>
+        {errorBox}
+        {player}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">
-      {setup.locked && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber/40 bg-amber/10 p-4">
-          <div className="space-y-1">
-            <Badge tone="amber">
-              <Icon name="lock" className="size-3.5" /> Premium
-            </Badge>
-            <p className="text-sm text-cream">
-              A sessão completa é exclusiva para assinantes Premium. Você pode montar as escolhas e ouvir a introdução; o restante libera com a assinatura.
-            </p>
-          </div>
-          <Link href="/assinatura" className={buttonStyles.outline}>
-            Conhecer o Premium
-          </Link>
-        </div>
+      {freeAvailable && (
+        <p role="note" className="rounded-2xl border border-amber/40 bg-amber/10 p-4 text-sm text-cream">
+          {t("guided.freeNotice")}
+        </p>
       )}
 
       {!setup.isAdult && <FormMessage error="Confirme sua idade para usar o Prazer Guiado." />}
@@ -325,7 +369,7 @@ export function GuidedForm({ setup }: { setup: Setup }) {
       <Section title="Música">
         <div className="flex flex-wrap gap-2">
           <Choice type="radio" name="music" checked={choices.musicMode === "random"} onChange={() => set("musicMode", "random")}>
-            Aleatória
+            Todas, em sequência
           </Choice>
           {readyMusic.length > 0 && (
             <Choice type="radio" name="music" checked={choices.musicMode === "pick"} onChange={() => setChoices((c) => ({ ...c, musicMode: "pick", musicId: c.musicId ?? readyMusic[0].id }))}>
@@ -358,15 +402,24 @@ export function GuidedForm({ setup }: { setup: Setup }) {
       </Section>
 
       <div className="space-y-2">
-        <FormMessage error={error} />
-        <button type="button" onClick={start} disabled={!canStart} className={cx(buttonStyles.primary, "w-full py-3.5 text-base")}>
+        {errorBox}
+        {freeAvailable && (
+          <div className="space-y-3 rounded-xl border border-amber/40 bg-amber/10 p-3 text-sm">
+            <p className="text-cream">{t("guided.freeConfirm")}</p>
+            <label className="flex min-h-11 cursor-pointer items-start gap-3 text-cream has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-rose">
+              <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} className="mt-0.5 size-5 shrink-0 accent-rose" />
+              <span>{t("guided.freeAck")}</span>
+            </label>
+          </div>
+        )}
+        <button type="button" onClick={run} disabled={!canStart} className={cx(buttonStyles.primary, "w-full py-3.5 text-base")}>
           <Icon name="play" className="size-5" />
-          {pending ? "Preparando a sessão…" : setup.locked ? "Iniciar (introdução grátis)" : "Iniciar"}
+          {pending ? t("guided.preparing") : freeAvailable ? t("guided.startFree") : t("guided.start")}
         </button>
         <p className="text-center text-xs text-muted">Use fones ou um volume confortável. A tela fica acesa durante a sessão.</p>
       </div>
 
-      {active && <GuidedPlayer session={active.session} kit={active.kit} onExit={leave} />}
+      {player}
     </div>
   );
 }

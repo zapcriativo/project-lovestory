@@ -12,7 +12,7 @@ import { getSessionUserId, isSessionOrphaned } from "@/lib/auth-session";
 //
 // "session_expired": o token ainda é válido, mas a conta/perfil não existe mais (sessão órfã, ex.: conta
 // apagada com a aba aberta). Só é checado quando a escrita falha ou não afeta nada. O front-end leva a
-// pessoa para /auth/sair (limpa os cookies e vai para /entrar).
+// pessoa para /auth/sair (limpa os cookies e volta à home com o pop-up de login).
 
 export type FollowResult = { ok: true } | { ok: false; error: "not_signed_in" | "session_expired" | "not_found" | "unknown" };
 

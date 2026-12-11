@@ -155,12 +155,15 @@ select is(
 
 -- Visitante (anon) ---------------------------------------------------------------
 set local role anon;
-select throws_ok($$ select * from public.categories $$, '42501', null, 'visitante não lê categories');
-select throws_ok($$ select * from public.story_categories $$, '42501', null, 'visitante não lê story_categories');
-select throws_ok($$ select * from public.series $$, '42501', null, 'visitante não lê series');
-select throws_ok($$ select * from public.series_stories $$, '42501', null, 'visitante não lê series_stories');
-select throws_ok($$ select * from public.category_catalog $$, '42501', null, 'visitante não lê category_catalog');
-select throws_ok($$ select * from public.series_catalog $$, '42501', null, 'visitante não lê series_catalog');
+select is((select count(*)::int from public.categories where slug like 'cs-%'), 1, 'visitante vê só a categoria publicada');
+select is((select count(*)::int from public.story_categories where category_id = pg_temp.id('cs-cat-rasc')), 0, 'visitante não vê vínculos de categoria não publicada');
+select is((select count(*)::int from public.series where slug like 'cs-%'), 1, 'visitante vê só a série publicada');
+select is(
+  (select array_agg(s.slug order by ss.position) from public.series_stories ss join public.stories s on s.id = ss.story_id
+    where ss.series_id = pg_temp.id('cs-serie-pub')),
+  array['cs-pub-1', 'cs-pub-2'], 'visitante: série só mostra histórias lançadas (sem rascunho nem agendada)');
+select is((select published_stories from public.category_catalog where slug = 'cs-cat-pub'), 2, 'visitante: category_catalog conta só histórias lançadas');
+select is((select published_stories from public.series_catalog where slug = 'cs-serie-pub'), 2, 'visitante: series_catalog conta só histórias lançadas');
 reset role;
 
 -- Leitora ------------------------------------------------------------------------

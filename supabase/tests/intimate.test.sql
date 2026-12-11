@@ -88,7 +88,7 @@ select pg_temp.logout();
 
 -- Sem login ----------------------------------------------------------------------
 set local role anon;
-select throws_ok($$ select * from public.story_assets $$, '42501', null, 'visitante (anon) não lê story_assets');
+select is((select count(*)::int from public.story_assets where story_id = 'b0000000-0000-0000-0000-000000000001'), 0, 'visitante (anon) não lê os assets (nem as íntimas) de história paga');
 reset role;
 
 -- Admin --------------------------------------------------------------------------

@@ -145,9 +145,11 @@ const as = <T>(userId: string | null, fn: (tx: import("@/lib/db/client").Tx) => 
 const titles = async (f: Parameters<DataMod["getCatalog"]>[0]) => (await data.getCatalog({ q: RUN, ...f })).map((s) => s.title);
 
 describe("catálogo e busca por idioma", () => {
-  it("visitante não vê nada em nenhum idioma", async () => {
+  it("visitante vê o mesmo catálogo por idioma que a conta grátis (site aberto)", async () => {
     session.userId = null;
-    expect(await data.getCatalog({ q: RUN, lang: "en" })).toEqual([]);
+    expect(await titles({ lang: "en" })).toEqual([`English only ${RUN}`, `Night ${RUN}`]);
+    expect(await titles({ lang: "es" })).toEqual([]);
+    expect(await titles({ lang: "pt-BR" })).toEqual([`Parte dois ${RUN}`, `Noite ${RUN}`, `Sem es ${RUN}`]);
   });
 
   it("só aparecem histórias com texto pronto no idioma, com título traduzido; sem texto = cai fora", async () => {
@@ -229,7 +231,8 @@ describe("história, leitor e narração por idioma", () => {
     expect(await n(ids.free, "story_translations")).toBe(1);
     expect(await n(ids.free, "story_translation_contents")).toBe(0);
     expect(await n(ids.premium, "story_translation_contents")).toBe(1);
-    expect(await n(null, "story_translations")).toBe(0);
+    // Visitante = conta grátis: lê os metadados da tradução (história lançada), nunca o corpo de história paga.
+    expect(await n(null, "story_translations")).toBe(1);
     expect(await n(null, "story_translation_contents")).toBe(0);
   });
 

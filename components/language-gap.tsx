@@ -18,7 +18,7 @@ export async function LanguageGap({ title, kind }: { title: string; kind: keyof 
   const t = await getT();
   return (
     <div className="space-y-8 pt-6">
-      <Link href="/descobrir" className="inline-flex items-center gap-2 text-sm text-muted hover:text-cream">
+      <Link href="/" className="inline-flex items-center gap-2 text-sm text-muted hover:text-cream">
         <Icon name="arrow-left" className="size-4" /> {t("common.back")}
       </Link>
       <div className="mx-auto max-w-lg space-y-5 rounded-2xl border border-line/60 bg-plum px-6 py-10 text-center">
@@ -28,7 +28,7 @@ export async function LanguageGap({ title, kind }: { title: string; kind: keyof 
           <p className="text-xs font-semibold tracking-widest text-muted">{t("language.seeOther")}</p>
           <LanguageSwitcherSlot variant="list" className="flex justify-center" />
         </div>
-        <Link href="/descobrir" className={buttonStyles.outline}>
+        <Link href="/" className={buttonStyles.outline}>
           {t("common.discoverStories")}
         </Link>
       </div>

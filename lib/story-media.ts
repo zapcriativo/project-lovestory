@@ -25,16 +25,18 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
  * O S3 é privado: sem URL assinada por aqui, não há como alcançar o arquivo.
  */
 export async function signStoryMediaFor(
+  /** Id da conta, ou null para visitante (papel anon). */
   viewerId: string | null,
   paths: string[],
   ttlSeconds = SIGNED_URL_TTL_SECONDS,
   lang?: string | null,
 ): Promise<Map<string, string>> {
   const unique = [...new Set(paths)].filter((p) => isSafePath(p) && UUID.test(p.split("/")[0] ?? ""));
-  if (!viewerId || !unique.length) return new Map();
+  if (!unique.length) return new Map();
 
   let permitted: string[];
   try {
+    // viewerId nulo = visitante: withViewer(null) abre a transação como `anon` e o banco decide igual.
     permitted = await withViewer(viewerId, async (tx) => {
       const { rows } = await tx.execute<{ path: string }>(sql`select p as path from public.readable_story_media(array[${sql.join(
           unique.map((p) => sql`${p}`),

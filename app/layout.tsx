@@ -19,7 +19,6 @@ export async function generateMetadata(): Promise<Metadata> {
     description: t("meta.description"),
     applicationName: "Entrelinhas",
     appleWebApp: { capable: true, title: "Entrelinhas", statusBarStyle: "black-translucent" },
-    robots: { index: false, follow: false },
   };
 }
 

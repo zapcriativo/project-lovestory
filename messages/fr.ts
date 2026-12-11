@@ -21,6 +21,7 @@ const fr: Messages = {
     discoverStories: "Découvrir les histoires",
     skipSeconds: "Reculer de {seconds} secondes",
     forwardSeconds: "Avancer de {seconds} secondes",
+    signInOrSignUp: "Se connecter ou créer un compte",
   },
 
   plurals: {
@@ -79,11 +80,35 @@ const fr: Messages = {
     search: "Rechercher",
     guided: "Plaisir guidé",
     guidedShort: "Guidé",
+    signIn: "Se connecter",
   },
 
   guided: {
     title: "Plaisir guidé",
     onlyPortuguese: "Disponible uniquement en portugais pour le moment. Vous pouvez quand même l'utiliser.",
+    freeNotice: "Votre compte gratuit comprend 1 séance complète de Plaisir guidé. Ensuite, uniquement avec Premium.",
+    freeConfirm: "En démarrant, vous utilisez votre séance gratuite. Elle est unique et ne peut être ni mise en pause ni reprise : si vous quittez ou rechargez la page pendant la séance, elle est perdue et la séance gratuite est consommée. Si quelque chose échoue avant le début de la séance, elle n'est pas consommée.",
+    freeAck: "Compris : la séance gratuite est unique, ne peut pas être reprise et est perdue si je quitte ou recharge la page.",
+    freeLeaveNote: "Séance gratuite : si vous quittez ou rechargez la page, elle se termine et ne peut pas être reprise.",
+    freeLeaveConfirm: "Si vous quittez, la séance gratuite se termine et ne peut pas être reprise. Elle a déjà été consommée.",
+    start: "Démarrer",
+    startFree: "Démarrer ma séance gratuite",
+    preparing: "Préparation de la séance…",
+    usedTitle: "Vous avez déjà utilisé votre séance gratuite",
+    usedBody: "Le compte gratuit comprend une séance complète de Plaisir guidé, et elle a déjà été utilisée. Avec Premium, vous faites autant de séances que vous voulez.",
+    premiumCta: "Découvrir Premium",
+    retry: "Réessayer",
+    notSpent: "Votre séance gratuite n'a pas été consommée.",
+    endTitle: "Vous avez aimé ?",
+    endBody: "Avec Premium, vous faites autant de séances que vous voulez.",
+    errors: {
+      not_signed_in: "Connectez-vous pour utiliser Plaisir guidé.",
+      not_adult: "Confirmez votre âge pour utiliser Plaisir guidé.",
+      invalid: "Vérifiez vos choix et réessayez.",
+      guided_free_used: "Vous avez déjà utilisé votre séance gratuite de Plaisir guidé. Abonnez-vous à Premium pour continuer.",
+      no_content: "Aucun contenu n'est encore prêt pour ces choix. Modifiez quelque chose et réessayez.",
+      error: "Impossible de préparer la séance pour le moment. Réessayez.",
+    },
   },
 
   accountMenu: {
@@ -103,20 +128,18 @@ const fr: Messages = {
     terms: "Conditions et confidentialité",
   },
 
-  landing: {
-    kicker: "HISTOIRES POUR LES PLUS DE 18 ANS",
-    title: "Des histoires à lire <em>entre les lignes</em>.",
-    subtitle: "Romance, désir et rencontres improbables, à lire d'une traite ou à écouter la lumière éteinte.",
-    createFree: "Créer un compte gratuit",
-    signupsSoonButton: "Inscriptions bientôt ouvertes",
-    haveAccount: "J'ai déjà un compte",
-    signupsSoonNote: "Les nouvelles inscriptions ouvriront bientôt.",
-    point1Title: "Des histoires entières, à lire ou à écouter",
-    point1Text: "Des récits complets, de quelques minutes à une nuit entière, avec narration et une voix pour chaque personnage.",
-    point2Title: "Commencez gratuitement",
-    point2Text: "Avec le compte gratuit, vous lisez le début de toutes les histoires, certaines en entier avec narration et, chaque mois, une de plus.",
-    point3Title: "Premium ouvre tout",
-    point3Text: "L'abonnement mensuel débloque tout le catalogue, texte et audio. Vous résiliez ? Votre progression est conservée.",
+  home: {
+    metaTitle: "Entrelinhas : histoires érotiques à lire et à écouter",
+    metaDescription: "Histoires érotiques complètes pour les 18 ans et plus. Lisez gratuitement le début de chacune et écoutez avec narration celles marquées Gratuit.",
+    title: "Des histoires à lire et à écouter entre les lignes",
+    subtitle: "Romance, désir et rencontres improbables, à lire d'une traite ou à écouter la lumière éteinte. Commencez gratuitement, sans compte.",
+  },
+
+  authModal: {
+    aria: "Se connecter ou créer un compte",
+    tabs: "Se connecter ou créer un compte",
+    tabSignIn: "Se connecter",
+    tabSignUp: "Créer un compte",
   },
 
   auth: {
@@ -151,6 +174,8 @@ const fr: Messages = {
     text: "Entrelinhas publie de la fiction à contenu sexuel et est réservé aux personnes de 18 ans ou plus. En continuant, vous confirmez être majeur.",
     confirm: "J'ai 18 ans ou plus",
     leave: "Quitter",
+    proceed: "Continuer",
+    cancel: "Annuler",
   },
 
   offline: {
@@ -252,6 +277,7 @@ const fr: Messages = {
 
   story: {
     about: "À propos de l'histoire",
+    sentBy: "Envoyé par {name}",
     withNarration: "avec narration",
     signedOutPrompt: "Pour lire, confirmez que vous avez 18 ans ou plus.",
     confirmAge: "Confirmer l'âge",
@@ -310,6 +336,9 @@ const fr: Messages = {
     nextPart: "Partie suivante de la série · Partie {part}",
     moreWith: "Plus avec {name}",
     discoverMore: "Découvrir d'autres histoires",
+    loginTitle: "Connectez-vous pour continuer à lire",
+    loginBody: "Créez un compte gratuit ou connectez-vous pour garder votre progression et voir comment poursuivre <em>{title}</em>.",
+    loginNote: "C'est rapide et vous revenez à ce même endroit.",
   },
 
   library: {

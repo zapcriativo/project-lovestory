@@ -156,6 +156,15 @@ export const stories = pgTable("stories", {
   always_free: boolean("always_free").default(false).notNull(),
   /** Idioma do texto em stories/story_contents (o original); as traduções ficam em story_translations. */
   original_language: text("original_language").default("pt-BR").notNull(),
+  /** Ponto de vista do texto: "third" (padrão) ou "first" (contada por narrator_character_id). */
+  point_of_view: text("point_of_view").default("third").notNull(),
+  /** "story" (padrão) ou "anonymous" (conto anônimo enviado: sempre 1ª pessoa, com assinatura). */
+  format: text("format").default("story").notNull(),
+  /** Personagem que narra em 1ª pessoa (a voz do narrador é a dela). */
+  narrator_character_id: uuid("narrator_character_id"),
+  /** Assinatura do conto anônimo (nome fictício e cidade); NÃO faz parte do texto. */
+  signature_name: text("signature_name"),
+  signature_city: text("signature_city"),
 });
 
 export const story_contents = pgTable("story_contents", {
@@ -367,10 +376,10 @@ export const guided_acts = pgTable("guided_acts", {
   id: uuid("id").defaultRandom().primaryKey().notNull(),
   slug: text("slug").notNull().unique(),
   name: text("name").notNull(),
-  /** 'aquecimento' | 'ato'. */
-  phase: text("phase").$type<"aquecimento" | "ato">().notNull(),
-  /** 'aquecimento' | 'oral' | 'posicao' | 'anal'. */
-  category: text("category").$type<"aquecimento" | "oral" | "posicao" | "anal">().default("posicao").notNull(),
+  /** 'aquecimento' | 'ato' | 'final' (o final é o último segmento da sessão). */
+  phase: text("phase").$type<"aquecimento" | "ato" | "final">().notNull(),
+  /** 'aquecimento' | 'exibicao' | 'masturbacao' | 'oral' | 'posicao' | 'anal' | 'final' ('final' só na fase final, e vice-versa). */
+  category: text("category").$type<"aquecimento" | "exibicao" | "masturbacao" | "oral" | "posicao" | "anal" | "final">().default("posicao").notNull(),
   description: text("description").default("").notNull(),
   furniture: text("furniture").array().default(sql`'{}'::text[]`).notNull(),
   tags: text("tags").array().default(sql`'{}'::text[]`).notNull(),
@@ -408,8 +417,8 @@ export const guided_lines = pgTable("guided_lines", {
    */
   audio_parts: jsonb("audio_parts").$type<{ path: string | null; seconds: number; music: "play" | "pause" | null; text: string }[] | null>(),
   voice: text("voice"),
-  /** 'auto' | 'soft' | 'plain': como o TTS xAI entrega a fala (auto decide pelo tipo). */
-  delivery: text("delivery").$type<"auto" | "soft" | "plain">().default("auto").notNull(),
+  /** 'auto' | 'soft' | 'plain': como o TTS xAI entrega a fala (padrão: soft; auto decide pelo tipo). */
+  delivery: text("delivery").$type<"auto" | "soft" | "plain">().default("soft").notNull(),
   /** Versão do estilo do texto: 1 = antes de dez/2026 (robótico), 2 = conversa natural. */
   style_version: smallint("style_version").default(1).notNull(),
   published: boolean("published").default(false).notNull(),
@@ -439,7 +448,10 @@ export const guided_sessions = pgTable("guided_sessions", {
   user_id: uuid("user_id").notNull(),
   options: jsonb("options").default({}).notNull(),
   planned_seconds: integer("planned_seconds").default(0).notNull(),
+  /** Obsoleto: antes marcava a sessão só com a introdução (conta grátis). Sessões novas sempre false. */
   locked: boolean("locked").default(false).notNull(),
+  /** true = a sessão grátis da conta (no máximo uma por conta, para sempre: índice único parcial). */
+  free_trial: boolean("free_trial").default(false).notNull(),
   created_at: tstz("created_at").default(now).notNull(),
 });
 
@@ -604,6 +616,11 @@ export const story_catalog = pgView("story_catalog", {
   original_language: text("original_language").notNull(),
   /** Idiomas das traduções com texto pronto (sem o original). */
   translated_languages: text("translated_languages").array().notNull(),
+  point_of_view: text("point_of_view").notNull(),
+  format: text("format").notNull(),
+  narrator_character_id: uuid("narrator_character_id"),
+  signature_name: text("signature_name"),
+  signature_city: text("signature_city"),
 }).existing();
 
 export const category_catalog = pgView("category_catalog", {

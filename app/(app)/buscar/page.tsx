@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { getCatalog, getCategories, getCharacters, getOrigins, getTags, requireViewer } from "@/lib/data";
+import { getCatalog, getCategories, getCharacters, getOrigins, getTags } from "@/lib/data";
 import { countryFlag, isCountryCode } from "@/lib/format";
 import { formatCountry, formatLanguageName, upper } from "@/lib/i18n/format";
 import { DEFAULT_LANGUAGE } from "@/lib/constants";
@@ -21,7 +21,6 @@ const kindKeys = {
 } as const;
 
 export default async function SearchPage({ searchParams }: PageProps<"/buscar">) {
-  await requireViewer();
   const t = await getT();
   const sp = await searchParams;
   const q = typeof sp.q === "string" ? sp.q.slice(0, 80) : "";

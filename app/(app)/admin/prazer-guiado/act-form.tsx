@@ -12,8 +12,8 @@ export type ActFormValues = {
   id?: string;
   slug: string;
   name: string;
-  phase: "aquecimento" | "ato";
-  category: "aquecimento" | "oral" | "posicao" | "anal";
+  phase: "aquecimento" | "ato" | "final";
+  category: "aquecimento" | "exibicao" | "masturbacao" | "oral" | "posicao" | "anal" | "final";
   description: string;
   furniture: string[];
   tags: string[];
@@ -43,7 +43,11 @@ export const EMPTY_ACT: ActFormValues = {
   published: false,
 };
 
-const CATEGORY_LABELS = { aquecimento: "Aquecimento", oral: "Sexo oral", posicao: "Posição", anal: "Anal" } as const;
+const CATEGORY_LABELS = { aquecimento: "Aquecimento", exibicao: "Exibição", masturbacao: "Masturbação mútua", oral: "Sexo oral", posicao: "Posição", anal: "Anal", final: "Final" } as const;
+
+/** Categoria padrão ao trocar de fase: aquecimento e final têm a própria; ato usa a escolhida (ou posição). */
+const categoryFor = (phase: ActFormValues["phase"], current: ActFormValues["category"]): ActFormValues["category"] =>
+  phase === "aquecimento" || phase === "final" ? phase : current === "aquecimento" || current === "final" ? "posicao" : current;
 
 const slugify = (s: string) =>
   s
@@ -119,19 +123,20 @@ export function ActForm({ initial }: { initial: ActFormValues }) {
             value={v.phase}
             onChange={(e) => {
               const phase = e.target.value as ActFormValues["phase"];
-              setV((c) => ({ ...c, phase, category: phase === "aquecimento" ? "aquecimento" : c.category === "aquecimento" ? "posicao" : c.category }));
+              setV((c) => ({ ...c, phase, category: categoryFor(phase, c.category) }));
             }}
             className={inputStyles}
           >
             <option value="aquecimento">Passo de aquecimento</option>
             <option value="ato">Ato</option>
+            <option value="final">Ato final (fecha a sessão)</option>
           </select>
         </label>
         <label className="block space-y-1.5">
           <span className={labelCls}>Categoria</span>
-          <select value={v.category} onChange={(e) => set("category", e.target.value as ActFormValues["category"])} disabled={v.phase === "aquecimento"} className={inputStyles}>
+          <select value={v.category} onChange={(e) => set("category", e.target.value as ActFormValues["category"])} disabled={v.phase !== "ato"} className={inputStyles}>
             {(Object.keys(CATEGORY_LABELS) as (keyof typeof CATEGORY_LABELS)[])
-              .filter((c) => (v.phase === "aquecimento" ? c === "aquecimento" : c !== "aquecimento"))
+              .filter((c) => (v.phase === "ato" ? c !== "aquecimento" && c !== "final" : c === v.phase))
               .map((c) => (
                 <option key={c} value={c}>
                   {CATEGORY_LABELS[c]}

@@ -41,6 +41,23 @@ export const startGenerationSchema = z.object({
     .max(MAX_ACTS, `Escolha no máximo ${MAX_ACTS} atos e posições.`)
     .refine((list) => list.every(isActId), "Ato ou posição inválido.")
     .default([]),
+  /** Pessoa do texto: "third" (padrão) ou "first". O formato "anonymous" força "first". */
+  point_of_view: z.enum(["third", "first"], { error: "Ponto de vista inválido." }).optional(),
+  /** Quem narra em 1ª pessoa: id de uma personagem escolhida em `cast_ids`. Vazio/ausente = a IA escolhe na bíblia. */
+  narrator_id: z.union([z.literal(""), z.uuid("Narradora inválida.")]).optional(),
+  /** "story" (padrão) ou "anonymous" (conto anônimo enviado: 1ª pessoa, com assinatura "Nome - Cidade"). */
+  format: z.enum(["story", "anonymous"], { error: "Formato inválido." }).optional(),
+}).transform((d) => {
+  // Conto anônimo é sempre em 1ª pessoa (quem enviou é quem narra).
+  const format = d.format ?? "story";
+  const pointOfView = format === "anonymous" ? ("first" as const) : (d.point_of_view ?? "third");
+  return { ...d, format, point_of_view: pointOfView, narrator_id: d.narrator_id || undefined };
+}).refine((d) => !d.narrator_id || d.point_of_view === "first", {
+  path: ["narrator_id"],
+  message: "Escolher quem narra só vale na primeira pessoa.",
+}).refine((d) => !d.narrator_id || d.castIds.includes(d.narrator_id), {
+  path: ["narrator_id"],
+  message: "Quem narra precisa estar no elenco escolhido.",
 }).refine((d) => !d.translateTo.some((l) => l.toLowerCase() === d.language.toLowerCase()), {
   path: ["translateTo"],
   message: "Não traduza para o idioma original.",

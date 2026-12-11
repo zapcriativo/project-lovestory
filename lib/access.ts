@@ -1,11 +1,14 @@
-// Espelho, para a interface, da função SQL public.story_access (migration 20261207000000).
+// Espelho, para a interface, da função SQL public.story_access (migration 20261228000000).
 // A decisão que vale é a do banco (RLS + story_sample); isto só escolhe o que mostrar.
 //
 //   Premium (ou cancelada dentro do período) ......... completo (texto + áudio)
-//   sempre grátis (stories.always_free) .............. completo (texto + áudio) para qualquer conta logada, sem prazo
-//   grátis do mês, com a janela vigente .............. completo (texto + áudio) para qualquer conta logada
-//   conta grátis ...................................... amostra (~25% do texto), sem áudio
-//   história não lançada / sem conta / sem 18+ ....... nada
+//   sempre grátis (stories.always_free) .............. completo (texto + áudio) para qualquer pessoa, com ou sem conta, sem prazo
+//   grátis do mês, com a janela vigente .............. completo (texto + áudio) para qualquer pessoa, com ou sem conta
+//   conta grátis OU VISITANTE (sem login) ............ amostra (~25% do texto), sem áudio
+//   história não lançada / conta sem 18+ ............. nada
+//
+// O visitante lê exatamente como uma conta grátis; o que a conta acrescenta é progresso, biblioteca, seguir e a
+// possibilidade de assinar. Por isso o convite ao fim da amostra muda (`gate`): visitante -> entrar; conta grátis -> Premium.
 
 export type AccessLevel = "full" | "sample" | "none";
 export type AccessReason =
@@ -13,15 +16,24 @@ export type AccessReason =
   | "premium"
   | "always_free" // sempre grátis (sem prazo); vence o grátis do mês quando as duas valem
   | "free_month" // grátis do mês dentro da janela
-  | "free_plan" // conta grátis: só a amostra
+  | "free_plan" // conta grátis ou visitante: só a amostra
   | "not_released" // rascunho ou publish_at no futuro
-  | "signed_out"; // sem conta, ou conta sem 18+ confirmado
+  | "signed_out"; // conta sem 18+ confirmado (visitante NÃO cai aqui: lê como conta grátis)
+
+/**
+ * Convite a mostrar quando o acesso é só a amostra (null com acesso completo ou sem acesso):
+ *  - "login": a pessoa é visitante -> "Entre ou crie sua conta para continuar" (depois, Premium);
+ *  - "premium": a pessoa tem conta grátis -> "Assine o Premium para ler/ouvir tudo".
+ */
+export type ReadGate = "login" | "premium" | null;
 
 export type StoryAccess = {
   level: AccessLevel;
   reason: AccessReason;
   /** Narração/som ambiente disponíveis (só com acesso completo). */
   audio: boolean;
+  /** Qual convite mostrar ao fim da amostra (ver ReadGate). */
+  gate: ReadGate;
 };
 
 export type FreeWindow = { startsAt: string; endsAt: string };
@@ -48,17 +60,19 @@ export function isFreeWindowActive(window: FreeWindow | null | undefined, now: D
   return !!window && new Date(window.startsAt) <= now && now < new Date(window.endsAt);
 }
 
-const full = (reason: AccessReason): StoryAccess => ({ level: "full", reason, audio: true });
+const full = (reason: AccessReason): StoryAccess => ({ level: "full", reason, audio: true, gate: null });
+const none = (reason: AccessReason): StoryAccess => ({ level: "none", reason, audio: false, gate: null });
 
 export function storyAccess(input: AccessInput, now: Date = new Date()): StoryAccess {
-  if (!input.signedIn) return { level: "none", reason: "signed_out", audio: false };
-  if (input.isAdmin) return full("admin");
-  if (input.isAdult === false) return { level: "none", reason: "signed_out", audio: false };
-  if (!isReleased({ status: input.status, publishAt: input.publishAt }, now)) return { level: "none", reason: "not_released", audio: false };
-  if (input.hasPremium) return full("premium");
+  // Visitante (sem conta): Premium, admin e 18+ de perfil não existem para ele; o resto é igual à conta grátis.
+  const visitor = !input.signedIn;
+  if (!visitor && input.isAdmin) return full("admin");
+  if (!visitor && input.isAdult === false) return none("signed_out");
+  if (!isReleased({ status: input.status, publishAt: input.publishAt }, now)) return none("not_released");
+  if (!visitor && input.hasPremium) return full("premium");
   if (input.alwaysFree) return full("always_free");
   if (isFreeWindowActive(input.freeWindow, now)) return full("free_month");
-  return { level: "sample", reason: "free_plan", audio: false };
+  return { level: "sample", reason: "free_plan", audio: false, gate: visitor ? "login" : "premium" };
 }
 
 /** Na biblioteca/cards: mostra cadeado quando a pessoa só tem a amostra. */

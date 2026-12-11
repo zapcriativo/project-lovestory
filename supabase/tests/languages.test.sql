@@ -127,11 +127,11 @@ set local role anon;
 select is((select count(*)::int from public.languages), 4, 'visitante: lê os idiomas (seletor da landing)');
 select throws_ok($$ insert into public.languages (code, name, native_name, tts_language) values ('it', 'Italiano', 'Italiano', 'it') $$,
   '42501', null, 'visitante: não cria idioma');
-select throws_ok($$ select * from public.story_translations $$, '42501', null, 'visitante: sem acesso a story_translations');
-select throws_ok($$ select * from public.story_translation_contents $$, '42501', null, 'visitante: sem acesso a story_translation_contents');
-select throws_ok($$ select * from public.category_translations $$, '42501', null, 'visitante: sem acesso a category_translations');
-select throws_ok($$ select public.story_in_language('e9000000-0000-0000-0000-000000000001', 'en') $$, '42501', null, 'visitante: não chama story_in_language');
-select throws_ok($$ select * from public.story_sample('e9000000-0000-0000-0000-000000000001', 'en') $$, '42501', null, 'visitante: não chama story_sample');
+select is((select count(*)::int from public.story_translations where story_id = 'e9000000-0000-0000-0000-000000000002'), 0, 'visitante: sem tradução de rascunho');
+select is((select count(*)::int from public.story_translation_contents), 0, 'visitante: sem corpo de tradução de história paga');
+select is((select count(*)::int from public.category_translations where category_id = 'c9000000-0000-0000-0000-000000000002'), 0, 'visitante: sem tradução de categoria não publicada');
+select is(public.story_in_language('e9000000-0000-0000-0000-000000000001', 'en'), true, 'visitante: história lançada existe em en');
+select is((select count(*)::int from public.story_sample('e9000000-0000-0000-0000-000000000001', 'en')), 1, 'visitante: story_sample devolve a amostra em en');
 reset role;
 
 -- Conta grátis (amostra) ----------------------------------------------------------------------------------------

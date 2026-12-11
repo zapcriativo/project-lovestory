@@ -200,7 +200,9 @@ export function buildNarrationPlan(segments: EffectSegment[], opts: NarrationPla
 
   segments.forEach((segment, index) => {
     const voice = voiceFor(segment, opts);
-    const character = voice !== opts.narratorVoice && segment.kind === "speech";
+    // Fala de personagem = falante conhecido no mapa de vozes. Não compara a voz com a do narrador: em 1ª pessoa a
+    // narradora TEM a voz do narrador e suas falas continuam sendo de personagem (<soft>, [moan], sons de prazer).
+    const character = Boolean(segment.speaker && opts.voices.has(segment.speaker)) && segment.kind === "speech";
     const next = segments[index + 1];
     let text: string;
     if (segment.effect && !segment.text.trim()) {

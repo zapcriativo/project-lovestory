@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { getCatalog, getCurrentFreeStory, getLibraryEntry, getProgress, getSeriesForStory, getStoryBySlug, requireViewer } from "@/lib/data";
+import { getCatalog, getCurrentFreeStory, getLibraryEntry, getProgress, getSeriesForStory, getStoryBySlug, getViewer } from "@/lib/data";
 import { formatDuration, formatReleaseDate } from "@/lib/format";
 import { fullPositionToSample } from "@/lib/access";
 import { StoryCover } from "@/components/story-cover";
@@ -10,6 +10,7 @@ import { FollowButton } from "@/components/follow-button";
 import { durationLabel, freeKind, freeRing, freeUntilLabel, intensityOf, needsAudioNotice } from "@/components/story-meta";
 import { FreeBadge, IntensityFlames } from "@/components/story-badges";
 import { Badge, buttonStyles, Icon } from "@/components/ui";
+import { LoginButton } from "@/components/login-button";
 import { getEnabledLanguages, getT } from "@/lib/i18n/server";
 import { AudioUnavailable, FallbackNotice } from "@/components/language-notices";
 import { StoryLanguages } from "@/components/story-languages";
@@ -19,23 +20,25 @@ export async function generateMetadata({ params }: PageProps<"/historia/[slug]">
   const { slug } = await params;
   const t = await getT();
   const data = await getStoryBySlug(slug, t.locale);
-  return { title: data?.story.title ?? t("meta.storyFallback") };
+  const description = data?.story.tagline ?? data?.story.synopsis?.replace(/\s+/g, " ").trim().slice(0, 200);
+  return { title: data?.story.title ?? t("meta.storyFallback"), ...(description ? { description } : {}) };
 }
 
 export default async function StoryPage({ params }: PageProps<"/historia/[slug]">) {
   const { slug } = await params;
   const t = await getT();
-  const viewer = await requireViewer();
+  const viewer = await getViewer();
   const lang = t.locale;
   // Sem texto no idioma do site, a história vem no original (`isFallback`): a página não some.
   const data = await getStoryBySlug(slug, lang);
   if (!data) notFound();
-  const { story, tags, cast, access, sampleRatio, isFallback } = data;
+  const { story, tags, cast, access, sampleRatio, isFallback, signature } = data;
 
   const [saved, progress, seriesInfo, enabledLanguages] = await Promise.all([
-    getLibraryEntry(viewer.id, story.id!),
+    // Visitante não tem biblioteca nem progresso (nada é salvo sem conta).
+    viewer ? getLibraryEntry(viewer.id, story.id!) : Promise.resolve(false),
     // Só vale a escuta salva na narração deste idioma (em outro, `audioSeconds` vem 0).
-    getProgress(viewer.id, story.id!, story.language),
+    viewer ? getProgress(viewer.id, story.id!, story.language) : Promise.resolve(null),
     getSeriesForStory(story.id!, lang),
     getEnabledLanguages(),
   ]);
@@ -65,7 +68,9 @@ export default async function StoryPage({ params }: PageProps<"/historia/[slug]"
   const listenElsewhere = isFull && !narrated ? named(story.narration_languages) : [];
   const duration = durationLabel(story);
   const until = freeUntilLabel(story.free_until, t.locale);
-  const expired = Boolean(viewer.subscription) && !viewer.hasPremium;
+  const expired = Boolean(viewer?.subscription) && !viewer?.hasPremium;
+  // Fim da amostra: "login" (visitante) convida a entrar; "premium" (conta grátis) convida a assinar.
+  const loginGate = access.gate === "login";
   // A intensidade aparece em corações em chamas na meta; as demais tags seguem como chips.
   const intensity = intensityOf(tags);
   const chipTags = tags.filter((t) => t.kind !== "intensity");
@@ -74,7 +79,7 @@ export default async function StoryPage({ params }: PageProps<"/historia/[slug]"
   // Prévia de admin: rascunho ou agendada ainda não aparecem para as leitoras.
   const now = new Date();
   const adminPreview =
-    viewer.isAdmin && (story.status !== "published" || !story.publish_at || new Date(story.publish_at) > now)
+    viewer?.isAdmin && (story.status !== "published" || !story.publish_at || new Date(story.publish_at) > now)
       ? story.status !== "published"
         ? "Rascunho: só admins veem esta página."
         : story.publish_at
@@ -98,7 +103,7 @@ export default async function StoryPage({ params }: PageProps<"/historia/[slug]"
 
   return (
     <div className="space-y-10 pt-6">
-      <Link href="/descobrir" className="inline-flex items-center gap-2 text-sm text-muted hover:text-cream">
+      <Link href="/" className="inline-flex items-center gap-2 text-sm text-muted hover:text-cream">
         <Icon name="arrow-left" className="size-4" /> {t("common.back")}
       </Link>
 
@@ -134,6 +139,12 @@ export default async function StoryPage({ params }: PageProps<"/historia/[slug]"
           <div className="space-y-2" lang={story.language}>
             <h1 className="font-serif text-4xl leading-tight text-cream md:text-5xl">{story.title}</h1>
             {story.tagline && <p className="text-lg text-cream/85">{story.tagline}</p>}
+            {signature && (
+              <p className="text-sm italic text-muted">
+                {t("story.sentBy", { name: signature.name })}
+                {signature.city ? ` · ${signature.city}` : ""}
+              </p>
+            )}
           </div>
 
           <ul className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-cream/90" aria-label={t("story.about")}>
@@ -161,9 +172,15 @@ export default async function StoryPage({ params }: PageProps<"/historia/[slug]"
 
           {access.level !== "none" ? (
             <div className="flex flex-wrap items-center gap-3 pt-1">
-              <Link href={sampleDone ? "/assinatura" : `/ler/${slug}`} className={buttonStyles.primary}>
-                <Icon name="book" /> {readLabel}
-              </Link>
+              {sampleDone && loginGate ? (
+                <LoginButton next={`/ler/${slug}`} className={buttonStyles.primary}>
+                  <Icon name="book" /> {t("common.signInOrSignUp")}
+                </LoginButton>
+              ) : (
+                <Link href={sampleDone ? "/assinatura" : `/ler/${slug}`} className={buttonStyles.primary}>
+                  <Icon name="book" /> {readLabel}
+                </Link>
+              )}
               {canListen && (
                 <Link href={`/ler/${slug}?ouvir=1`} className={buttonStyles.outline}>
                   <Icon name="headphones" /> {audioAt > 3 ? t("story.continueListening", { time: formatDuration(audioAt) }) : t("cta.listen")}
@@ -176,7 +193,7 @@ export default async function StoryPage({ params }: PageProps<"/historia/[slug]"
               {access.reason === "signed_out" ? (
                 <>
                   <p className="text-cream">{t("story.signedOutPrompt")}</p>
-                  <Link href="/maiores" className="font-semibold text-rose hover:underline">
+                  <Link href={`/maiores?next=${encodeURIComponent(`/historia/${slug}`)}`} className="font-semibold text-rose hover:underline">
                     {t("story.confirmAge")}
                   </Link>
                 </>
@@ -221,9 +238,15 @@ export default async function StoryPage({ params }: PageProps<"/historia/[slug]"
               </ul>
               {expired && <p className="text-muted">{t("story.subscriptionEnded")}</p>}
               <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-1">
-                <Link href="/assinatura" className="inline-flex items-center gap-1.5 font-semibold text-amber hover:underline">
-                  {expired ? t("common.reactivate") : t("common.subscribe")} <Icon name="arrow-right" className="size-4" />
-                </Link>
+                {loginGate ? (
+                  <LoginButton next={`/historia/${slug}`} className="inline-flex items-center gap-1.5 font-semibold text-amber hover:underline">
+                    {t("common.signInOrSignUp")} <Icon name="arrow-right" className="size-4" />
+                  </LoginButton>
+                ) : (
+                  <Link href="/assinatura" className="inline-flex items-center gap-1.5 font-semibold text-amber hover:underline">
+                    {expired ? t("common.reactivate") : t("common.subscribe")} <Icon name="arrow-right" className="size-4" />
+                  </Link>
+                )}
                 {otherFree && (
                   <Link href={`/historia/${otherFree.slug}`} className="inline-flex items-center gap-1.5 text-cream underline-offset-2 hover:underline">
                     <Icon name="gift" className="size-4 text-amber" /> {t("story.freeMonthLink", { title: otherFree.title ?? "" })}

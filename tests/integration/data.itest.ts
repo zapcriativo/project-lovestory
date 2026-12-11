@@ -141,17 +141,76 @@ const anonCount = (table: string, where: string) =>
     throw e;
   });
 
-describe("(a) visitante (anon)", () => {
-  it("não lê texto completo, catálogo, mídia nem amostra", async () => {
-    expect(await anonCount("story_contents", `story_id = '${ids.always}'`)).toBe(0);
-    expect(await anonCount("stories", `id = '${ids.always}'`)).toBe(0);
-    expect(await anonCount("story_catalog", `id = '${ids.always}'`)).toBe(0);
-    expect(await anonCount("story_assets", `story_id = '${ids.always}'`)).toBe(0);
-    const sample = await as(null, (tx) => data.readStoryTextFromDb(tx, ids.always)).catch((e) => (db.pgErrorCode(e) === "42501" ? null : Promise.reject(e)));
-    expect(sample).toBeNull();
+describe("(a) visitante (anon): site aberto, lê como conta grátis", () => {
+  it("não lê o texto completo, as mídias nem o catálogo de história paga: só a amostra", async () => {
+    // Existe no catálogo (lançada), mas o corpo e os assets só saem pela amostra.
+    expect(await anonCount("stories", `id = '${ids.paid}'`)).toBe(1);
+    expect(await anonCount("story_catalog", `id = '${ids.paid}'`)).toBe(1);
+    expect(await anonCount("story_contents", `story_id = '${ids.paid}'`)).toBe(0);
+    expect(await anonCount("story_assets", `story_id = '${ids.paid}'`)).toBe(0);
+    const r = await as(null, (tx) => data.readStoryTextFromDb(tx, ids.paid));
+    expect(r?.mode).toBe("sample");
+    if (r?.mode !== "sample") throw new Error("esperava amostra");
+    expect(r.sample).toContain("Parágrafo 1.");
+    expect(r.sample).not.toContain(MARKER);
+    expect(r.ratio).toBeGreaterThan(0.2);
+    expect(r.ratio).toBeLessThan(0.3);
     session.userId = null;
-    expect(await data.getStoryReading(ids.always)).toBeNull();
-    expect(await data.getStoryBySlug(slug("sempre"))).toBeNull();
+    const reading = await data.getStoryReading(ids.paid);
+    expect(reading?.mode).toBe("sample");
+    expect(reading?.mode === "sample" && reading.body).not.toContain(MARKER);
+  });
+  it("sempre grátis e grátis do mês na janela: inteiras, como para a conta grátis; fora da janela: amostra", async () => {
+    for (const id of [ids.always, ids.monthly]) {
+      const r = await as(null, (tx) => data.readStoryTextFromDb(tx, id));
+      expect(r?.mode).toBe("full");
+      if (r?.mode !== "full") throw new Error("esperava completo");
+      expect(r.content.body).toContain(MARKER);
+    }
+    expect((await as(null, (tx) => data.readStoryTextFromDb(tx, ids.oldMonthly)))?.mode).toBe("sample");
+    session.userId = null;
+    expect((await data.getStoryReading(ids.always))?.mode).toBe("full");
+  });
+  it("não vê rascunho nem agendada", async () => {
+    for (const id of [ids.draft, ids.future]) {
+      expect(await as(null, (tx) => data.readStoryTextFromDb(tx, id))).toBeNull();
+      expect(await anonCount("stories", `id = '${id}'`)).toBe(0);
+      expect(await anonCount("story_catalog", `id = '${id}'`)).toBe(0);
+      expect(await anonCount("story_contents", `story_id = '${id}'`)).toBe(0);
+    }
+    session.userId = null;
+    expect(await data.getStoryBySlug(slug("rascunho"))).toBeNull();
+    expect(await data.getStoryBySlug(slug("agendada"))).toBeNull();
+    expect(await data.getStoryReading(ids.draft)).toBeNull();
+  });
+  it("getStoryBySlug: acesso de amostra com convite para entrar (gate login); sempre grátis sem convite", async () => {
+    session.userId = null;
+    const paid = await data.getStoryBySlug(slug("paga"));
+    expect(paid?.access).toMatchObject({ level: "sample", reason: "free_plan", audio: false, gate: "login" });
+    expect(paid?.sampleRatio).toBeGreaterThan(0.2);
+    const always = await data.getStoryBySlug(slug("sempre"));
+    expect(always?.access).toMatchObject({ level: "full", reason: "always_free", audio: true, gate: null });
+    expect((await data.getStoryBySlug(slug("mes")))?.access).toMatchObject({ level: "full", reason: "free_month", gate: null });
+  });
+  it("nada pessoal: perfil, assinatura, biblioteca e progresso negados; Premium e viewer nulos", async () => {
+    for (const t of ["profiles", "subscriptions", "library_entries", "reading_progress"]) {
+      await expect(count(null, t)).rejects.toMatchObject({}); // 42501 (sem grant) ou erro do driver
+      expect(await anonCount(t, "true")).toBe(0);
+    }
+    session.userId = null;
+    expect(await data.getViewer()).toBeNull();
+    expect(await data.getFollowedCharacters()).toEqual([]);
+  });
+  it("não escreve nada", async () => {
+    await expect(as(null, (tx) => tx.execute(sql`update public.stories set title = 'x' where id = ${ids.paid}`))).rejects.toBeTruthy();
+    await expect(as(null, (tx) => tx.execute(sql`insert into public.library_entries (user_id, story_id) values (${ids.free1}, ${ids.paid})`))).rejects.toBeTruthy();
+    await expect(as(null, (tx) => tx.execute(sql`insert into public.reading_progress (user_id, story_id, position) values (${ids.free1}, ${ids.paid}, 0.5)`))).rejects.toBeTruthy();
+    const { followStory, saveProgress } = await import("@/lib/actions/library");
+    const { toggleFollowCharacter } = await import("@/lib/actions/characters");
+    session.userId = null;
+    expect(await followStory(ids.paid)).toEqual({ ok: false, error: "not_signed_in" });
+    expect(await saveProgress({ storyId: ids.paid, position: 0.3 })).toEqual({ ok: false, error: "not_signed_in" });
+    expect(await toggleFollowCharacter(ids.charBR)).toMatchObject({ following: false, error: "not_signed_in" });
   });
   it("roda como anon, sem uid", async () => {
     const r = await as(null, async (tx) => (await tx.execute(sql`select current_user as u, auth.uid() as uid`)).rows[0]);
@@ -419,10 +478,15 @@ describe("(h) catálogo com tags, busca, origem e elenco", () => {
     expect(page?.stories.map((s) => s.id)).toEqual([ids.paid]);
     expect(page?.isFollowing).toBe(false);
   });
-  it("visitante recebe catálogo vazio, não erro", async () => {
+  it("visitante vê o catálogo lançado (com acesso de visitante) e as personagens publicadas, nunca rascunho/agendada", async () => {
     session.userId = null;
-    expect(await data.getCatalog({ q: RUN })).toEqual([]);
-    expect(await data.getCharacters()).toEqual([]);
+    const list = await data.getCatalog({ q: RUN });
+    expect(list.map((s) => s.id).sort()).toEqual([ids.paid, ids.always, ids.monthly, ids.oldMonthly].sort());
+    expect(list.find((s) => s.id === ids.paid)?.access).toMatchObject({ level: "sample", gate: "login" });
+    expect(list.find((s) => s.id === ids.always)?.access).toMatchObject({ level: "full", gate: null });
+    expect((await data.getCharacters()).map((c) => c.slug)).toContain(slug("br"));
+    expect((await data.getCurrentFreeStory())?.id).toBe(ids.monthly);
+    expect((await data.getCharacterBySlug(slug("br")))?.isFollowing).toBe(false);
   });
 });
 
@@ -547,13 +611,18 @@ describe("(i) categorias e séries", () => {
     expect(await data.getSeriesByCharacter("nao-e-uuid")).toEqual([]);
   });
 
-  it("não vaza para visitante nem some a série quando só resta uma história liberada", async () => {
+  it("visitante vê só categoria/série publicada e só partes lançadas; depois, a série não some com uma história só", async () => {
     session.userId = null;
-    expect(await data.getCategories()).toEqual([]);
-    expect(await data.getCategoryBySlug(cslug("a"))).toBeNull();
-    expect(await data.getSeriesBySlug(sslug("pub"))).toBeNull();
-    expect(await data.getSeriesForStory(sid.s2)).toBeNull();
-    expect(await data.getSeriesByCharacter(chr.couple)).toEqual([]);
+    expect((await data.getCategories()).map((c) => c.slug)).toContain(cslug("a"));
+    expect((await data.getCategories()).map((c) => c.slug)).not.toContain(cslug("oculta"));
+    expect((await data.getCategoryBySlug(cslug("a")))?.stories.every((s) => s.status === "published")).toBe(true);
+    expect(await data.getCategoryBySlug(cslug("oculta"))).toBeNull();
+    const serie = await data.getSeriesBySlug(sslug("pub"));
+    expect(serie?.parts.map((p) => p.story.id)).toEqual([sid.s1, sid.s2, sid.s3]);
+    expect(serie?.parts.every((p) => p.story.access.gate === "login" || p.story.access.level === "full")).toBe(true);
+    expect((await data.getSeriesForStory(sid.s2))?.part).toBe(2);
+    expect(await data.getSeriesBySlug(sslug("rasc"))).toBeNull();
+    expect((await data.getSeriesByCharacter(chr.couple)).map((x) => x.slug)).toEqual([sslug("pub")]);
     // Despublicar duas das três lançadas: "Parte X de N" passa a contar só a que sobrou.
     await db.withServiceDb((tx) => tx.execute(sql`update public.stories set status = 'draft' where id in (${sid.s1}, ${sid.s3})`));
     session.userId = ids.free1;
