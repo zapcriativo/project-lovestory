@@ -167,6 +167,15 @@ function listenImagesProgress(result: unknown) {
   return { done, total, missing: Math.max(0, total - done) };
 }
 
+type ListenModels = { image?: string; sceneImage?: string; intimateEdit?: string; intimateImage?: string };
+
+/** Modelos que o job de imagens do modo ouvir usa de fato (cena e íntimas); `image` é só o padrão de capa e avatar. */
+function listenModelsText(m: ListenModels | undefined) {
+  if (!m) return "padrão";
+  const parts = [m.sceneImage && `cena: ${m.sceneImage}`, m.intimateEdit && `íntima: ${m.intimateEdit}`, m.intimateImage && `íntima do zero: ${m.intimateImage}`].filter(Boolean);
+  return parts.length ? parts.join(" · ") : (m.image ?? "padrão");
+}
+
 export default async function GenerationPage({ params }: PageProps<"/admin/gerar/[id]">) {
   const { id } = await params;
   if (!z.uuid().safeParse(id).success) notFound();
@@ -233,7 +242,7 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
             </p>
           ) : singleStep === "listen" ? (
             <p className="text-xs text-muted">
-              Só imagens do modo ouvir · modelo de imagem: <code>{(settings.models as { image?: string } | undefined)?.image ?? "padrão"}</code> · custo registrado:{" "}
+              Só imagens do modo ouvir · modelos: <code>{listenModelsText(settings.models as ListenModels | undefined)}</code> · custo registrado:{" "}
               <span className="whitespace-nowrap">US$ {Number(job.cost_usd).toFixed(3)}</span>
             </p>
           ) : singleStep === "music" ? (
