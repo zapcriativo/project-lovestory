@@ -5,6 +5,7 @@ import { countryFlag, countryLabel, isCountryCode } from "@/lib/format";
 import { CharacterAvatar } from "@/components/character-avatar";
 import { buttonStyles } from "@/components/ui";
 import { CharactersTable } from "./characters-table";
+import { DuplicateNamesPanel } from "./duplicate-names-panel";
 
 export const metadata: Metadata = { title: "Personagens" };
 // As server actions da tela (gerar avatares com IA) rodam nesta rota: cada chamada gera um avatar, mas a Venice pode demorar.
@@ -30,6 +31,7 @@ export default async function AdminCharactersPage() {
           Nova personagem
         </Link>
       </div>
+      <DuplicateNamesPanel />
       <CharactersTable
         characters={characters.map((c) => ({
           id: c.id,
