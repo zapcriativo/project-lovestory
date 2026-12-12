@@ -16,6 +16,11 @@ import { durationLabel } from "@/components/story-meta";
 import { ContinueReading } from "@/components/continue-reading";
 import { FreeMonthFeature } from "@/components/free-month-feature";
 import { fullPositionToSample } from "@/lib/access";
+import { sampleRecent, shuffleRecent } from "@/lib/shuffle";
+
+// Janela das mais recentes que o Descobrir embaralha a cada visita (a página é dinâmica: lê cookies e searchParams).
+const RECENT_WINDOW = 30;
+const eraOf = (s: { era?: string | null }) => s.era ?? "contemporary";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getT();
@@ -57,7 +62,8 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/">) {
   const progressBySlug = new Map(library.filter((i) => i.progress).map((i) => [i.story.slug, i]));
   // O destaque do topo não repete a grátis do mês, que tem seção própria logo abaixo.
   const heroPool = all.filter((s) => s.id !== freeStory?.id);
-  const featured = heroPool.filter((s) => s.featured).concat(heroPool.filter((s) => !s.featured)).slice(0, 3);
+  // Destaque: 3 da janela das mais recentes (destacadas primeiro na ordem do catálogo), sorteadas a cada visita.
+  const featured = sampleRecent(heroPool, RECENT_WINDOW, 3, Math.random, eraOf);
 
   const slides: HeroSlide[] = featured.map((s) => {
     const item = progressBySlug.get(s.slug);
@@ -105,6 +111,8 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/">) {
   const hasFilter = Boolean(personagem || origem || representacao);
   const locked = (s: (typeof filtered)[number]) => s.access.level !== "full";
   const hasAlwaysFree = all.some((s) => s.always_free);
+  // Listagem: sem filtro, a janela das mais recentes é embaralhada (no servidor, uma vez por requisição); com filtro mantém a ordem.
+  const listed = hasFilter ? filtered : shuffleRecent(filtered, RECENT_WINDOW, Math.random, eraOf);
 
   return (
     <div className="space-y-12 pt-4 md:pt-6">
@@ -319,7 +327,7 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/">) {
               </p>
             )}
             <StoryGrid>
-              {filtered.map((s) => (
+              {listed.map((s) => (
                 <StoryCard key={s.id} story={s} locked={locked(s)} />
               ))}
             </StoryGrid>

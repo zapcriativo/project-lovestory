@@ -9,6 +9,7 @@ import { Badge, buttonStyles, cx } from "@/components/ui";
 import { formatReleaseDate } from "@/lib/format";
 import { languageBadgeCodes, shortCode } from "@/components/admin-translations";
 import { durationLabel, intensityOf, launchLabel } from "@/components/story-meta";
+import { BulkCoverDialog } from "./bulk-cover-dialog";
 import { DeleteStoryButton } from "./historias/[id]/delete-story-button";
 import type { getAdminStoryList } from "@/lib/data";
 
@@ -28,6 +29,7 @@ export function StoriesTable({ stories, nowIso }: { stories: AdminStoryRow[]; no
   const [result, setResult] = useState<Result>(null);
   const [pending, startTransition] = useTransition();
   const headerRef = useRef<HTMLInputElement>(null);
+  const [coverItems, setCoverItems] = useState<{ id: string; title: string }[] | null>(null);
 
   // Ignora ids que sumiram da lista (ex.: excluída em outra aba) para a contagem nunca mentir.
   const validIds = useMemo(() => new Set(stories.map((s) => s.id)), [stories]);
@@ -72,6 +74,7 @@ export function StoriesTable({ stories, nowIso }: { stories: AdminStoryRow[]; no
 
   return (
     <div className="space-y-3">
+      {coverItems && <BulkCoverDialog items={coverItems} onClose={() => setCoverItems(null)} />}
       {ids.length > 0 && (
         <div
           role="toolbar"
@@ -86,6 +89,14 @@ export function StoriesTable({ stories, nowIso }: { stories: AdminStoryRow[]; no
           </button>
           <button type="button" disabled={pending} onClick={() => apply("draft")} className={cx(buttonStyles.outline, "px-4 py-2 text-sm")}>
             {pending ? "Aplicando…" : "Voltar para rascunho"}
+          </button>
+          <button
+            type="button"
+            disabled={pending}
+            onClick={() => setCoverItems(stories.filter((s) => ids.includes(s.id)).map((s) => ({ id: s.id, title: s.title })))}
+            className={cx(buttonStyles.outline, "px-4 py-2 text-sm")}
+          >
+            Refazer capa
           </button>
           <button type="button" disabled={pending} onClick={() => toggleAll(false)} className={cx(buttonStyles.ghost, "text-sm")}>
             Limpar seleção

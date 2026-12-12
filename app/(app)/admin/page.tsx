@@ -6,6 +6,8 @@ import { buttonStyles } from "@/components/ui";
 import { StoriesTable } from "./stories-table";
 
 export const metadata: Metadata = { title: "Admin" };
+// "Refazer capa" em lote chama a action uma história por vez a partir desta página.
+export const maxDuration = 300;
 
 export default async function AdminHome() {
   const stories = await getAdminStoryList();
