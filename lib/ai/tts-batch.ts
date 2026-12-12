@@ -10,6 +10,7 @@ import { publicErrorMessage } from "@/lib/safe-error";
 import { isTransientVeniceError, VeniceError } from "@/lib/venice/errors";
 import type { RateLimitState } from "@/lib/venice/rate-limit";
 import type { TtsRequest } from "@/lib/ai/narration";
+import { modelRefusesExplicit, ttsModelLabel } from "@/lib/ai/voices";
 
 export type SpeechResult = { audio: Uint8Array; rate: RateLimitState | null };
 
@@ -29,6 +30,8 @@ export const realClock: Clock = {
 export const TTS_ATTEMPTS = 6;
 /** Esperas entre tentativas sem pista da Venice: ~4 s, 10 s, 20 s, 40 s, 60 s (±20% de jitter). */
 export const TTS_BACKOFF_MS = [4_000, 10_000, 20_000, 40_000, 60_000] as const;
+/** ElevenLabs/Gemini respondem à cena de sexo com 500/400 que não passam em nova tentativa: só 2 tentativas (a 2ª cobre um 500 passageiro). */
+export const TTS_ATTEMPTS_REFUSING_MODELS = 2;
 /** Retry-After maior que isso = limite longo (ex.: diário): não adianta esperar dentro da chamada. */
 export const TTS_MAX_WAIT_MS = 90_000;
 /** Concorrência padrão do TTS (VENICE_TTS_CONCURRENCY muda; 1 a 4). */
@@ -238,8 +241,21 @@ export async function narratePending(
   return outcome;
 }
 
+/**
+ * Recusa de conteúdo do modelo de voz (só ElevenLabs e Gemini, que não narram texto sexual: ElevenLabs responde HTTP 500 e o
+ * Gemini HTTP 400 "content policy"). null = não parece recusa (ou modelo que narra tudo, como o xAI).
+ */
+export function ttsRefusalMessage(e: unknown, model: string): string | null {
+  if (!modelRefusesExplicit(model) || !(e instanceof VeniceError)) return null;
+  const policy = e.status === 400 && /content policy|política de conteúdo/i.test(`${e.message} ${e.body ?? ""}`);
+  if (e.status !== 500 && !policy) return null;
+  return `O modelo ${ttsModelLabel(model)} recusou este trecho (HTTP ${e.status}): ele não narra texto sexual explícito. Use o xAI para esta história, ou escolha esse modelo só para histórias sem cena de sexo.`;
+}
+
 /** Mensagem curta para o admin quando a narração para por limite/erro. */
-export function narrationErrorMessage(e: unknown): string {
+export function narrationErrorMessage(e: unknown, model?: string): string {
+  const refusal = model ? ttsRefusalMessage(e, model) : null;
+  if (refusal) return refusal;
   if (e instanceof VeniceError && e.status === 429) {
     const wait = e.retryAfterMs !== undefined ? ` A Venice libera de novo em ~${Math.max(1, Math.ceil(e.retryAfterMs / 60_000))} min.` : "";
     return `Limite de requisições da Venice atingido mesmo esperando.${wait} Os trechos já narrados foram guardados; "Tentar de novo" continua de onde parou.`;

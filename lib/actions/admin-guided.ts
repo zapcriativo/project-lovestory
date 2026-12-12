@@ -34,7 +34,8 @@ import {
 } from "@/lib/guided/options";
 import { buildGuidedActLinesPrompt, buildGuidedPoolLinesPrompt, filterGuidedLevel, normalizeGuidedLine, parseGuidedActLines, parseGuidedPoolLines, resolveGuidedLineEdit } from "@/lib/guided/prompts";
 import { GUIDED_MEDIA_BUCKET, narrateGuidedLineAudio, spentCostOf, withSpentCost } from "@/lib/guided/speech";
-import { guidedTtsText } from "@/lib/guided/speech-text";
+import { guidedTtsCharacters, guidedTtsText } from "@/lib/guided/speech-text";
+import { ttsCostUsd } from "@/lib/ai/estimate";
 import { narrationKey, silenceMarksError } from "@/lib/guided/tags";
 import { parseAudioParts } from "@/lib/guided/catalog";
 import { filterGuidedVariety } from "@/lib/guided/variety";
@@ -50,7 +51,9 @@ import {
   guidedNarrationGuessUsd,
 } from "@/lib/guided/estimate";
 import { musicSpec } from "@/lib/ai/music";
-import { voiceIdSchemaFor } from "@/lib/ai/voices";
+import { isSelectableTtsModel, voiceIdSchemaFor, VOICE_SAMPLE_MAX_CHARS } from "@/lib/ai/voices";
+import { voiceModelGroups, type VoiceModelGroup } from "@/lib/ai/voice-catalog";
+import { ttsRefusalMessage } from "@/lib/ai/tts-batch";
 import { buildPortraitPrompt } from "@/lib/venice/portrait-prompt";
 import {
   chat,
@@ -952,7 +955,7 @@ const narratorSchema = z.object({
   description: z.string().trim().max(1000).default(""),
   visual: z.string().trim().max(1000).default(""),
   voice: z.string().trim().min(1),
-  ttsModel: z.string().trim().min(1).default("tts-xai-v1"),
+  ttsModel: z.string().trim().min(1).refine(isSelectableTtsModel, "Modelo de voz inválido.").default("tts-xai-v1"),
   speed: z.number().min(0.7).max(1.5).default(0.9),
   avatarAlt: z.string().trim().max(200).nullish(),
   published: z.boolean().default(true),
@@ -997,24 +1000,65 @@ export async function saveGuidedNarrator(input: z.input<typeof narratorSchema>):
   }
 }
 
-let lastPreviewAt = 0;
+/** Anti-abuso da prévia: uma por segundo POR MODELO (cada modelo tem o próprio limite de requisições). */
+const lastPreviewAt = new Map<string, number>();
 
-/** Prévia curta da voz (data URL MP3), com as marcas e o <soft> como nas falas. Texto padrão se vier vazio. */
-export async function previewGuidedNarratorVoice(input: { voice: string; speed?: number; ttsModel?: string; text?: string }): Promise<GuidedAdminResult<{ audio: string; costUsd: number }>> {
+/**
+ * Prévia curta da voz (data URL MP3), com as marcas e o <soft> como nas falas (só o xAI as entende; nos outros modelos elas saem
+ * do texto). `ttsModel`: xAI, ElevenLabs, Gemini ou MiniMax (padrão xAI); a voz é validada contra ele. `text` até 400 caracteres;
+ * vazio = frase padrão. ElevenLabs e Gemini recusam texto sexual (o erro diz isso).
+ */
+export async function previewGuidedNarratorVoice(input: { voice: string; speed?: number; ttsModel?: string; text?: string }): Promise<GuidedAdminResult<{ audio: string; costUsd: number; model: string; characters: number }>> {
   await requireAdmin();
   if (!veniceEnabled()) return NO_VENICE;
   const model = input?.ttsModel || "tts-xai-v1";
+  if (!isSelectableTtsModel(model)) return { ok: false, error: "Modelo de voz inválido." };
   if (!voiceIdSchemaFor(model).safeParse(input?.voice).success) return { ok: false, error: "Voz inválida para o modelo de narração." };
   const speed = z.number().min(0.7).max(1.5).catch(0.9).parse(input?.speed ?? 0.9);
-  if (Date.now() - lastPreviewAt < 1000) return { ok: false, error: "Aguarde um instante entre as prévias." };
-  lastPreviewAt = Date.now();
-  const sample = normalizeGuidedLine(input?.text || "Oi, vocês dois. [breath] Cheguem mais perto… [pause] Eu quero ver tudo de pertinho.", "incentivo");
+  if (Date.now() - (lastPreviewAt.get(model) ?? 0) < 1000) return { ok: false, error: "Aguarde um instante entre as prévias." };
+  lastPreviewAt.set(model, Date.now());
+  const sample = normalizeGuidedLine((input?.text || "Oi, vocês dois. [breath] Cheguem mais perto… [pause] Eu quero ver tudo de pertinho.").slice(0, VOICE_SAMPLE_MAX_CHARS), "incentivo");
   const text = guidedTtsText(sample, model);
+  if (!text) return { ok: false, error: "O trecho ficou vazio." };
   try {
     const { audio } = await speechWithRateLimit(text, { voice: input.voice, model, language: "pt-BR", speed });
-    return { ok: true, audio: `data:audio/mpeg;base64,${audio.toString("base64")}`, costUsd: guidedNarrationCostUsd([sample], model) };
+    return { ok: true, audio: `data:audio/mpeg;base64,${audio.toString("base64")}`, costUsd: guidedNarrationCostUsd([sample], model), model, characters: text.length };
   } catch (e) {
-    return { ok: false, error: publicErrorMessage(e, "Não foi possível gerar a prévia.") };
+    return { ok: false, error: ttsRefusalMessage(e, model) ?? publicErrorMessage(e, "Não foi possível gerar a prévia.") };
+  }
+}
+
+export type GuidedVoiceModelGroup = VoiceModelGroup & {
+  /** US$ para narrar 1.000 caracteres neste modelo (o texto que vai ao TTS). */
+  per1000CharsUsd: number;
+};
+
+/**
+ * Lista unificada de vozes para a narradora do Prazer Guiado: xAI, ElevenLabs, Gemini e MiniMax agrupados por modelo.
+ * Referência de custo (`estimatedCostUsd` de cada grupo) = narrar TODAS as falas de texto do catálogo atual (`guided_lines`,
+ * sem as `final` legadas; é o que "Renarrar" faria com a voz nova), contando os caracteres que vão àquele modelo (marcas do xAI
+ * saem nos outros). `per1000CharsUsd` serve para a pessoa escalar a conta. Sem falas no catálogo, usa-se 0 e só `per1000CharsUsd` vale.
+ * `current` = modelo e voz da narradora (`narratorId`, senão a padrão); ElevenLabs e Gemini recusam texto sexual explícito
+ * (as falas do nível 2 são explícitas), por isso `refusesExplicit` vem true neles.
+ */
+export async function getGuidedVoiceCatalog(narratorId?: string): Promise<GuidedAdminResult<{ models: GuidedVoiceModelGroup[]; current: { model: string; voice: string } | null; lines: number; sampleMaxChars: number }>> {
+  const admin = await requireAdmin();
+  const id = narratorId === undefined ? undefined : z.uuid().safeParse(narratorId);
+  if (id && !id.success) return { ok: false, error: "Narradora inválida." };
+  try {
+    const { narrator, lines } = await withViewer(admin.id, async (tx) => {
+      const narrator = id?.success ? ((await tx.select().from(guided_narrators).where(eq(guided_narrators.id, id.data)).limit(1))[0] ?? null) : await loadDefaultNarrator(tx);
+      const lines = await tx
+        .select({ text: guided_lines.text, kind: guided_lines.kind, delivery: guided_lines.delivery })
+        .from(guided_lines)
+        .where(notLegacyFinal);
+      return { narrator, lines };
+    });
+    const items = lines.map((l) => ({ text: l.text, kind: l.kind, delivery: l.delivery }));
+    const models = voiceModelGroups((m) => guidedTtsCharacters(items, m)).map((g) => ({ ...g, per1000CharsUsd: ttsCostUsd(1000, g.model) }));
+    return { ok: true, models, current: narrator ? { model: narrator.tts_model, voice: narrator.voice } : null, lines: lines.length, sampleMaxChars: VOICE_SAMPLE_MAX_CHARS };
+  } catch {
+    return { ok: false, error: "Não foi possível carregar as vozes." };
   }
 }
 

@@ -3,6 +3,7 @@
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { createContext, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { acknowledgeAge, confirmAge, type AccountFormState } from "@/lib/actions/auth";
+import { decideUrlLogin } from "@/components/auth-url";
 import { Modal } from "@/components/modal";
 import { SignInForm } from "@/components/sign-in-form";
 import { SignUpForm } from "@/components/sign-up-form";
@@ -53,8 +54,9 @@ export function AuthDialogs({
   // Fechar é local (o cookie já foi gravado); `needsAge` do servidor vira false após o router.refresh().
   const [ageDismissed, setAgeDismissed] = useState(false);
   const ageOpen = needsAge && !ageDismissed;
+  // Lembra que o portão apareceu nesta visita (needsAge vira false após o refresh): "Prosseguir" não abre o login sozinho.
+  const [ageWasShown] = useState(needsAge);
   const [login, setLogin] = useState<{ next: string | null; tab: Tab; fromUrl: boolean } | null>(null);
-
 
   const openLogin = useCallback(
     (options?: OpenOptions) => {
@@ -81,14 +83,24 @@ export function AuthDialogs({
       )}
       {/* useSearchParams precisa de Suspense; o gatilho por URL só liga o estado acima. */}
       <Suspense fallback={null}>
-        <UrlTrigger signedIn={signedIn} onOpen={(next) => setLogin({ next, tab: "signin", fromUrl: true })} />
+        <UrlTrigger signedIn={signedIn} ageOpen={ageOpen} ageWasShown={ageWasShown} onOpen={(next) => setLogin({ next, tab: "signin", fromUrl: true })} />
       </Suspense>
     </AuthDialogContext.Provider>
   );
 }
 
 /** `?entrar=1&next=<caminho>` (e `?sessao=expirada`) abrem o pop-up. Quem já está logada só tem a URL limpa. */
-function UrlTrigger({ signedIn, onOpen }: { signedIn: boolean; onOpen: (next: string | null) => void }) {
+function UrlTrigger({
+  signedIn,
+  ageOpen,
+  ageWasShown,
+  onOpen,
+}: {
+  signedIn: boolean;
+  ageOpen: boolean;
+  ageWasShown: boolean;
+  onOpen: (next: string | null) => void;
+}) {
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
@@ -101,10 +113,19 @@ function UrlTrigger({ signedIn, onOpen }: { signedIn: boolean; onOpen: (next: st
       router.replace(safeNext(next) ?? pathname);
       return;
     }
-    onOpen(safeNext(next));
-    // Abre uma vez por mudança de URL.
+    const decision = decideUrlLogin({ wants, hasValidNext: safeNext(next) !== null, ageOpen, ageWasShown });
+    if (decision === "open") {
+      onOpen(safeNext(next));
+    } else if (decision === "clean") {
+      // A pessoa só aceitou o 18+: a home fica aberta, sem login. Tira os parâmetros do pop-up da URL.
+      const sp = new URLSearchParams(search);
+      for (const key of DIALOG_PARAMS) sp.delete(key);
+      const q = sp.toString();
+      router.replace(q ? `${pathname}?${q}` : pathname, { scroll: false });
+    }
+    // Reavalia por mudança de URL ou quando o portão de 18+ fecha.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wants, search, signedIn]);
+  }, [wants, search, signedIn, ageOpen]);
   return null;
 }
 

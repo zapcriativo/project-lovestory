@@ -64,6 +64,13 @@ describe("povBlock e prompts", () => {
     }
   });
 
+  it("1ª pessoa com narradora única: falas narradas na 1ª, sem exemplo de diálogo com travessão", () => {
+    const b = povBlock(first, "Ana");
+    expect(b).toContain("Cheguei e disse oi pra ele");
+    expect(b).not.toContain("— Vem — eu disse");
+    expect(text(partPrompt(bible, first, 1, [], ""))).toMatch(/NÃO escreva linhas de diálogo/);
+  });
+
   it("bíblia sem narradora escolhida pede 'narrator'; escolhida, fixa o nome", () => {
     expect(text(biblePrompt("Tema qualquer longo", "", first, ["media"]))).toContain('"narrator"');
     const cast = [{ id: "n1", slug: "ana", name: "Ana", age: 30, origin: null, personality: "", visual: "", coupleName: null, stories: [] }];

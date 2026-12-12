@@ -11,11 +11,12 @@ import { countWords, minutesForWords } from "@/lib/story-text";
 import { veniceEnabled, veniceModels } from "@/lib/venice/client";
 import { musicCostUsd } from "@/lib/ai/music";
 import { voiceLabel } from "@/lib/ai/voices";
-import { estimateRenarration, getStoryVoices } from "@/lib/actions/voices";
+import { estimateRenarration, getVoiceCatalogForStory } from "@/lib/actions/voices";
 import { estimateListenImages } from "@/lib/actions/listen";
 import { estimateRegenerateListenImages } from "@/lib/actions/listen-regenerate";
 import { estimateAmbient } from "@/lib/actions/ambient";
 import { StoryCover } from "@/components/story-cover";
+import { pickVoiceSamples } from "@/components/voice-samples";
 import { buttonStyles, FormMessage, Icon } from "@/components/ui";
 import { StoryForm } from "../story-form";
 import { CoverPanel } from "./cover-panel";
@@ -61,7 +62,7 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
     getAdminCategories(),
     getAdminSeries(),
     getFreeMonthWindows(),
-    getStoryVoices(id),
+    getVoiceCatalogForStory(id),
     estimateRenarration(id),
     estimateListenImages(id),
     estimateRegenerateListenImages(id),
@@ -105,7 +106,7 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
       return { code: r.code, name: r.name, hasRow: Boolean(t), values: { title: t?.title ?? "", tagline: t?.tagline ?? "", synopsis: t?.synopsis ?? "", coverAlt: t?.cover_alt ?? "" } };
     });
 
-  const estimatedCostUsd = renarration.ok ? renarration.estimatedCostUsd : 0;
+  const voiceSamples = pickVoiceSamples(body);
   // Mais recente, caso haja mais de um (assets vêm por created_at).
   const musicAsset = data.assets.filter((a) => a.kind === "music").at(-1);
   const musicSeconds = veniceModels.musicSeconds();
@@ -200,7 +201,8 @@ export default async function EditStoryPage({ params, searchParams }: PageProps<
       <VoicesPanel
         storyId={story.id}
         load={voices}
-        estimatedCostUsd={estimatedCostUsd}
+        renarration={renarration.ok ? renarration : null}
+        samples={voiceSamples}
         wordCount={story.word_count}
         hasNarration={Boolean(story.narration_path)}
         otherLanguages={<TranslatePicker storyId={story.id} mode="narration" rows={languageRows} hasOriginalText={hasText} veniceEnabled={veniceEnabled()} />}

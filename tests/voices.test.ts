@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   ALL_VOICE_IDS,
@@ -23,13 +24,12 @@ import { estimateCostUsd, ttsCostUsd, ttsRequestsCostUsd } from "@/lib/ai/estima
 const XAI = "tts-xai-v1";
 const MINIMAX = "tts-minimax-speech-02-hd";
 
-// Mesma lista de public.is_known_voice (migration 20261208000000_voices_by_model.sql).
-const DB_KNOWN_VOICES = [
-  "CalmWoman", "CasualGuy", "DeepVoiceMan", "DeterminedMan", "ElegantMan", "ExuberantGirl", "FriendlyPerson",
-  "ImposingManner", "InspirationalGirl", "LivelyGirl", "LovelyGirl", "PatientMan", "SweetGirl", "WiseWoman", "YoungKnight",
-  "ara", "eve", "leo", "rex", "sal", "luna", "celeste", "ursa", "iris", "carina", "helios", "orion", "zenith",
-  "perseus", "altair", "cosmo", "lux", "kepler", "rigel", "castor", "zagan", "sirius", "naksh", "atlas", "helix", "lumen",
-];
+// Lista de public.is_known_voice: lida da migration mais recente que a redefine (a fonte da verdade do banco).
+const DB_KNOWN_VOICES = (() => {
+  const sql = readFileSync("supabase/migrations/20270109000000_tts_models_per_story.sql", "utf8");
+  const body = sql.slice(sql.indexOf("array["), sql.indexOf("]);"));
+  return [...body.matchAll(/'([^']+)'/g)].map((m) => m[1]);
+})();
 
 describe("catálogo de vozes por modelo", () => {
   it("padrão é o xAI", () => {

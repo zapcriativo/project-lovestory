@@ -126,7 +126,7 @@ export function pickCheapestSeedream(inputImages: number): string {
  */
 export const ESTIMATE_INTIMATE_INPUT_IMAGES = 3;
 
-/** US$ por 1M caracteres narrados. */
+/** US$ por 1M caracteres narrados (GET /models?type=tts da Venice, conferido em 12/12/2026). */
 export const TTS_PRICES: Record<string, number> = {
   "tts-xai-v1": 18.75,
   "tts-minimax-speech-02-hd": 125,
@@ -134,6 +134,7 @@ export const TTS_PRICES: Record<string, number> = {
   "tts-inworld-1-5-max": 12.5,
   "tts-gradium-v1": 47.5,
   "tts-elevenlabs-turbo-v2-5": 62.5,
+  "tts-gemini-3-1-flash": 187.5,
 };
 
 /** Média de caracteres por palavra em pt-BR, com espaços (outros idiomas: charsPerWordFor, lib/ai/languages.ts). */
@@ -165,9 +166,14 @@ export function translationCostLines(o: { words: number; languages: readonly str
   });
 }
 
+/** US$ por 1M caracteres do modelo de TTS (o mesmo valor que ttsCostUsd usa). */
+export function ttsPricePerMillionUsd(model: string) {
+  return TTS_PRICES[model] ?? 62.5;
+}
+
 /** Custo em US$ de narrar `characters` caracteres (a Venice não devolve o custo do TTS na resposta). */
 export function ttsCostUsd(characters: number, model: string) {
-  return (characters / 1_000_000) * (TTS_PRICES[model] ?? 62.5);
+  return (characters / 1_000_000) * ttsPricePerMillionUsd(model);
 }
 
 /** Custo em US$ de uma lista de pedidos de TTS: caracteres enviados (texto de cada pedido) × preço do modelo. */

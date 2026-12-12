@@ -1,100 +1,96 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, useTransition } from "react";
-import { previewVoice, renarrateStory, saveStoryVoices } from "@/lib/actions/voices";
-import type { StoryVoices } from "@/lib/ai/voice-cast";
-import type { VoiceOption } from "@/lib/ai/voices";
-import { Badge, buttonStyles, cx, FormMessage, Icon, inputStyles } from "@/components/ui";
+import { useState, useTransition } from "react";
+import { previewVoice, renarrateStory, saveStoryVoices, type StoryVoiceCatalog } from "@/lib/actions/voices";
+import { Badge, buttonStyles, FormMessage, Icon } from "@/components/ui";
+import { usd, VoicePicker, type VoiceSelection } from "@/components/voice-picker";
 
-const genderGroups = [
-  ["f", "Femininas"],
-  ["m", "Masculinas"],
-  ["neutral", "Neutras"],
-] as const;
-
-const genderLabel = { f: "feminina", m: "masculina" } as const;
-
-function usd(value: number) {
-  return value.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: value < 0.1 ? 3 : 2 });
-}
+/** O que `estimateRenarration` devolve (modelo salvo na história). */
+export type RenarrationEstimate = { estimatedCostUsd: number; words: number; model: string; modelLabel: string; refusesExplicit: boolean };
 
 /**
- * Vozes da narração: narrador (desta história) e personagens (valem para todas as histórias delas),
- * com pré-escuta, salvar e "Renarrar história" (confirma o custo antes de criar a geração).
+ * Voz da narração: compara vozes de vários modelos (xAI, ElevenLabs, Gemini, MiniMax) com um trecho da própria história,
+ * salva modelo + voz e "Renarrar história" (confirma o custo, no modelo escolhido, antes de criar a geração).
  */
 export function VoicesPanel({
   storyId,
   load,
-  estimatedCostUsd,
+  renarration,
+  samples,
   wordCount,
   hasNarration,
   otherLanguages,
 }: {
   storyId: string;
-  load: { ok: true; voices: StoryVoices | null; multiVoice: boolean; model: string; options: VoiceOption[] } | { ok: false; error: string };
-  estimatedCostUsd: number;
+  load: ({ ok: true } & StoryVoiceCatalog) | { ok: false; error: string };
+  /** Estimativa no modelo SALVO (null = não carregou; a tela usa o custo do grupo). */
+  renarration: RenarrationEstimate | null;
+  /** Trechos da história (~250-350 caracteres) para pré-ouvir; vazio = a pessoa escreve. */
+  samples: string[];
   wordCount: number;
   hasNarration: boolean;
   /** Botão "Gerar narração em outros idiomas" (vem da página, que conhece as traduções). */
   otherLanguages?: React.ReactNode;
 }) {
   const router = useRouter();
-  const voices = load.ok ? load.voices : null;
-  const initial = {
-    narrator: voices?.narrator ?? "",
-    members: Object.fromEntries((voices?.members ?? []).map((m) => [m.id, m.voice])) as Record<string, string>,
-  };
-  const [narrator, setNarrator] = useState(initial.narrator);
-  const [members, setMembers] = useState(initial.members);
+  const current = load.ok ? load.current : null;
+  const [selection, setSelection] = useState<VoiceSelection>({ model: current?.model ?? "", voice: current?.voice ?? "" });
   const [message, setMessage] = useState<{ error?: string; success?: string } | null>(null);
-  /** Amostra tocando agora / sendo gerada. */
-  const [previewing, setPreviewing] = useState<string | null>(null);
-  const [loadingKey, setLoadingKey] = useState<string | null>(null);
-  const [previewError, setPreviewError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [pending, start] = useTransition();
-  const audioRef = useRef<HTMLAudioElement | null>(null);
 
-  useEffect(() => () => audioRef.current?.pause(), []);
-
-  if (!load.ok) {
+  if (!load.ok || !current) {
     return (
       <Shell>
-        <FormMessage error={load.error} />
+        <FormMessage error={load.ok ? "Não foi possível carregar as vozes." : load.error} />
       </Shell>
     );
   }
 
-  const options = load.options;
-  const changedMembers = Object.fromEntries(Object.entries(members).filter(([id, v]) => v !== initial.members[id]));
-  const narratorChanged = narrator !== initial.narrator;
-  const dirty = narratorChanged || Object.keys(changedMembers).length > 0;
+  const groups = load.models;
+  const labelOf = (model: string) => groups.find((g) => g.model === model)?.label ?? model;
+  const savedGroup = groups.find((g) => g.model === current.model);
+  const selectedGroup = groups.find((g) => g.model === selection.model);
+  const selectionValid = Boolean(selectedGroup?.voices.some((v) => v.id === selection.voice));
+  // O modelo do ambiente pode não ter lista de vozes (ex.: Kokoro): a pessoa ainda escolhe um dos quatro.
+  const savedHasVoices = Boolean(savedGroup);
+  const dirty = selectionValid && (selection.model !== current.model || selection.voice !== current.voice);
   const hasText = wordCount > 0;
+  // Se a pessoa não mexeu, vale a estimativa do modelo salvo; mexeu, o custo do modelo escolhido (será salvo antes de narrar).
+  const renarrateCost = dirty && selectedGroup ? selectedGroup.estimatedCostUsd : (renarration?.estimatedCostUsd ?? selectedGroup?.estimatedCostUsd ?? 0);
+  const renarrateGroup = dirty ? selectedGroup : (savedGroup ?? selectedGroup);
+  const refusesExplicit = dirty ? Boolean(selectedGroup?.refusesExplicit) : (renarration?.refusesExplicit ?? Boolean(savedGroup?.refusesExplicit));
+  const renarrateModelLabel = dirty ? labelOf(selection.model) : (renarration?.modelLabel ?? labelOf(current.model));
 
   const save = async () => {
-    const result = await saveStoryVoices({
-      storyId,
-      narrator: narratorChanged ? narrator : undefined,
-      characters: changedMembers,
-    });
-    return result;
+    // Ainda no modelo do ambiente e sem tê-lo escolhido: grava só a voz, o modelo continua "o padrão do ambiente".
+    const keepDefault = !current.explicit && selection.model === current.model;
+    return saveStoryVoices({ storyId, ...(keepDefault ? {} : { narratorTtsModel: selection.model }), narrator: selection.voice });
   };
 
   const onSave = () =>
     start(async () => {
       setMessage(null);
-      setPreviewError(null);
       const result = await save();
-      setMessage(result.ok ? { success: "Vozes salvas. Para ouvir na história, renarre." } : { error: result.error });
+      setMessage(result.ok ? { success: `Voz salva (${labelOf(result.model)}). Para ouvir na história, renarre.` } : { error: result.error });
       if (result.ok) router.refresh();
+    });
+
+  const onUseDefault = () =>
+    start(async () => {
+      setMessage(null);
+      const result = await saveStoryVoices({ storyId, narratorTtsModel: null });
+      if (!result.ok) return setMessage({ error: result.error });
+      setSelection({ model: result.model, voice: result.voice });
+      setMessage({ success: `Voltou ao modelo padrão do ambiente (${labelOf(result.model)}).` });
+      router.refresh();
     });
 
   const onRenarrate = () =>
     start(async () => {
       setMessage(null);
-      setPreviewError(null);
-      if (dirty && load.multiVoice) {
+      if (dirty) {
         const saved = await save();
         if (!saved.ok) {
           setMessage({ error: saved.error });
@@ -110,126 +106,55 @@ export function VoicesPanel({
       router.push(`/admin/gerar/${result.jobId}`);
     });
 
-  const preview = (key: string, voice: string, name: string) => {
-    if (!voice) return;
-    // Clicar de novo no que está tocando = parar.
-    if (previewing === key) {
-      audioRef.current?.pause();
-      setPreviewing(null);
-      return;
-    }
-    setPreviewError(null);
-    audioRef.current?.pause();
-    setPreviewing(null);
-    setLoadingKey(key);
-    previewVoice(voice, `Oi, eu sou ${name}. Ela me olhou devagar, sem pressa nenhuma. — Fica mais um pouco — pediu, baixinho.`)
-      .then((result) => {
-        if (!result.ok) {
-          setPreviewError(result.error);
-          return;
-        }
-        const audio = new Audio(result.audio);
-        audioRef.current = audio;
-        audio.onended = () => setPreviewing((p) => (p === key ? null : p));
-        setPreviewing(key);
-        audio.play().catch((err: unknown) => {
-          const blocked = err instanceof DOMException && err.name === "NotAllowedError";
-          setPreviewError(blocked ? "O navegador bloqueou o áudio. Toque de novo." : "A amostra chegou, mas não deu para tocar este áudio.");
-          setPreviewing(null);
-        });
-      })
-      .catch(() => setPreviewError("Não foi possível gerar a amostra agora."))
-      .finally(() => setLoadingKey(null));
-  };
-
-  const row = (key: string, label: React.ReactNode, sub: string, value: string, onChange: (v: string) => void, previewName: string, suggested?: boolean) => (
-    <li key={key} className="grid gap-2 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,16rem)_auto] sm:items-center sm:gap-3">
-      <div className="min-w-0">
-        <p className="flex flex-wrap items-center gap-2 text-sm font-medium text-cream">
-          {label}
-          {suggested && <Badge>Sugerida</Badge>}
-        </p>
-        <p className="text-xs text-muted">{sub}</p>
-      </div>
-      <select aria-label={`Voz de ${previewName}`} value={value} onChange={(e) => onChange(e.target.value)} className={inputStyles}>
-        {genderGroups.map(([g, groupLabel]) => {
-          const list = options.filter((o) => o.gender === g);
-          if (!list.length) return null;
-          return (
-            <optgroup key={g} label={groupLabel}>
-              {list.map((o) => (
-                <option key={o.id} value={o.id}>
-                  {o.label}
-                </option>
-              ))}
-            </optgroup>
-          );
-        })}
-      </select>
-      <button
-        type="button"
-        onClick={() => preview(key, value, previewName)}
-        disabled={!value || loadingKey !== null}
-        aria-label={previewing === key ? `Parar amostra da voz de ${previewName}` : `Ouvir amostra da voz de ${previewName}`}
-        aria-busy={loadingKey === key}
-        title="Ouvir amostra"
-        className={cx(buttonStyles.icon, "justify-self-start", previewing === key && "bg-rose/15")}
-      >
-        {loadingKey === key ? (
-          <span className="size-4 animate-spin rounded-full border-2 border-cream/30 border-t-cream" aria-hidden />
-        ) : (
-          <Icon name={previewing === key ? "pause" : "play"} className="size-4" />
-        )}
-      </button>
-    </li>
-  );
-
   return (
-    <Shell model={load.model}>
-      {!load.multiVoice ? (
+    <Shell modelLabel={labelOf(current.model)} model={current.model} isDefault={!current.explicit}>
+      {!savedHasVoices && (
         <p className="rounded-lg border border-amber/40 bg-amber/10 px-3 py-2 text-sm text-cream">
-          O modelo de voz atual (<code>{load.model}</code>) narra tudo com uma voz só. Para ter uma voz por personagem, defina{" "}
-          <code>VENICE_TTS_MODEL=tts-xai-v1</code> no <code>.env.local</code> e reinicie o app.
+          O modelo de voz atual (<code>{current.model}</code>) não oferece escolha de voz. Escolha abaixo um dos modelos com vozes (xAI, ElevenLabs, Gemini ou MiniMax) para esta história,
+          ou defina <code>VENICE_TTS_MODEL=tts-xai-v1</code> no <code>.env.local</code> e reinicie o app.
         </p>
-      ) : (
-        <>
-          <ul className="divide-y divide-line/50">
-            {row("narrator", "Narrador", "Desta história", narrator, setNarrator, "narrador", voices?.narratorSuggested && !narratorChanged)}
-            {(voices?.members ?? []).map((m) =>
-              row(
-                m.id,
-                m.name,
-                [`${m.age} anos`, m.gender ? genderLabel[m.gender] : null].filter(Boolean).join(" · "),
-                members[m.id] ?? m.voice,
-                (v) => setMembers((prev) => ({ ...prev, [m.id]: v })),
-                m.name,
-                m.suggested && !(m.id in changedMembers),
-              ),
-            )}
-          </ul>
-          {(voices?.members ?? []).length === 0 && (
-            <p className="text-sm text-muted">Nenhuma personagem individual no elenco: só o narrador fala. Ligue personagens no formulário acima.</p>
-          )}
-          <p className="flex items-start gap-2 text-xs text-muted">
-            <Icon name="users" className="mt-0.5 size-4 shrink-0" />
-            Trocar a voz de uma personagem vale para todas as histórias dela. Narrações já prontas só mudam quando forem renarradas.
-          </p>
-          {previewError && (
-            <p role="alert" className="text-sm text-rose">
-              {previewError}
-            </p>
-          )}
-          <button type="button" onClick={onSave} disabled={pending || !dirty} className={buttonStyles.outline}>
-            {pending && !confirming ? "Salvando…" : "Salvar vozes"}
-          </button>
-        </>
       )}
+      <p className="text-xs text-muted">
+        Compare vozes ouvindo um trecho da própria história; o custo ao lado de cada modelo é o de narrar a história inteira ({load.words.toLocaleString("pt-BR")} palavras).
+      </p>
+
+      <VoicePicker
+        label="Voz da narradora (lê a história inteira, falas e narração)"
+        groups={groups}
+        value={selection}
+        onChange={(next) => {
+          setSelection(next);
+          setMessage(null);
+        }}
+        groupCostNote="para narrar esta história"
+        samples={samples}
+        sampleMaxChars={load.sampleMaxChars}
+        preview={(a) => previewVoice(a.voice, a.text || undefined, undefined, a.model)}
+        explicitNote="Se a história tem cena de sexo, a narração falha neste modelo. Use o xAI (ou o MiniMax) para ela; os demais servem a histórias sem cena explícita."
+        suggested={!current.explicit && !dirty}
+      />
+
+      <p className="flex items-start gap-2 text-xs text-muted">
+        <Icon name="headphones" className="mt-0.5 size-4 shrink-0" />
+        Modelo e voz valem só para esta história. Narrações já prontas só mudam quando forem renarradas.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" onClick={onSave} disabled={pending || !dirty} className={buttonStyles.outline}>
+          {pending && !confirming ? "Salvando…" : "Salvar voz"}
+        </button>
+        {current.explicit && (
+          <button type="button" onClick={onUseDefault} disabled={pending} className={buttonStyles.ghost}>
+            Usar o padrão do ambiente ({labelOf(load.defaultModel)})
+          </button>
+        )}
+      </div>
 
       <div className="space-y-3 border-t border-line/50 pt-4">
         <div>
           <p className="text-sm font-medium text-cream">{hasNarration ? "Renarrar história" : "Narrar história"}</p>
           <p className="text-xs text-muted">
-            Narra o texto inteiro {load.multiVoice ? "com as vozes salvas" : "com a voz do modelo"}.
+            Narra o texto inteiro com {dirty ? "a voz escolhida acima (ela é salva antes)" : "a voz salva"}
+            {renarrateGroup ? ` no ${renarrateGroup.label}` : ""}.
             {hasNarration ? " A narração atual continua no ar até a nova ficar pronta." : ""}
           </p>
         </div>
@@ -240,9 +165,14 @@ export function VoicesPanel({
         ) : (
           <div role="alertdialog" aria-labelledby="renarrate-title" className="space-y-3 rounded-lg border border-amber/40 bg-amber/10 p-4 text-sm">
             <p id="renarrate-title" className="text-cream">
-              Custo estimado: <strong>~US$ {usd(estimatedCostUsd)}</strong> na Venice ({wordCount.toLocaleString("pt-BR")} palavras).
-              {dirty && load.multiVoice ? " As vozes alteradas serão salvas antes." : ""} Continuar?
+              Custo estimado: <strong>~{usd(renarrateCost)}</strong> no {renarrateModelLabel} ({wordCount.toLocaleString("pt-BR")} palavras).
+              {dirty ? " A voz alterada será salva antes." : ""} Continuar?
             </p>
+            {refusesExplicit && (
+              <p className="text-cream">
+                <strong>Atenção:</strong> {renarrateModelLabel} não narra cenas de sexo explícito; em história média ou intensa a narração vai falhar. Troque para o xAI se for o caso.
+              </p>
+            )}
             <div className="flex flex-wrap gap-2">
               <button type="button" onClick={onRenarrate} disabled={pending} className={buttonStyles.primary}>
                 {pending ? "Iniciando…" : "Confirmar e narrar"}
@@ -262,16 +192,18 @@ export function VoicesPanel({
   );
 }
 
-function Shell({ children, model }: { children: React.ReactNode; model?: string }) {
+function Shell({ children, model, modelLabel, isDefault }: { children: React.ReactNode; model?: string; modelLabel?: string; isDefault?: boolean }) {
   return (
     <section id="vozes" aria-labelledby="voices-title" className="scroll-mt-24 space-y-4 rounded-xl border border-line/60 bg-plum/60 p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 id="voices-title" className="flex items-center gap-2 font-serif text-2xl text-cream">
-          <Icon name="headphones" className="size-6 text-rose" /> Vozes da narração
+          <Icon name="headphones" className="size-6 text-rose" /> Voz da narração
         </h2>
         {model && (
-          <span className="text-xs text-muted">
-            modelo <code>{model}</code>
+          <span className="flex flex-wrap items-center gap-2 text-xs text-muted">
+            modelo salvo: <strong className="text-cream">{modelLabel}</strong>
+            {modelLabel !== model && <code className="hidden sm:inline">{model}</code>}
+            <Badge tone={isDefault ? "muted" : "rose"}>{isDefault ? "padrão do ambiente" : "escolhido nesta história"}</Badge>
           </span>
         )}
       </div>

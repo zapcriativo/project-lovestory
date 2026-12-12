@@ -441,6 +441,28 @@ export function segmentForNarration(body: string, cast: NarrationCast[], lang = 
 }
 
 /**
+ * Narração com UMA voz só (a narradora; decisão do beta, dez/2026): um segmento de narração por parágrafo, sem falantes,
+ * na mesma numeração de storyParagraphs. Serve ao original e à tradução (mesmos parágrafos); a pausa depois do
+ * parágrafo é a do texto (`---` vira troca de cena).
+ */
+export function segmentNarratorOnly(body: string): NarrationSegment[] {
+  const segments: NarrationSegment[] = [];
+  let paragraphIndex = -1;
+  for (const block of parseStoryText(body)) {
+    if (block.type === "hr") {
+      if (segments.length) segments[segments.length - 1].breakAfter = "scene";
+      continue;
+    }
+    if (block.type === "asset") continue;
+    const text = (block.type === "h2" ? block.text : block.parts.map((p) => p.text).join("")).trim();
+    if (!text) continue;
+    paragraphIndex++;
+    segments.push({ id: segments.length, speaker: null, kind: "narration", text, breakAfter: "paragraph", paragraph: paragraphIndex });
+  }
+  return segments;
+}
+
+/**
  * Divisão falante/narrador de uma TRADUÇÃO: reusa a segmentação do ORIGINAL por índice de parágrafo (a tradução tem os
  * mesmos parágrafos, na mesma ordem), em vez de depender da pontuação e dos verbos de elocução do idioma novo.
  *  - parágrafo só de narração no original → o parágrafo traduzido inteiro é narração;

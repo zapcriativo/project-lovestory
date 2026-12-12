@@ -1,15 +1,24 @@
 // Vozes da narração POR MODELO de TTS e a escolha automática por personagem.
 // Regras puras, sem banco nem API: testáveis. O banco aceita a união das listas
-// (public.is_known_voice, migration 20261208000000); o app valida contra o modelo em uso.
+// (public.is_known_voice, migrations 20261208000000 e 20270109000000); o app valida contra o modelo escolhido.
 //
-// Padrão: xAI TTS v1 (tts-xai-v1, US$ 18,75 por 1M caracteres, MP3). Para voltar ao MiniMax basta
+// Padrão: xAI TTS v1 (tts-xai-v1, US$ 18,75 por 1M caracteres, MP3/WAV). Para voltar ao MiniMax basta
 // VENICE_TTS_MODEL=tts-minimax-speech-02-hd no .env. Modelos fora daqui (Kokoro etc.) narram com uma voz só.
+//
+// Modelos que o admin pode escolher POR HISTÓRIA (stories.narrator_tts_model; nulo = o do ambiente) e na narradora do
+// Prazer Guiado (SELECTABLE_TTS_MODELS): xAI, ElevenLabs Turbo v2.5 (US$ 62,50/1M) e Gemini 3.1 Flash TTS (US$ 187,50/1M);
+// MiniMax segue disponível (US$ 125/1M). Os ids de voz NÃO colidem entre famílias (xAI em minúsculas, MiniMax em
+// CamelCase, ElevenLabs/Gemini com inicial maiúscula e nomes diferentes), então o id é só o nome da voz e o modelo
+// vem do par (modelo, voz). Testado ao vivo na Venice (12/12/2026):
+//   ElevenLabs: `language` só aceita código curto ("pt"; "pt-BR" dá 400); só MP3; marcadores do xAI são LIDOS em voz alta.
+//   Gemini: `language` "pt-BR" aceito; MP3/Opus/WAV; `[long pause]` vira pausa de ~1,7 s; marcadores do xAI são lidos.
+//   Os dois recusam texto sexual (ElevenLabs: HTTP 500; Gemini: HTTP 400 "content policy"): ver MODEL_REFUSES_EXPLICIT.
 
 import { z } from "zod";
 import { builtinProfileCode } from "@/lib/ai/languages";
 
 export type VoiceGender = "f" | "m" | "neutral";
-export type TtsFamily = "minimax" | "xai";
+export type TtsFamily = "minimax" | "xai" | "elevenlabs" | "gemini";
 
 export type VoiceOption = {
   id: string;
@@ -29,6 +38,9 @@ export type VoiceOption = {
 type VoiceTrait = "warm" | "bold" | "calm" | "authority" | "elegant" | "wise";
 
 export const DEFAULT_TTS_MODEL = "tts-xai-v1";
+export const MINIMAX_TTS_MODEL = "tts-minimax-speech-02-hd";
+export const ELEVENLABS_TTS_MODEL = "tts-elevenlabs-turbo-v2-5";
+export const GEMINI_TTS_MODEL = "tts-gemini-3-1-flash";
 
 // MiniMax Speech-02 HD: 15 vozes descritas pelo próprio fornecedor.
 export const MINIMAX_VOICES = [
@@ -88,9 +100,83 @@ export const XAI_VOICES = [
   { id: "lumen", label: "Lumen — neutra", gender: "neutral", ages: [18, 60], traits: ["warm", "calm"], autoCast: false },
 ] as const satisfies readonly VoiceOption[];
 
-export const VOICE_CATALOG: Record<TtsFamily, readonly VoiceOption[]> = { minimax: MINIMAX_VOICES, xai: XAI_VOICES };
+// ElevenLabs Turbo v2.5: 21 vozes (GET /models?type=tts, 12/12/2026). Quem descreve as vozes é o fornecedor só pelo nome;
+// gênero = rótulo público das "default voices" da ElevenLabs (conferido pela altura média F0 de uma amostra pt-BR:
+// bate em todas, exceto que Charlotte, Eric e Callum têm tom que não separa sozinho; River é neutra no fornecedor).
+// Ficam FORA da escolha automática (autoCast: false) até serem testadas com nomes brasileiros em elenco.
+// Atenção: a ElevenLabs avisou que as "default voices" expiram em 31/12/2026 (substituídas por "Infinity voices");
+// a Venice pode remapear os nomes. Conferir depois dessa data.
+const NO_TRAITS: readonly VoiceTrait[] = [];
+const OPEN_AGES = [18, 60] as const;
+export const ELEVENLABS_VOICES = [
+  { id: "Alice", label: "Alice — feminina", gender: "f" },
+  { id: "Aria", label: "Aria — feminina", gender: "f" },
+  { id: "Bill", label: "Bill — masculina", gender: "m" },
+  { id: "Brian", label: "Brian — masculina", gender: "m" },
+  { id: "Callum", label: "Callum — masculina", gender: "m" },
+  { id: "Charlie", label: "Charlie — masculina", gender: "m" },
+  { id: "Charlotte", label: "Charlotte — feminina", gender: "f" },
+  { id: "Chris", label: "Chris — masculina", gender: "m" },
+  { id: "Daniel", label: "Daniel — masculina", gender: "m" },
+  { id: "Eric", label: "Eric — masculina", gender: "m" },
+  { id: "George", label: "George — masculina", gender: "m" },
+  { id: "Jessica", label: "Jessica — feminina", gender: "f" },
+  { id: "Laura", label: "Laura — feminina", gender: "f" },
+  { id: "Liam", label: "Liam — masculina", gender: "m" },
+  { id: "Lily", label: "Lily — feminina", gender: "f" },
+  { id: "Matilda", label: "Matilda — feminina", gender: "f" },
+  { id: "Rachel", label: "Rachel — feminina", gender: "f" },
+  { id: "River", label: "River — neutra", gender: "neutral" },
+  { id: "Roger", label: "Roger — masculina", gender: "m" },
+  { id: "Sarah", label: "Sarah — feminina", gender: "f" },
+  { id: "Will", label: "Will — masculina", gender: "m" },
+].map((v) => ({ ...v, ages: OPEN_AGES, traits: NO_TRAITS, autoCast: false })) as readonly VoiceOption[];
 
-const DEFAULT_NARRATOR: Record<TtsFamily, string> = { minimax: "CalmWoman", xai: "ara" };
+// Gemini 3.1 Flash TTS: 30 vozes. Gênero = o publicado pela Google para estas vozes (docs do Chirp 3 HD, mesmos nomes),
+// conferido pela altura média F0 de uma amostra pt-BR (coerente; Gacrux é feminina de tom grave, e Orus/Schedar
+// masculinas que a medição leu uma oitava acima). Fora da escolha automática (autoCast: false).
+const GEMINI_F = ["Achernar", "Aoede", "Autonoe", "Callirrhoe", "Despina", "Erinome", "Gacrux", "Kore", "Laomedeia", "Leda", "Pulcherrima", "Sulafat", "Vindemiatrix", "Zephyr"];
+const GEMINI_M = ["Achird", "Algenib", "Algieba", "Alnilam", "Charon", "Enceladus", "Fenrir", "Iapetus", "Orus", "Puck", "Rasalgethi", "Sadachbia", "Sadaltager", "Schedar", "Umbriel", "Zubenelgenubi"];
+export const GEMINI_VOICES = [...GEMINI_F.map((id) => ({ id, gender: "f" as const })), ...GEMINI_M.map((id) => ({ id, gender: "m" as const }))]
+  .sort((a, b) => a.id.localeCompare(b.id))
+  .map((v) => ({ ...v, label: `${v.id} — ${v.gender === "f" ? "feminina" : "masculina"}`, ages: OPEN_AGES, traits: NO_TRAITS, autoCast: false })) as readonly VoiceOption[];
+
+export const VOICE_CATALOG: Record<TtsFamily, readonly VoiceOption[]> = {
+  minimax: MINIMAX_VOICES,
+  xai: XAI_VOICES,
+  elevenlabs: ELEVENLABS_VOICES,
+  gemini: GEMINI_VOICES,
+};
+
+const DEFAULT_NARRATOR: Record<TtsFamily, string> = { minimax: "CalmWoman", xai: "ara", elevenlabs: "Alice", gemini: "Kore" };
+
+/** Modelos que o admin escolhe (por história e na narradora do Prazer Guiado), na ordem da lista. */
+export const SELECTABLE_TTS_MODELS = [
+  { model: DEFAULT_TTS_MODEL, family: "xai", label: "xAI" },
+  { model: ELEVENLABS_TTS_MODEL, family: "elevenlabs", label: "ElevenLabs" },
+  { model: GEMINI_TTS_MODEL, family: "gemini", label: "Gemini" },
+  { model: MINIMAX_TTS_MODEL, family: "minimax", label: "MiniMax" },
+] as const satisfies readonly { model: string; family: TtsFamily; label: string }[];
+
+/** O modelo é um dos que o admin pode escolher? (valor aceito em stories.narrator_tts_model). */
+export function isSelectableTtsModel(model: unknown): model is (typeof SELECTABLE_TTS_MODELS)[number]["model"] {
+  return typeof model === "string" && SELECTABLE_TTS_MODELS.some((m) => m.model === model);
+}
+
+/** Rótulo curto do modelo ("xAI", "ElevenLabs", "Gemini", "MiniMax"); outro modelo: o próprio id. */
+export function ttsModelLabel(model: string): string {
+  return SELECTABLE_TTS_MODELS.find((m) => m.model === model)?.label ?? model;
+}
+
+/**
+ * Famílias que RECUSAM texto sexual (testado ao vivo, 12/12/2026): ElevenLabs devolve HTTP 500 e o Gemini HTTP 400
+ * ("content policy") em trechos com cena de sexo, até em frases curtas como "Eles fizeram sexo a noite inteira.". Só o xAI
+ * (e o MiniMax) narram a cena. Serve para explicar o erro ao admin e para não repetir o pedido à toa.
+ */
+export function modelRefusesExplicit(model: string): boolean {
+  const family = ttsFamily(model);
+  return family === "elevenlabs" || family === "gemini";
+}
 
 /**
  * Idioma de TTS PADRÃO do xAI (BCP-47), usado só quando o pedido não diz o idioma da narração. O idioma de verdade vem de
@@ -101,13 +187,17 @@ export const XAI_TTS_LANGUAGE = "pt-BR";
 
 /**
  * `language` do pedido de TTS para o modelo. `language` = `languages.tts_language` do idioma da narração (fonte
- * principal): xAI → ele (sem ele, XAI_TTS_LANGUAGE); MiniMax → nenhum (detecta sozinho e a API não documenta o código
+ * principal): xAI e Gemini → ele (sem ele, XAI_TTS_LANGUAGE); ElevenLabs → só o código base ("pt-BR" → "pt"); MiniMax → nenhum (detecta sozinho e a API não documenta o código
  * dele); modelos de uma voz só (Kokoro etc.) → ele ou, sem ele, `fallback` (VENICE_TTS_LANGUAGE).
  */
 export function ttsLanguageFor(model: string, fallback: string, language?: string | null): string | null {
   const family = ttsFamily(model);
   const wanted = language?.trim() || "";
   if (family === "xai") return wanted || XAI_TTS_LANGUAGE;
+  // ElevenLabs: só código curto ISO 639-1 ("pt"; "pt-BR" volta 400 "Invalid request parameters: language").
+  if (family === "elevenlabs") return (wanted || XAI_TTS_LANGUAGE).split("-")[0].toLowerCase();
+  // Gemini: aceita BCP-47 ("pt-BR", "en"...).
+  if (family === "gemini") return wanted || XAI_TTS_LANGUAGE;
   if (family === "minimax") return null;
   return wanted || fallback || null;
 }
@@ -124,6 +214,8 @@ export const ALL_VOICE_IDS: string[] = Object.values(VOICE_CATALOG).flatMap((lis
 export function ttsFamily(model: string): TtsFamily | null {
   if (/minimax/i.test(model)) return "minimax";
   if (/xai/i.test(model)) return "xai";
+  if (/elevenlabs/i.test(model)) return "elevenlabs";
+  if (/gemini/i.test(model)) return "gemini";
   return null;
 }
 
@@ -159,7 +251,8 @@ export function voiceLabel(id: string | null | undefined) {
 
 /** Texto curto de teste para pré-ouvir uma voz (≈150 caracteres). */
 export const VOICE_SAMPLE_TEXT = "Ela me olhou devagar, sem pressa nenhuma. — Fica mais um pouco — pediu, baixinho, e o silêncio da sala fez o resto.";
-export const VOICE_SAMPLE_MAX_CHARS = 200;
+/** Teto do trecho de teste (o admin cola um trecho real da história; ElevenLabs/Gemini cobram caro por caractere: ≈ US$ 0,03 no Gemini). */
+export const VOICE_SAMPLE_MAX_CHARS = 400;
 
 /** Texto de teste por idioma (pré-ouvir a voz no idioma da narração). Idioma sem texto próprio: o do inglês. */
 export const VOICE_SAMPLE_TEXTS: Readonly<Record<string, string>> = {

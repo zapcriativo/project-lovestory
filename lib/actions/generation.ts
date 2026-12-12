@@ -13,6 +13,7 @@ import { planParts } from "@/lib/ai/length";
 import { startGenerationSchema as startSchema } from "@/lib/ai/generation-form";
 import { CHOOSABLE_TAG_KINDS } from "@/lib/ai/tags";
 import { normalizeActs } from "@/lib/ai/acts";
+import { ethnicitiesForJob } from "@/lib/ai/ethnicity";
 import { createGenerationJob, discardAmbientProgress, discardIntimateProgress, ListenCommitError, runNextStep, savePartialListenImages, type ListenProgress, type StepOutcome } from "@/lib/ai/pipeline";
 import type { FormState } from "@/lib/actions/auth";
 
@@ -20,6 +21,8 @@ import type { FormState } from "@/lib/actions/auth";
  * Formulário do gerador. Campos: theme, context, minutes (3 a maxMinutesFor(intensity): 60 na leve/média,
  * 10 na intensa), intensity (leve|media|intensa),
  * images/narration/ambient ("on"), text_model, cast_ids (repetido), tag_slugs (repetido; tags de representação/estilo),
+ * ethnicities (repetido; ids de ETHNICITY_GROUPS em lib/ai/ethnicity.ts: etnia/fisionomia e cabelo das personagens NOVAS; id desconhecido
+ * é descartado em silêncio; com cast_ids preenchido é ignorado por completo e não é gravado; vai para settings.ethnicities),
  * category_ids (repetido; ids de categorias: a história rascunho nasce ligada a elas; só ligam, os prompts não mudam),
  * acts (repetido, NA ORDEM da cena íntima; ids de ACT_OPTIONS em lib/ai/acts.ts, no máximo MAX_ACTS; omitido = a action
  * sorteia o padrão: 4 atos, o 1º sempre sexo oral; id desconhecido = erro "Ato ou posição inválido."),
@@ -36,7 +39,7 @@ import type { FormState } from "@/lib/actions/auth";
 export async function startGeneration(_prev: FormState, formData: FormData): Promise<FormState> {
   const viewer = await requireAdmin();
   if (!veniceEnabled()) return { error: "Configure VENICE_API_KEY no .env.local para gerar com IA." };
-  const parsed = startSchema.safeParse({ ...Object.fromEntries(formData), castIds: [...new Set(formData.getAll("cast_ids").map(String).filter(Boolean))], tagSlugs: [...new Set(formData.getAll("tag_slugs").map(String).filter(Boolean))], categoryIds: [...new Set(formData.getAll("category_ids").map(String).filter(Boolean))], acts: [...new Set(formData.getAll("acts").map(String).filter(Boolean))], translateTo: [...new Set(formData.getAll("translate_to").map(String).filter(Boolean))] });
+  const parsed = startSchema.safeParse({ ...Object.fromEntries(formData), castIds: [...new Set(formData.getAll("cast_ids").map(String).filter(Boolean))], tagSlugs: [...new Set(formData.getAll("tag_slugs").map(String).filter(Boolean))], ethnicities: formData.getAll("ethnicities").map(String), categoryIds: [...new Set(formData.getAll("category_ids").map(String).filter(Boolean))], acts: [...new Set(formData.getAll("acts").map(String).filter(Boolean))], translateTo: [...new Set(formData.getAll("translate_to").map(String).filter(Boolean))] });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Confira os campos." };
   const d = parsed.data;
   const envModel = veniceModels.text();
@@ -74,6 +77,9 @@ export async function startGeneration(_prev: FormState, formData: FormData): Pro
   const extra = [...new Set(d.translateTo.map((c) => byCode.get(c.toLowerCase())!.code))];
   if (extra.includes(original.code)) return { error: "Não traduza para o idioma original." };
 
+  // Etnia/cabelo das personagens NOVAS: ignorado por completo com elenco existente (nem é gravado).
+  const ethnicities = ethnicitiesForJob(d.ethnicities, d.castIds);
+
   const length = planParts(d.minutes, d.intensity, original.code);
   let jobId: string;
   try {
@@ -107,6 +113,7 @@ export async function startGeneration(_prev: FormState, formData: FormData): Pro
         // Sem escolha: padrão sorteado (o 1º é sempre sexo oral). A lista fica gravada no job (settings.acts).
         acts: normalizeActs(d.acts),
         ...(d.tagSlugs.length ? { tagSlugs: d.tagSlugs } : {}),
+        ...(ethnicities.length ? { ethnicities } : {}),
         ...(d.categoryIds.length ? { categoryIds: d.categoryIds } : {}),
       },
     }));

@@ -5,6 +5,7 @@ import { encodeMp3 } from "@/lib/audio/mp3-encode";
 import { mp3DurationSeconds } from "@/lib/mp3";
 import { ttsCostUsd } from "@/lib/ai/estimate";
 import { ttsFamily } from "@/lib/ai/voices";
+import { ttsRefusalMessage } from "@/lib/ai/tts-batch";
 import { speechWithRateLimit } from "@/lib/venice/client";
 import { storage } from "@/lib/storage";
 import type { GuidedDelivery, GuidedLineKind } from "@/lib/guided/options";
@@ -112,7 +113,9 @@ export async function narrateGuidedLineAudio(
     // Não deixa parte órfã no bucket se uma delas falhar no meio.
     if (uploaded.length) await storage(GUIDED_MEDIA_BUCKET).remove(uploaded).catch(() => undefined);
     // As partes que já passaram pelo TTS foram cobradas mesmo com os arquivos descartados: o custo vai junto.
-    throw withSpentCost(e, costUsd);
+    // ElevenLabs/Gemini recusam texto sexual (500/400): a mensagem explica em vez de mostrar o erro cru da Venice.
+    const refusal = ttsRefusalMessage(e, voice.model);
+    throw withSpentCost(refusal ? new Error(refusal) : e, costUsd);
   }
   const spoken = narrated.filter((p) => p.path);
   return {

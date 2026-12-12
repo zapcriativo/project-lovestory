@@ -23,7 +23,7 @@ export default async function GeneratePage() {
           <h1 className="font-serif text-3xl text-cream">Gerar história com IA</h1>
           <p className="text-muted">
             Informe o tema, o contexto e a duração. A IA cria título, chamada, sinopse, tags, capa e o texto completo, com imagem de cena,
-            narração (uma voz por personagem) e som ambiente se você quiser. Tudo fica como <strong className="text-cream">rascunho</strong>{" "}
+            narração (uma voz só, a da narradora) e som ambiente se você quiser. Tudo fica como <strong className="text-cream">rascunho</strong>{" "}
             para revisar antes de publicar.
           </p>
         </div>

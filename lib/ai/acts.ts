@@ -6,7 +6,8 @@
 //  - id estável (vai em GenerationSettings.acts, no JSON da IA e no resultado da cena íntima);
 //  - rótulo em português para o formulário e o grupo ("oral" | "posicao");
 //  - a descrição que entra no prompt do TEXTO, por intensidade: leve = insinuado (elipse, sem detalhe e sem baixo
-//    calão); media = explícito moderado, vocabulário polido; intensa = explícito e direto, coloquial do Brasil;
+//    calão; pode dizer "penetrou"/"me penetrou"); media = explícito moderado, vocabulário polido; intensa = explícito e direto, coloquial
+//    do Brasil ("meteu", "fodeu"; pênis variando entre rola, pau e pica); sons e falas sempre NARRADOS, sem onomatopeia;
 //  - as posições de imagem (lib/ai/poses.ts) coerentes com o ato. Sexo oral NUNCA vira imagem com contato genital:
 //    as poses mapeadas são as mais artísticas (beijos pelo corpo, corpos entrelaçados), dentro das regras das imagens
 //    íntimas (lib/venice/intimate-prompt.ts). O texto ganha detalhe; a imagem não.
@@ -54,7 +55,7 @@ export const ACTS: readonly Act[] = [
       leve: "Ela beija o peito e a barriga dele, desce devagar e o desejo cresce; o que vem depois é só insinuado (corte de cena ou elipse), sem descrever o ato.",
       media: "Ela desce pelo corpo dele e o leva ao prazer com a boca e a língua; descreva com sensualidade e clareza, em linguagem direta mas polida (sexo oral, boca, prazer, ele se rendendo).",
       intensa:
-        "Ela se ajoelha entre as pernas dele e começa a chupá-lo: boca, língua, a mão ajudando, o ritmo, os gemidos dele, ele segurando o cabelo dela com carinho e dizendo que está quase lá. Linguagem direta e coloquial.",
+        "Ela se ajoelha entre as pernas dele e começa a chupar a rola dele: boca, língua, a mão ajudando, o ritmo, o prazer dele (narrado, sem onomatopeia), ele segurando o cabelo dela com carinho e dizendo que está quase lá. Linguagem direta e coloquial.",
     },
     poses: ["kisses_down_the_body", "propped_on_elbow"],
   },
@@ -66,7 +67,7 @@ export const ACTS: readonly Act[] = [
       leve: "Os dois se deitam em sentidos opostos, entre beijos e carícias cada vez mais ousados; o resto é só insinuado (elipse), sem descrever o ato.",
       media: "Os dois se deitam em sentidos opostos e se dão prazer ao mesmo tempo, com a boca; descreva com sensualidade e clareza, em linguagem direta mas polida, mostrando o ritmo e a entrega dos dois.",
       intensa:
-        "Os dois se viram em um 69: ela por cima dele (ou ele por cima dela) e cada um chupa o outro ao mesmo tempo, os gemidos abafados contra a pele, o ritmo se acertando, a vontade de continuar até o limite. Linguagem direta e coloquial.",
+        "Os dois se viram em um 69: ela por cima dele (ou ele por cima dela) e cada um chupa o outro ao mesmo tempo, o prazer abafado contra a pele, o ritmo se acertando, a vontade de continuar até o limite. Linguagem direta e coloquial.",
     },
     poses: ["legs_entwined", "on_top_kiss"],
   },
@@ -78,7 +79,7 @@ export const ACTS: readonly Act[] = [
       leve: "Ele deita sobre ela, entre beijos, olhares e corpos colados; o encontro dos dois é insinuado, com elipse, sem detalhe.",
       media: "Ela deitada de barriga para cima e ele por cima, olho no olho, os corpos encaixados num ritmo lento que vai ficando mais fundo; descreva com sensualidade e clareza, vocabulário polido.",
       intensa:
-        "Ela deitada de costas, as pernas abertas e enroscadas nele, que a come devagar e olhando nos olhos, e depois mais fundo e mais rápido, ela puxando ele pelas costas, pedindo mais. Linguagem direta e coloquial.",
+        "Ela deitada de costas, as pernas abertas e enroscadas nele, que mete nela devagar e olhando nos olhos, e depois mais fundo e mais rápido, o pau dele entrando todo, ela puxando ele pelas costas, pedindo mais. Linguagem direta e coloquial.",
     },
     poses: ["leaning_over", "on_top_kiss", "face_to_face"],
   },
@@ -90,7 +91,7 @@ export const ACTS: readonly Act[] = [
       leve: "Ele a abraça por trás, os dois de joelhos na cama, entre beijos no pescoço e mãos na cintura; o resto é insinuado, com elipse.",
       media: "Ela de quatro na cama e ele atrás, as mãos firmes na cintura dela, o ritmo crescendo; descreva com clareza e sensualidade, vocabulário polido.",
       intensa:
-        "Ele a coloca de quatro, segura o cabelo dela (com cuidado e com o consentimento dela) e começa a fodê-la com força, ela empinando a bunda, pedindo mais forte, os corpos batendo, os gemidos altos. Linguagem direta e coloquial.",
+        "Ele a coloca de quatro, segura o cabelo dela (com cuidado e com o consentimento dela) e começa a meter com força nela, a pica dele entrando e saindo, ela empinando a bunda, pedindo mais forte, os corpos batendo, ela gemendo bem alto (narrado, sem onomatopeia). Linguagem direta e coloquial.",
     },
     poses: ["kneeling_behind", "window_from_behind"],
   },
@@ -150,7 +151,7 @@ export const ACTS: readonly Act[] = [
       leve: "Ela se senta no colo dele, de frente, os braços no pescoço, as testas coladas; o resto é insinuado, com elipse.",
       media: "Ela sentada no colo dele, de frente, os dois abraçados, num ritmo lento e íntimo; descreva com sensualidade e clareza, vocabulário polido.",
       intensa:
-        "Ela sentada no colo dele, de frente, quicando devagar e depois mais rápido, os peitos na boca dele, as mãos dele na bunda dela, os olhos nos olhos, os dois se beijando entre os gemidos. Linguagem direta e coloquial.",
+        "Ela sentada no colo dele, de frente, quicando devagar e depois mais rápido, os peitos na boca dele, as mãos dele na bunda dela, os olhos nos olhos, os dois se beijando entre um suspiro e outro. Linguagem direta e coloquial.",
     },
     poses: ["lap_embrace", "chair_straddle"],
   },
@@ -245,7 +246,7 @@ export const TRIO_ACTS: readonly Act[] = [
       leve: "Os três se beijam e as bocas descem pelo corpo de uma das pessoas, que se entrega entre carícias das outras duas; o que vem depois é só insinuado (corte de cena ou elipse), sem descrever o ato.",
       media: "Uma das três pessoas recebe prazer com a boca de uma das outras enquanto a terceira a beija e acaricia; depois trocam de lugar, e cada um é cuidado por turno. Descreva com sensualidade e clareza, vocabulário polido, mostrando que os três estão presentes e combinados.",
       intensa:
-        "Uma das três pessoas fica no meio e é chupada por uma das outras enquanto beija a terceira; depois invertem, revezando quem dá e quem recebe, com os gemidos, as mãos no cabelo, o ritmo, todos pedindo mais e se checando com o olhar. Linguagem direta e coloquial.",
+        "Uma das três pessoas fica no meio e é chupada por uma das outras enquanto beija a terceira; depois invertem, revezando quem dá e quem recebe, com o prazer crescendo, as mãos no cabelo, o ritmo, todos pedindo mais e se checando com o olhar. Linguagem direta e coloquial.",
     },
     poses: ["trio_entwined", "trio_bed_center"],
   },
@@ -305,7 +306,7 @@ export const TRIO_ACTS: readonly Act[] = [
       leve: "Os três sob a água quente do chuveiro, ensaboando-se entre beijos; o resto é só insinuado, com elipse.",
       media: "Os três no chuveiro, a água escorrendo pela pele, as mãos ensaboadas passando de corpo em corpo, os beijos se alternando; descreva com sensualidade e clareza, vocabulário polido.",
       intensa:
-        "Os três no chuveiro, a água quente escorrendo, uma das pessoas contra o azulejo, as outras duas ajoelhadas e coladas nela, trocando de lugar, as mãos escorregando pelos corpos molhados, os gemidos abafados pelo barulho da água. Linguagem direta e coloquial.",
+        "Os três no chuveiro, a água quente escorrendo, uma das pessoas contra o azulejo, as outras duas ajoelhadas e coladas nela, trocando de lugar, as mãos escorregando pelos corpos molhados, o prazer abafado pelo barulho da água. Linguagem direta e coloquial.",
     },
     poses: ["trio_shower", "trio_standing"],
   },

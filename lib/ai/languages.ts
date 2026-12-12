@@ -7,7 +7,7 @@
 //    (a divisão narrador/personagem na narração depende da convenção: travessão no pt-BR, raya no es, aspas no en,
 //    aspas francesas no fr);
 //  - exemplos de vocabulário da cena de sexo por intensidade (mesma gradação nos 4: intensa explícita e direta, média
-//    polida, leve só insinuada; idioma desconhecido pede o equivalente natural, sem lista);
+//    polida, leve só insinuada, podendo dizer "penetrou"; idioma desconhecido pede o equivalente natural, sem lista);
 //  - caracteres por palavra e palavras por minuto (estimativas de custo e de duração);
 //  - pronomes e verbos de elocução (identificar quem fala numa marcação do narrador).
 //
@@ -24,8 +24,16 @@ export type LanguageProfile = {
   code: string;
   /** Nome do idioma de escrita nos prompts (em português). */
   writing: string;
-  /** Instrução de diálogo para a IA (em português), usada ao escrever e ao traduzir. */
+  /**
+   * Instrução de fala para a IA (em português), usada ao escrever e ao traduzir. Desde dez/2026 (narradora única) as falas
+   * são NARRADAS, curtas e embutidas na frase, sem linhas de diálogo.
+   */
   dialogueRule: string;
+  /**
+   * Convenção de diálogo ANTIGA do idioma (travessão, raya, aspas). Só para textos que já a usam (histórias antigas,
+   * traduzidas): a tradução converte a pontuação das falas para ela. Histórias novas não têm linhas de diálogo.
+   */
+  legacyDialogueRule: string;
   dialogueStyle: DialogueStyle;
   /** Média de caracteres por palavra, com espaços. */
   charsPerWord: number;
@@ -41,13 +49,14 @@ export type LanguageProfile = {
    */
   firstPerson: { pronoun: string; verbs: readonly string[] };
   /** Exemplos de vocabulário da cena de sexo por intensidade; null = pedir o equivalente natural no idioma. */
-  vocabulary: { media: string | null; intensa: string | null };
+  vocabulary: { leve: string | null; media: string | null; intensa: string | null };
 };
 
 const PT_BR: LanguageProfile = {
   code: "pt-BR",
   writing: "português do Brasil",
-  dialogueRule: `diálogos com travessão (—)`,
+  dialogueRule: `falas sempre NARRADAS, curtas e embutidas na frase pela narradora, sem linhas de diálogo (nada de travessão nem aspas para falas)`,
+  legacyDialogueRule: `diálogos com travessão (—)`,
   dialogueStyle: "dash-pt",
   charsPerWord: 6.2,
   wordsPerMinute: 150,
@@ -64,15 +73,17 @@ const PT_BR: LanguageProfile = {
     ],
   },
   vocabulary: {
-    media: "sexo, seios, coxas, língua, tesão, excitação, gozar, molhada, duro",
-    intensa: "chupar, foder, gozar, pau, buceta, bunda, peitos, tesão, gostosa",
+    leve: "penetrou, me penetrou, entrou nela, se encaixaram, o corpo dele no dela",
+    media: "sexo, seios, coxas, língua, tesão, excitação, penetrou, gozar, molhada, duro",
+    intensa: "chupar, foder, meter, gozar, rola, pau, pica, buceta, bunda, peitos, tesão, gostosa",
   },
 };
 
 const EN: LanguageProfile = {
   code: "en",
   writing: "inglês",
-  dialogueRule: `diálogos entre aspas duplas (“…”), cada troca de falante num parágrafo novo, com a marcação do narrador depois da fala (“Come here,” Marina said.); nunca use travessão para falas`,
+  dialogueRule: `falas sempre NARRADAS, curtas e embutidas na frase pela narradora (she said hi, and he answered that he had missed her), sem linhas de diálogo (nada de aspas nem travessão para falas)`,
+  legacyDialogueRule: `diálogos entre aspas duplas (“…”), cada troca de falante num parágrafo novo, com a marcação do narrador depois da fala (“Come here,” Marina said.); nunca use travessão para falas`,
   dialogueStyle: "quotes-en",
   charsPerWord: 5.6,
   wordsPerMinute: 155,
@@ -80,15 +91,17 @@ const EN: LanguageProfile = {
   speechVerbs: [],
   firstPerson: { pronoun: "I", verbs: [] },
   vocabulary: {
-    media: "sex, breasts, thighs, tongue, arousal, desire, come, wet, hard",
-    intensa: "suck, fuck, come, cock, pussy, ass, tits, horny, hot",
+    leve: "entered her, penetrated her, he slid inside her, their bodies fit together",
+    media: "sex, breasts, thighs, tongue, arousal, desire, penetrated, come, wet, hard",
+    intensa: "suck, fuck, thrust into her, come, cock, dick, pussy, ass, tits, horny, hot",
   },
 };
 
 const ES: LanguageProfile = {
   code: "es",
   writing: "espanhol neutro (compreensível na América Latina e na Espanha; prefira palavras de uso amplo)",
-  dialogueRule: `diálogos com raya (—) como no espanhol padrão: a raya cola na primeira palavra da fala e a marcação do narrador fica entre rayas (—Ven —dijo Marina—.); cada troca de falante num parágrafo novo`,
+  dialogueRule: `falas sempre NARRADAS, curtas e embutidas na frase pela narradora (le dijo hola a João, y él respondió que la extrañaba), sem linhas de diálogo (nada de raya nem aspas para falas)`,
+  legacyDialogueRule: `diálogos com raya (—) como no espanhol padrão: a raya cola na primeira palavra da fala e a marcação do narrador fica entre rayas (—Ven —dijo Marina—.); cada troca de falante num parágrafo novo`,
   dialogueStyle: "dash-es",
   charsPerWord: 6.0,
   wordsPerMinute: 165,
@@ -104,15 +117,17 @@ const ES: LanguageProfile = {
     verbs: ["dije", "hable", "pregunte", "respondi", "susurre", "murmure", "gemi", "grite", "exclame", "anadi", "pedi", "suspire", "confese", "explique", "comente", "ordene", "implore", "conteste", "declare", "jadee", "interrumpi", "bromee", "avise", "llame", "solte"],
   },
   vocabulary: {
-    media: "sexo, senos, muslos, lengua, excitación, deseo, correrse, mojada, duro",
-    intensa: "chupar, follar, correrse, polla, coño, culo, tetas, cachonda, buena",
+    leve: "la penetró, me penetró, entró en ella, sus cuerpos encajaron",
+    media: "sexo, senos, muslos, lengua, excitación, deseo, penetró, correrse, mojada, duro",
+    intensa: "chupar, follar, metérsela, correrse, verga, polla, pija, coño, culo, tetas, cachonda, buena",
   },
 };
 
 const FR: LanguageProfile = {
   code: "fr",
   writing: "francês",
-  dialogueRule: `diálogos entre aspas francesas (« … »), cada troca de falante num parágrafo novo, com a marcação do narrador depois da fala (« Viens », dit Marina.); nunca use travessão para falas`,
+  dialogueRule: `falas sempre NARRADAS, curtas e embutidas na frase pela narradora (elle lui dit bonjour, et il répondit qu'elle lui avait manqué), sem linhas de diálogo (nada de aspas nem travessão para falas)`,
+  legacyDialogueRule: `diálogos entre aspas francesas (« … »), cada troca de falante num parágrafo novo, com a marcação do narrador depois da fala (« Viens », dit Marina.); nunca use travessão para falas`,
   dialogueStyle: "quotes-fr",
   charsPerWord: 5.9,
   wordsPerMinute: 160,
@@ -124,8 +139,9 @@ const FR: LanguageProfile = {
   ],
   firstPerson: { pronoun: "je", verbs: ["dis", "parlai", "demandai", "repondis", "murmurai", "chuchotai", "gemis", "criai", "ajoutai", "continuai", "suppliai", "soupirai", "avouai", "expliquai", "commentai", "ordonnai", "declarai", "haletai", "plaisantai", "appelai", "lachai"] },
   vocabulary: {
-    media: "sexe, seins, cuisses, langue, excitation, désir, jouir, mouillée, dur",
-    intensa: "sucer, baiser, jouir, bite, chatte, cul, seins, bandante, chaude",
+    leve: "il la pénétra, il me pénétra, il entra en elle, leurs corps s'emboîtèrent",
+    media: "sexe, seins, cuisses, langue, excitation, désir, pénétra, jouir, mouillée, dur",
+    intensa: "sucer, baiser, enfoncer, jouir, bite, queue, pine, chatte, cul, seins, bandante, chaude",
   },
 };
 
@@ -154,7 +170,7 @@ export function languageProfile(code: string | null | undefined, names?: { name?
   const builtin = builtinProfileCode(String(code ?? "").trim() ? code : DEFAULT_LANGUAGE);
   if (builtin) return LANGUAGE_PROFILES[builtin];
   const label = String(names?.name || names?.nativeName || code || EN.writing).trim();
-  return { ...EN, code: String(code ?? "").trim() || EN.code, writing: label, vocabulary: { media: null, intensa: null }, speechVerbs: [], firstPerson: { pronoun: "I", verbs: [] } };
+  return { ...EN, code: String(code ?? "").trim() || EN.code, writing: label, vocabulary: { leve: null, media: null, intensa: null }, speechVerbs: [], firstPerson: { pronoun: "I", verbs: [] } };
 }
 
 /** Caracteres por palavra do idioma (desconhecido: o do inglês). */

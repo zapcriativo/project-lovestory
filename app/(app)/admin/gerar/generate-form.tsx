@@ -10,6 +10,7 @@ import { wordsForMinutes } from "@/lib/story-text";
 import { buttonStyles, cx, FormMessage, Icon, inputStyles } from "@/components/ui";
 import { AUDIENCE_MIN_AGES, DEFAULT_ERA, ERA_HINT_PT, ERA_ORDER } from "@/lib/eras";
 import { COVER_STYLE_CHOICES, COVER_STYLE_LABELS_PT, DEFAULT_COVER_STYLE_CHOICE } from "@/lib/ai/cover-style";
+import { ETHNICITY_GROUPS } from "@/lib/ai/ethnicity";
 import { ActsPicker } from "./acts-picker";
 
 const textareaClass = inputStyles;
@@ -62,6 +63,10 @@ export function GenerateForm({
   const [artDirection, setArtDirection] = useState("");
   const [textModel, setTextModel] = useState(defaultTextModel);
   const [castIds, setCastIds] = useState<string[]>([]);
+  // Etnia/fisionomia e cabelo das personagens NOVAS (mesmo campo `ethnicities`); o estado sobrevive a erros do servidor e ao
+  // elenco existente (que faz o servidor ignorar as escolhas).
+  const [ethnicities, setEthnicities] = useState<string[]>([]);
+  const hasCast = castIds.length > 0;
   // Formato e ponto de vista: o conto anônimo é sempre em 1ª pessoa (o servidor também força); a escolha de PV é mantida
   // para quando a pessoa voltar para "História".
   const [format, setFormat] = useState<"story" | "anonymous">("story");
@@ -191,6 +196,47 @@ export function GenerateForm({
           Regras fixas sempre valem: só adultos (18+), consentimento claro, nada de pessoas reais. O cenário é sempre uma cidade real e famosa: cite a sua no contexto ou a IA escolhe uma.
         </span>
       </label>
+
+      <div className="space-y-3">
+        <p id="gen-ethnicity-help" className="text-xs text-muted">
+          Valem só para personagens novas criadas pela IA e são somadas ao prompt ao gerar; não alteram o texto acima. Sem escolha, a IA varia sozinha.
+        </p>
+        {ETHNICITY_GROUPS.map((group) => (
+          <div key={group.id} role="group" aria-labelledby={`gen-eth-${group.id}`} aria-describedby="gen-ethnicity-help" className="space-y-2">
+            <p id={`gen-eth-${group.id}`} className="text-sm font-medium text-cream">
+              {group.label}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {group.options.map((o) => {
+                const on = ethnicities.includes(o.id);
+                return (
+                  <button
+                    key={o.id}
+                    type="button"
+                    aria-pressed={on}
+                    disabled={hasCast}
+                    onClick={() => setEthnicities(on ? ethnicities.filter((x) => x !== o.id) : [...ethnicities, o.id])}
+                    className={cx(
+                      "min-h-9 rounded-full border px-3 py-1 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose",
+                      on ? "border-rose bg-rose/15 text-cream" : "border-line text-cream",
+                      hasCast && "cursor-not-allowed opacity-50",
+                    )}
+                  >
+                    {o.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+        {/* Com elenco existente o servidor ignora as etnias: não enviamos, mas o estado fica para quando o elenco for desmarcado. */}
+        {!hasCast && ethnicities.map((id) => <input key={id} type="hidden" name="ethnicities" value={id} />)}
+        {hasCast && (
+          <p role="status" className="text-xs text-amber">
+            Você escolheu personagens existentes no elenco: etnia e cabelo ficam como já estão cadastrados e estas opções são ignoradas.
+          </p>
+        )}
+      </div>
 
       <div className="grid gap-4 sm:grid-cols-2">
         <fieldset className="min-w-0 space-y-2">
@@ -675,9 +721,7 @@ export function GenerateForm({
             [
               "narration",
               "Narração da história inteira",
-              intimate
-                ? `uma voz por personagem, com ${intensity === "intensa" ? "suspiros, respiração e gemidos" : "suspiros e respiração"} nos trechos íntimos, só para quem tem acesso completo`
-                : "uma voz por personagem, só para quem tem acesso completo",
+              "uma única voz, a da narradora, só para quem tem acesso completo",
             ],
             ["ambient", "Som ambiente", `ambiente que acompanha a história (até ${AMBIENT_MAX_SEGMENTS} trechos de ~${ambientSeconds}s em loop, um por lugar); a leitora liga e desliga`],
           ] as const

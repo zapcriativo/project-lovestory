@@ -66,8 +66,8 @@ function isSkippedResult(result: unknown) {
 }
 
 /** Detalhe curto do resultado de um passo concluído: motivo de pular (ex.: sem cena íntima) e efeitos na narração. */
-function stepNote(kind: string, result: unknown, intensity: GenerationSettings["intensity"] | undefined): string | null {
-  const r = result as { skipped?: unknown; effects?: unknown; images?: unknown; count?: unknown; failed?: unknown; partial?: unknown; inText?: unknown; listen?: unknown } | null;
+function stepNote(kind: string, result: unknown): string | null {
+  const r = result as { skipped?: unknown; images?: unknown; count?: unknown; failed?: unknown; partial?: unknown; inText?: unknown; listen?: unknown } | null;
   if (!r) return null;
   if (typeof r.skipped === "string" && r.skipped) return r.skipped;
   if (kind === "ambient_plan") return ambientPlanNote(result);
@@ -102,11 +102,6 @@ function stepNote(kind: string, result: unknown, intensity: GenerationSettings["
       (r.images as { fallbackReason?: unknown }[]).map((i) => i?.fallbackReason),
     );
     return redone ? `${base}. ${redone}` : base;
-  }
-  if (kind === "narration" && typeof r.effects === "number" && r.effects > 0) {
-    // Leve e média: só suspiros e respiração; gemidos ficam para a intensa.
-    const what = intensity === "intensa" ? "suspiros, respiração e gemidos" : "suspiros e respiração";
-    return `${r.effects} ${r.effects === 1 ? "efeito" : "efeitos"} (${what}) nos trechos íntimos`;
   }
   return null;
 }
@@ -357,7 +352,7 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
                       ? "Música da cena pronta e já no ar: toca na cena principal para quem tem acesso completo."
                       : singleStep === "listen"
                         ? "Imagens do modo ouvir prontas: já passam junto com a narração para quem tem acesso completo."
-                        : "Pronta! Revise o texto, confira as vozes das personagens e agende o lançamento."}
+                        : "Pronta! Revise o texto, confira a voz da narradora e agende o lançamento."}
               </p>
               <div className="flex flex-wrap gap-2">
                 {!singleStep && (
@@ -479,7 +474,7 @@ export default async function GenerationPage({ params }: PageProps<"/admin/gerar
               )}
               {(s.status === "done" || s.status === "skipped") && (() => {
                 // Passo pulado (manualmente ou ao cancelar): o erro antigo não vale mais, só avisa que foi pulado.
-                const note = stepNote(s.kind, s.result, settings.intensity) ?? (s.status === "skipped" ? "Etapa pulada." : null);
+                const note = stepNote(s.kind, s.result) ?? (s.status === "skipped" ? "Etapa pulada." : null);
                 return note ? <span className="block text-xs text-muted">{note}</span> : null;
               })()}
               {s.status === "done" && s.kind === "part_text" && (() => {

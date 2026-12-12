@@ -5,6 +5,7 @@ import { MAX_MINUTES, MIN_MINUTES, maxMinutesFor } from "@/lib/ai/length";
 import { isActId, MAX_ACTS } from "@/lib/ai/acts";
 import { DEFAULT_ERA, ERAS } from "@/lib/eras";
 import { COVER_STYLE_CHOICES } from "@/lib/ai/cover-style";
+import { normalizeEthnicities } from "@/lib/ai/ethnicity";
 
 export const startGenerationSchema = z.object({
   theme: z.string().trim().min(10, "Descreva o tema com pelo menos 10 caracteres.").max(500),
@@ -32,6 +33,11 @@ export const startGenerationSchema = z.object({
   castIds: z.array(z.uuid()).max(4, "Escolha no máximo 4 personagens do elenco.").default([]),
   /** Tags de representação/estilo escolhidas pelo editor (campo repetido `tag_slugs`). Existência e tipo são checados na action. */
   tagSlugs: z.array(z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, "Tag inválida.")).max(MAX_CHOSEN_TAGS, `Escolha no máximo ${MAX_CHOSEN_TAGS} tags.`).default([]),
+  /**
+   * Etnia/fisionomia e cabelo das personagens NOVAS (campo repetido `ethnicities`; ids de ETHNICITY_GROUPS em lib/ai/ethnicity.ts).
+   * Valor desconhecido é descartado em silêncio (não é erro); com elenco existente (`cast_ids`) a action ignora tudo.
+   */
+  ethnicities: z.array(z.string()).transform((ids) => normalizeEthnicities(ids)).default([]),
   /** Categorias (temas) da história (campo repetido `category_ids`): a história rascunho nasce já ligada a elas. Existência checada na action. */
   categoryIds: z.array(z.uuid("Categoria inválida.")).max(10, "Escolha no máximo 10 categorias.").default([]),
   /**

@@ -149,6 +149,7 @@ export const stories = pgTable("stories", {
   created_at: tstz("created_at").default(now).notNull(),
   updated_at: tstz("updated_at").default(now).notNull(),
   narrator_voice: text("narrator_voice"),
+  narrator_tts_model: text("narrator_tts_model"),
   target_minutes: integer("target_minutes"),
   word_count: integer("word_count").default(0).notNull(),
   narration_path: text("narration_path"),

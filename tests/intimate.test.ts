@@ -501,3 +501,18 @@ describe("marcação da cena para o leitor (resolveMainScene)", () => {
     expect(resolveMainScene(saved, [], "x")).toBeNull();
   });
 });
+
+describe("narradora única: a análise da cena não pede mais efeitos de áudio", () => {
+  it("o schema não exige nem lista `effects`", async () => {
+    const { intimateSceneSchema } = await import("@/lib/ai/prompts");
+    expect(intimateSceneSchema.schema.required).not.toContain("effects");
+    expect(Object.keys(intimateSceneSchema.schema.properties)).not.toContain("effects");
+  });
+
+  it("resposta sem `effects` gera cena com efeitos vazios", () => {
+    const paragraphs = Array.from({ length: 8 }, (_, i) => `Parágrafo ${i} da história.`);
+    const scene = normalizeIntimateAnalysis({ has_scene: true, start_paragraph: 2, end_paragraph: 6, participants: ["Clara"], moments: [{ paragraph: 3, image_prompt: "warm room" }] }, paragraphs, ["Clara", "Rafael"], "intensa");
+    expect(scene.found).toBe(true);
+    expect(scene.effects).toEqual([]);
+  });
+});

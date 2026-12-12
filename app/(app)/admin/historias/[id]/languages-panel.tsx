@@ -5,7 +5,7 @@ import { RemoveTranslationButton } from "./remove-translation-button";
 
 /**
  * Painel "Idiomas" da história: por idioma ativo, o original, se o texto e a narração estão prontos e se a tradução ficou
- * desatualizada (o original mudou depois dela). Os botões de gerar ficam em "Texto e mídia" e em "Vozes da narração".
+ * desatualizada (o original mudou depois dela). Os botões de gerar ficam em "Texto e mídia" e em "Voz da narração".
  */
 export function LanguagesPanel({ storyId, rows }: { storyId: string; rows: AdminLanguageRow[] }) {
   const outdated = rows.filter((r) => r.outdated);
@@ -17,7 +17,7 @@ export function LanguagesPanel({ storyId, rows }: { storyId: string; rows: Admin
         </h2>
         <p className="text-xs text-muted">
           Imagens, capa, ambiente, música e regras de acesso são os mesmos em todos os idiomas; só o texto, a amostra grátis e a narração mudam.
-          Para gerar, use “Traduzir texto” em Texto e mídia e “Gerar narração em outros idiomas” em Vozes da narração.
+          Para gerar, use “Traduzir texto” em Texto e mídia e “Gerar narração em outros idiomas” em Voz da narração.
         </p>
       </div>
 

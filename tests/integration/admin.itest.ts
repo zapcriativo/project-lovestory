@@ -424,6 +424,26 @@ describe("(e) geração: job, passos, custo, ações 'só X'", () => {
     void tag;
   });
 
+  it("startGeneration: ethnicities (etnia/cabelo das personagens novas) vão para settings; ignoradas com elenco existente; desconhecidas descartadas", async () => {
+    session.userId = ids.admin;
+    const [ch] = await svc((tx) => tx.insert(schema.characters).values({ slug: slug("g-eth"), name: "Gê Eth", kind: "individual", age: 30, status: "published" }).returning({ id: schema.characters.id }));
+    const form = { theme: `tema de etnia itest-adm-${RUN} longo`, minutes: "5", intensity: "media" };
+    const settingsOf = async (url: string | null) => {
+      const [job] = await svc((tx) => tx.select().from(schema.generation_jobs).where(eq(schema.generation_jobs.id, url!.split("/").pop()!)));
+      return job.settings as Record<string, unknown>;
+    };
+    // Sem elenco: normaliza (ordem do catálogo, sem duplicados, id desconhecido descartado em silêncio) e grava.
+    const a = await settingsOf(await redirectedTo(generation.startGeneration(null, fd({ ...form, ethnicities: ["loiro", "negra", "negra", "marciano"] }))));
+    expect(a.ethnicities).toEqual(["negra", "loiro"]);
+    // Só valores desconhecidos: nada gravado, sem erro.
+    const b = await settingsOf(await redirectedTo(generation.startGeneration(null, fd({ ...form, ethnicities: ["xyz"] }))));
+    expect(b).not.toHaveProperty("ethnicities");
+    // Com elenco existente: ignorado por completo (nem gravado).
+    const c = await settingsOf(await redirectedTo(generation.startGeneration(null, fd({ ...form, cast_ids: [ch.id], ethnicities: ["negra", "loiro"] }))));
+    expect(c).not.toHaveProperty("ethnicities");
+    expect(c).toMatchObject({ castIds: [ch.id] });
+  });
+
   it("add_generation_cost soma atômica (admin); ignora zero/negativo", async () => {
     const story = await newStory();
     const [job] = await svc((tx) => tx.insert(schema.generation_jobs).values({ story_id: story, theme: `custo itest-adm-${RUN}` }).returning({ id: schema.generation_jobs.id }));
@@ -546,7 +566,8 @@ describe("(e) geração: job, passos, custo, ações 'só X'", () => {
       expect(await voices.saveStoryVoices({ storyId: story, narrator: pick, characters: { [a.id]: pick } })).toEqual({ ok: true });
       const [s] = await svc((tx) => tx.select({ n: schema.stories.narrator_voice }).from(schema.stories).where(eq(schema.stories.id, story)));
       expect(s.n).toBe(pick);
-      expect((await svc((tx) => tx.select({ v: schema.characters.voice }).from(schema.characters).where(eq(schema.characters.id, a.id))))[0].v).toBe(pick);
+      // Narradora única (dez/2026): a voz por personagem é aceita e ignorada; só a do narrador é gravada.
+      expect((await svc((tx) => tx.select({ v: schema.characters.voice }).from(schema.characters).where(eq(schema.characters.id, a.id))))[0].v).toBe(voice);
       expect(await voices.saveStoryVoices({ storyId: story, narrator: "voz-inexistente" })).toMatchObject({ ok: false });
     } finally {
       if (prev === undefined) delete process.env.VENICE_TTS_MODEL;

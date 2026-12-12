@@ -37,32 +37,29 @@ import {
   VeniceBlurredError,
   VeniceError,
 } from "@/lib/venice/client";
-import { narratePending, narrationErrorMessage, RateGate, ttsConcurrency } from "@/lib/ai/tts-batch";
+import { narratePending, narrationErrorMessage, RateGate, ttsConcurrency, TTS_ATTEMPTS_REFUSING_MODELS } from "@/lib/ai/tts-batch";
 import { buildCoverPrompt, coverNegativePrompt } from "@/lib/venice/cover-prompt";
 import { cleanMoodLight, cleanPalette, compositionFor } from "@/lib/ai/art-direction";
 import { fallbackCoverConcept, normalizeCoverStyle, resolveCoverStyle, type CoverStyle, type CoverStyleChoice } from "@/lib/ai/cover-style";
 import { buildPortraitPrompt } from "@/lib/venice/portrait-prompt";
+import { APPEARANCE_FIDELITY } from "@/lib/ai/ethnicity";
 import { sanitizeIntimateField, sanitizeIntimateScene } from "@/lib/venice/intimate-prompt";
 import { isMenage, MENAGE_PEOPLE, MENAGE_TAG } from "@/lib/ai/menage";
 import { generateIntimateImage, IntimateImageError, INTIMATE_EDIT_MAX_IMAGES, qwenAgeAllowed } from "@/lib/ai/intimate-image";
 import { generateSceneImage, SceneImageError } from "@/lib/ai/scene-image";
 import {
   anchorOf,
-  applyIntimateEffects,
   imageCount,
   imagesPerAct,
   intimateImageParagraphs,
   locateParagraph,
-  maxEffects,
   normalizeIntimateAnalysis,
-  normalizeSound,
   resolveMainScene,
   noScene,
   choosePoses,
   poseDescription,
   sceneMoments,
   type IntimateScene,
-  type IntimateSound,
 } from "@/lib/ai/intimate";
 import { assembleNarration, parseWav } from "@/lib/audio/pcm";
 import { encodeMp3 } from "@/lib/audio/mp3-encode";
@@ -91,29 +88,29 @@ import {
   plainTextForNarration,
   sampleParagraphCount,
   storyParagraphs,
-  segmentForNarration,
-  segmentTranslationByParagraph,
+  segmentNarratorOnly,
   checkTranslationAlignment,
   translatableParagraphs,
   rebuildTranslatedBody,
   chunkParagraphRanges,
   splitForTts,
-  type NarrationSegment,
 } from "@/lib/story-text";
 import { languageProfile } from "@/lib/ai/languages";
+import { modelRefusesExplicit } from "@/lib/ai/voices";
 import { translateFields, translateParagraphChunk, TranslationMismatchError, TRANSLATE_CHUNK_CHARS } from "@/lib/ai/translate";
 import { createHash } from "node:crypto";
 import {
   buildNarrationPlan,
+  ttsInputFor,
+  narrationAnchors,
   estimateSceneSeconds,
   PAUSE_SCALE,
   pauseStyleFor,
   planCharacters,
   sceneSecondsFromTimings,
-  type CharacterStyle,
   type TtsRequest,
 } from "@/lib/ai/narration";
-import { ensureStoryVoices } from "@/lib/ai/voice-cast";
+import { ensureStoryVoices, storyNarrationVoice } from "@/lib/ai/voice-cast";
 import { ambientCostUsd, hasIntimateMedia, listenImagesCostUsd, regenerateImagesCostUsd, regenerateImageUnitCostUsd, REGENERATE_DESCRIBE_USD, ttsRequestsCostUsd } from "@/lib/ai/estimate";
 import { layoutListenImages } from "@/lib/ai/edit-image";
 import {
@@ -149,8 +146,6 @@ import {
   partPrompt,
   partSchema,
   sceneImagePrompt,
-  speakerPrompt,
-  speakerSchema,
   type Bible,
   coverKindFor,
   type Intensity,
@@ -394,7 +389,7 @@ export async function createNarrationJob(input: { storyId: string; userId: strin
         story_id: input.storyId,
         created_by: input.userId,
         theme: `Narração: ${story.title}`,
-        settings: { ...settings, models: { tts: veniceModels.tts(), text: settings.textModel } },
+        settings: { ...settings, models: { tts: (await storyNarrationVoice(tx, input.storyId)).model, text: settings.textModel } },
       })
       .returning({ id: generation_jobs.id });
     await tx.insert(generation_steps).values({ job_id: job.id, position: 0, kind: "narration" });
@@ -463,7 +458,7 @@ export async function createTranslationJob(input: { storyId: string; userId: str
         story_id: input.storyId,
         created_by: input.userId,
         theme: `Tradução (${languages.join(", ")}): ${story.title}`,
-        settings: { ...settings, models: { text: settings.textModel, ...(narration ? { tts: veniceModels.tts() } : {}) } },
+        settings: { ...settings, models: { text: settings.textModel, ...(narration ? { tts: (await storyNarrationVoice(tx, input.storyId)).model } : {}) } },
       })
       .returning({ id: generation_jobs.id });
     const steps = translationStepKinds(languages, { text, narration });
@@ -1192,7 +1187,7 @@ export function coverPromptFor(o: {
   const sensual = o.style === "sensual";
   const cast = sensual ? o.bible.characters.slice(0, o.menage ? 3 : 2) : o.bible.characters;
   const visuals = cast.map((c) => sanitizeIntimateField(c.visual ?? "")).filter(Boolean);
-  const people = !visuals.length ? "" : sensual ? `\nCharacters (all adults over 21): ${visuals.join("; ")}` : `\nCharacters (only if they appear in the composition): ${visuals.join("; ")}`;
+  const people = !visuals.length ? "" : sensual ? `\nCharacters (all adults over 21; ${APPEARANCE_FIDELITY}): ${visuals.join("; ")}` : `\nCharacters (only if they appear in the composition; ${APPEARANCE_FIDELITY}): ${visuals.join("; ")}`;
   const prompt = buildCoverPrompt({ title: o.bible.title, brief: `${o.concept}${people}`, tags: o.bible.tags, palette: o.bible.art_direction, era: o.era, style: o.style, intensity: o.intensity, menage: o.menage });
   return { prompt, negative: coverNegativePrompt(o.style) };
 }
@@ -1468,7 +1463,6 @@ async function runIntimateScene(db: DbRunner, bible: Bible, settings: Generation
       characters: bible.characters.map((c) => ({ name: c.name, age: c.age, visual: c.visual })),
       setting: bible.setting,
       intensity: settings.intensity,
-      maxEffects: maxEffects(settings.intensity),
       imageCount: imageCount(settings.intensity, settings.acts ?? []),
       acts: settings.acts,
       menage: isMenage(settings),
@@ -1764,21 +1758,6 @@ function locateScene(scene: IntimateScene | null, paragraphs: string[]): { start
 }
 
 /**
- * Sons de prazer da cena íntima para a narração, da análise mais recente. Os parágrafos são achados de novo
- * pelo começo do texto (o admin pode ter editado). Só com modelo xAI (as tags são dele) e só os sons da
- * intensidade (análises antigas: inhale/exhale → breath; moan na leve/média → gemido suave).
- */
-function intimateEffectsFor(scene: IntimateScene | null, paragraphs: string[], intensity: Intensity) {
-  if (!scene?.found) return [];
-  return (scene.effects ?? [])
-    .map((e) => ({ ...e, sound: normalizeSound(e.sound, intensity) }))
-    .filter((e): e is typeof e & { sound: IntimateSound } => e.sound !== null)
-    .map((e) => ({ ...e, paragraph: locateParagraph(paragraphs, e.anchor, e.paragraph) }))
-    .filter((e) => e.paragraph >= 0);
-}
-
-const MAX_AMBIGUOUS_LINES = 60; // teto de custo da resolução de falantes por IA (≈ US$ 0,002)
-/**
  * Narração: cada chamada do passo (uma server action, maxDuration 300 s; "running" há 5 min é retomado por
  * outra aba) narra até NARRATION_BATCH trechos novos, não começa trecho novo depois de 2 min e não espera
  * limite além de 4 min. O ritmo vem do limite da Venice (tts-xai-v1: 60 pedidos/min na conta paga),
@@ -1810,38 +1789,6 @@ async function mapLimited<T, R>(items: T[], limit: number, fn: (item: T, index: 
   return results;
 }
 
-/** Pede à IA o falante das falas ambíguas. Falha ou resposta estranha: fica o que as heurísticas decidiram. */
-async function resolveAmbiguousSpeakers(segments: NarrationSegment[], names: string[], model?: string, narrator?: string): Promise<number> {
-  const ambiguous = segments.filter((s) => s.ambiguous).slice(0, MAX_AMBIGUOUS_LINES);
-  if (!ambiguous.length || names.length < 2) return 0;
-  const clip = (t: string, n: number) => (t.length > n ? t.slice(0, n) + "…" : t);
-  const items = ambiguous.map((s) => ({
-    id: s.id,
-    before: clip(segments[s.id - 1]?.text ?? "", 220),
-    line: clip(s.text, 220),
-    after: clip(segments[s.id + 1]?.text ?? "", 220),
-  }));
-  try {
-    const { content, costUsd } = await chat(speakerPrompt(items, names, narrator), {
-      jsonSchema: speakerSchema,
-      maxTokens: 2000,
-      temperature: 0,
-      model,
-      disableThinking: true,
-    });
-    const { assignments } = parseJsonLoose<{ assignments?: { id: number; speaker: string }[] }>(content);
-    const byName = new Map(names.map((n) => [n.toLowerCase(), n]));
-    for (const a of assignments ?? []) {
-      const segment = segments[Number(a.id)];
-      const name = byName.get(String(a.speaker).trim().toLowerCase());
-      if (segment?.ambiguous && name) segment.speaker = name;
-    }
-    return costUsd;
-  } catch {
-    return 0;
-  }
-}
-
 /** Progresso da narração guardado em generation_steps.result entre as chamadas. */
 type NarrationProgress = {
   model: string;
@@ -1866,28 +1813,26 @@ type NarrationProgress = {
   ttsLanguage?: string;
 };
 
-/** Entrega das falas das personagens no xAI (VENICE_TTS_CHARACTER_STYLE=plain desliga o <soft>). */
-function characterStyle(): CharacterStyle {
-  return process.env.VENICE_TTS_CHARACTER_STYLE === "plain" ? "plain" : "soft";
-}
+/**
+ * Pedido de TTS no modo narradora única: teto de caracteres menor que o do modelo (TTS_MAX_CHARS). Com uma voz só os
+ * parágrafos se juntam num mesmo pedido, e o início de cada parágrafo dentro dele é interpolado por tamanho; pedidos
+ * menores mantêm essa interpolação curta (modo ouvir, ambiente e cena principal ficam sincronizados).
+ */
+const NARRATOR_ONLY_MAX_CHARS = 1000;
 
-/** Plano da narração da história inteira: uma voz por personagem (modelos com vozes) ou voz única. */
-async function planStoryNarration(db: DbRunner, storyId: string, opts: { intensity?: Intensity; textModel?: string; language?: string | null }) {
-  const model = veniceModels.tts();
+/** Plano da narração da história inteira: SEMPRE a narradora (uma voz só, em 3ª e 1ª pessoa; sem vozes de personagem nem efeitos). */
+async function planStoryNarration(db: DbRunner, storyId: string, opts: { intensity?: Intensity; language?: string | null }) {
   // Leituras (e as vozes sugeridas, que são gravadas) numa transação curta; a IA que resolve falantes ambíguos roda depois.
   // `language` (tradução): o plano segue o texto ORIGINAL (cena, efeitos e falantes por índice de parágrafo) e fala o traduzido.
-  const { originalBody, body, originalLanguage, ttsLanguage, analysis, cast, narratorName } = await db(async (tx) => {
-    const [story] = await tx.select({ original_language: stories.original_language, point_of_view: stories.point_of_view }).from(stories).where(eq(stories.id, storyId)).limit(1);
-    // 1ª pessoa: o "eu" do texto é a narradora (a personagem gravada na história).
-    const [narratorRow] =
-      story?.point_of_view === "first"
-        ? await tx.select({ name: characters.name }).from(stories).innerJoin(characters, eq(characters.id, stories.narrator_character_id)).where(eq(stories.id, storyId)).limit(1)
-        : [];
-    const narratorName = narratorRow?.name;
+  const { originalBody, body, ttsLanguage, analysis, cast, listenPlan, ambientPlan, model } = await db(async (tx) => {
+    // Modelo do narrador: o escolhido na história (stories.narrator_tts_model) ou o do ambiente. Escolhido = a voz vem da história.
+    const chosen = await storyNarrationVoice(tx, storyId);
+    const model = chosen.model;
+    const [story] = await tx.select({ original_language: stories.original_language }).from(stories).where(eq(stories.id, storyId)).limit(1);
     const originalLanguage = story?.original_language || "pt-BR";
     const target = opts.language ?? originalLanguage;
     const [lang] = await tx.select({ tts_language: languagesTable.tts_language }).from(languagesTable).where(eq(languagesTable.code, target)).limit(1);
-    const [content] = await tx.select({ body: story_contents.body }).from(story_contents).where(eq(story_contents.story_id, storyId)).limit(1);
+    const [content] = await tx.select({ body: story_contents.body, listen_plan: story_contents.listen_plan, ambient_plan: story_contents.ambient_plan }).from(story_contents).where(eq(story_contents.story_id, storyId)).limit(1);
     const originalBody = content?.body ?? "";
     let body = originalBody;
     if (opts.language) {
@@ -1899,10 +1844,10 @@ async function planStoryNarration(db: DbRunner, storyId: string, opts: { intensi
       body = translated?.body ?? "";
     }
     const ttsLanguage = lang?.tts_language || target;
-    if (!plainTextForNarration(body) || !plainTextForNarration(originalBody)) return { originalBody, body, originalLanguage, ttsLanguage, analysis: null, cast: null, narratorName };
+    if (!plainTextForNarration(body) || !plainTextForNarration(originalBody)) return { originalBody, body, ttsLanguage, analysis: null, cast: null, listenPlan: null, ambientPlan: null, model };
     const analysis = await latestIntimateScene(tx, storyId);
-    const cast = isMultiVoiceModel(model) ? await ensureStoryVoices(tx, storyId, model) : null;
-    return { originalBody, body, originalLanguage, ttsLanguage, analysis, cast, narratorName };
+    const cast: { narrator: string } | null = !isMultiVoiceModel(model) ? null : chosen.explicit ? { narrator: chosen.voice } : await ensureStoryVoices(tx, storyId, model);
+    return { originalBody, body, ttsLanguage, analysis, cast, listenPlan: content?.listen_plan ?? null, ambientPlan: content?.ambient_plan ?? null, model };
   });
   const text = plainTextForNarration(body);
   if (!text) throw new Error(opts.language ? "O texto traduzido ainda não existe. Traduza o texto antes de narrar." : "A história ainda não tem texto para narrar.");
@@ -1922,37 +1867,30 @@ async function planStoryNarration(db: DbRunner, storyId: string, opts: { intensi
     const requests = splitForTts(text, TTS_MAX_CHARS).map((chunk) => ({ voice: veniceModels.ttsVoice(), text: chunk }));
     return { model, requests, llmCost: 0, voices: [veniceModels.ttsVoice()], ambiguousLeft: 0, effects: 0, format: "mp3" as const, scene: null, ttsLanguage };
   }
-  const people = cast.members.map((m) => ({ name: m.name, gender: m.gender }));
-  const originalSegments = segmentForNarration(originalBody, people, originalLanguage, { narratorName });
-  const llmCost = await resolveAmbiguousSpeakers(originalSegments, people.map((p) => p.name), opts.textModel, narratorName);
-  const segments = opts.language ? segmentTranslationByParagraph(body, originalSegments, people, opts.language) : originalSegments;
-  const voices = new Map(cast.members.map((m) => [m.name, m.voice]));
+  const segments = segmentNarratorOnly(body);
   const pauses = pauseStyleFor(model);
   const xai = pauses === "xai";
   const intensity = opts.intensity ?? "media";
-  // Sons de prazer da cena íntima, na voz de cada personagem (tags do xAI).
-  const effects = xai ? intimateEffectsFor(analysis, paragraphs, intensity) : [];
-  const withEffects = applyIntimateEffects(segments, effects, voices);
-  const requests = buildNarrationPlan(withEffects, {
-    maxChars: TTS_MAX_CHARS,
+  const built = buildNarrationPlan(segments, {
+    maxChars: Math.min(TTS_MAX_CHARS, NARRATOR_ONLY_MAX_CHARS),
     narratorVoice: cast.narrator,
-    voices,
+    voices: new Map(),
     pauses,
     pauseScale: PAUSE_SCALE[intensity],
-    // xAI: pausas postas na montagem (WAV aparado), falas das personagens suaves, plano quebrado no começo
-    // e depois do fim da cena (marcação exata em segundos para a música).
+    // xAI: pausas postas na montagem (WAV aparado); plano quebrado nas âncoras (cena, imagens, ambiente).
     gaps: xai ? "audio" : "markers",
-    characterStyle: characterStyle(),
     intensity,
-    breakBefore: scene ? new Set([scene.start, scene.end + 1]) : undefined,
+    breakBefore: narrationAnchors({ paragraphs, body: originalBody, scene: scene ? { start: scene.start, end: scene.end } : null, listenPlan, ambientPlan }),
   });
+  // ElevenLabs/Gemini não entendem os marcadores do xAI (seriam lidos em voz alta): saem do texto (Gemini: `[long pause]` fica).
+  const requests = built.map((r) => ({ ...r, text: ttsInputFor(r.text, model) })).filter((r) => r.text.trim());
   return {
     model,
     requests,
-    llmCost,
+    llmCost: 0,
     voices: [...new Set(requests.map((r) => r.voice))],
-    ambiguousLeft: segments.filter((s) => s.ambiguous && !s.speaker).length,
-    effects: withEffects.filter((s) => s.effect).length,
+    ambiguousLeft: 0,
+    effects: 0,
     format: xai ? ("wav" as const) : ("mp3" as const),
     scene,
     ttsLanguage,
@@ -2012,7 +1950,7 @@ async function saveMainScene(db: DbRunner, storyId: string, scene: MainScene) {
 async function runNarrationStep(db: DbRunner, settings: GenerationSettings, storyId: string, step: Step): Promise<Executed> {
   let progress = step.result as unknown as NarrationProgress | null;
   if (!progress?.plan) {
-    const planned = await planStoryNarration(db, storyId, { intensity: settings.intensity, textModel: settings.textModel, language: step.language });
+    const planned = await planStoryNarration(db, storyId, { intensity: settings.intensity, language: step.language });
     progress = {
       model: planned.model,
       plan: planned.requests,
@@ -2045,6 +1983,8 @@ async function runNarrationStep(db: DbRunner, settings: GenerationSettings, stor
         hardDeadline: startedAt + NARRATION_HARD_BUDGET_MS,
         maxRequests: NARRATION_BATCH,
         gate: ttsGate(model),
+        // ElevenLabs/Gemini recusam texto sexual (500/400 que não passam sozinhos): 2 tentativas, não 6.
+        ...(modelRefusesExplicit(model) ? { attempts: TTS_ATTEMPTS_REFUSING_MODELS } : {}),
       },
       {
         speak: (r, timeoutMs) => speechWithRateLimit(r.text, { voice: r.voice, model, timeoutMs, format, language: progress.ttsLanguage }),
@@ -2069,7 +2009,7 @@ async function runNarrationStep(db: DbRunner, settings: GenerationSettings, stor
         : undefined);
     if (failure) {
       console.error("[narration]", failure);
-      throw new SpentError(narrationErrorMessage(failure), costUsd, result);
+      throw new SpentError(narrationErrorMessage(failure, model), costUsd, result);
     }
     return { partial: true, result, costUsd };
   }

@@ -4,6 +4,7 @@
 import { useRouter } from "next/navigation";
 import { useRef, useState, useTransition } from "react";
 import {
+  type getGuidedVoiceCatalog,
   estimateGuidedNarration,
   estimateGuidedNarratorAvatar,
   generateGuidedNarratorAvatars,
@@ -13,8 +14,8 @@ import {
   saveGuidedNarratorAvatar,
   uploadGuidedNarratorAvatar,
 } from "@/lib/actions/admin-guided";
-import { voicesFor } from "@/lib/ai/voices";
 import { Badge, buttonStyles, FormMessage, inputStyles } from "@/components/ui";
+import { VoicePicker, type PickerGroup } from "@/components/voice-picker";
 import { checkboxCls, CostAction, labelCls, Panel, usd, type RunResult } from "./admin-parts";
 
 export type NarratorItem = {
@@ -44,23 +45,36 @@ export const EMPTY_NARRATOR: NarratorItem = {
   is_default: false,
 };
 
-const TTS_MODELS = [
-  { id: "tts-xai-v1", label: "xAI TTS v1 (padrão)" },
-  { id: "tts-minimax-speech-02-hd", label: "MiniMax Speech 02 HD" },
+export type GuidedCatalog = Awaited<ReturnType<typeof getGuidedVoiceCatalog>>;
+
+/** Frases de teste (nível 1, sem termo cru): a pessoa pode editar ou colar uma fala real do catálogo. */
+const SAMPLE_LINES = [
+  "Oi, vocês dois. [breath] Cheguem mais perto… [pause] Eu quero ver tudo de pertinho.",
+  "Agora, sem pressa. Respirem fundo juntos e deixem as mãos descobrirem o caminho. [pause] Isso, assim mesmo.",
+  "Muito bem. Devagar… [breath] Sintam o ritmo um do outro, e só continuem se estiver gostoso para os dois.",
 ];
 
-function NarratorCard({ item }: { item: NarratorItem }) {
+function NarratorCard({ item, catalog }: { item: NarratorItem; catalog: GuidedCatalog }) {
   const router = useRouter();
   const isNew = !item.id;
   const [v, setV] = useState(item);
   const [error, setError] = useState<string | null>(null);
   const [ok, setOk] = useState<string | null>(null);
   const [variants, setVariants] = useState<string[]>([]);
-  const [preview, setPreview] = useState<string | null>(null);
   const [pending, start] = useTransition();
   const fileRef = useRef<HTMLInputElement>(null);
   const set = <K extends keyof NarratorItem>(k: K, val: NarratorItem[K]) => setV((c) => ({ ...c, [k]: val }));
-  const voices = voicesFor(v.tts_model);
+  const lines = catalog.ok ? catalog.lines : 0;
+  const groups: PickerGroup[] = catalog.ok
+    ? catalog.models.map((g) => ({
+        ...g,
+        costText:
+          lines > 0
+            ? `~${usd(g.estimatedCostUsd)} para narrar as ${lines.toLocaleString("pt-BR")} falas atuais`
+            : `${usd(g.per1000CharsUsd)} a cada 1.000 caracteres`,
+      }))
+    : [];
+  const selectedGroup = catalog.ok ? catalog.models.find((g) => g.model === v.tts_model) : undefined;
 
   const save = (e: React.FormEvent) => {
     e.preventDefault();
@@ -112,59 +126,36 @@ function NarratorCard({ item }: { item: NarratorItem }) {
           <textarea value={v.visual} onChange={(e) => set("visual", e.target.value)} rows={2} maxLength={1000} className={inputStyles} />
         </label>
 
-        <div className="grid gap-4 md:grid-cols-3">
-          <label className="block space-y-1">
-            <span className={labelCls}>Modelo de voz</span>
-            <select
-              value={v.tts_model}
-              onChange={(e) => {
-                const model = e.target.value;
-                setV((c) => ({ ...c, tts_model: model, voice: voicesFor(model).some((x) => x.id === c.voice) ? c.voice : (voicesFor(model)[0]?.id ?? "") }));
+        <div className="space-y-4">
+          {catalog.ok ? (
+            <VoicePicker
+              label="Modelo e voz da narradora"
+              groups={groups}
+              value={{ model: v.tts_model, voice: v.voice }}
+              onChange={(next) => setV((c) => ({ ...c, tts_model: next.model, voice: next.voice }))}
+              groupCostNote="para narrar as falas atuais"
+              samples={SAMPLE_LINES}
+              sampleMaxChars={catalog.sampleMaxChars}
+              preview={async (a) => {
+                const r = await previewGuidedNarratorVoice({ voice: a.voice, speed: v.speed, ttsModel: a.model, text: a.text || undefined });
+                return r.ok ? { ok: true, audio: r.audio, costUsd: r.costUsd, characters: r.characters } : { ok: false, error: r.error };
               }}
-              className={inputStyles}
-            >
-              {TTS_MODELS.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="block space-y-1">
-            <span className={labelCls}>Voz</span>
-            <select value={v.voice} onChange={(e) => set("voice", e.target.value)} className={inputStyles}>
-              {voices.map((x) => (
-                <option key={x.id} value={x.id}>
-                  {x.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="block space-y-1">
+              explicitNote="As falas do nível 2 (explícito) são recusadas por este modelo: ElevenLabs e Gemini praticamente não servem para o Prazer Guiado. Use o xAI ou o MiniMax."
+              strongExplicit
+            />
+          ) : (
+            <FormMessage error={catalog.error} />
+          )}
+          {selectedGroup && (
+            <p className="text-xs text-muted">
+              Escala de custo no {selectedGroup.label}: {usd(selectedGroup.per1000CharsUsd)} a cada 1.000 caracteres
+              {lines > 0 ? `; a referência soma as ${lines.toLocaleString("pt-BR")} falas de texto do catálogo (é o que "Renarrar" faria com a voz nova).` : "; ainda não há falas no catálogo."}
+            </p>
+          )}
+          <label className="block max-w-sm space-y-1">
             <span className={labelCls}>Velocidade: {v.speed.toFixed(2)}×</span>
             <input type="range" min={0.7} max={1.5} step={0.05} value={v.speed} onChange={(e) => set("speed", Number(e.target.value))} className="w-full accent-rose" />
           </label>
-        </div>
-
-        <div className="space-y-2">
-          <button
-            type="button"
-            disabled={pending}
-            onClick={() => {
-              setError(null);
-              start(async () => {
-                const r = await previewGuidedNarratorVoice({ voice: v.voice, speed: v.speed, ttsModel: v.tts_model });
-                if (!r.ok) return setError(r.error);
-                setPreview(r.audio);
-                setOk(`Prévia gerada (custou ${usd(r.costUsd)}).`);
-              });
-            }}
-            className={buttonStyles.outline}
-          >
-            Ouvir prévia da voz
-          </button>
-          <span className="ml-2 text-xs text-muted">Custa centavos por prévia.</span>
-          {preview && <audio controls autoPlay src={preview} className="h-9 w-full max-w-md" aria-label="Prévia da voz" />}
         </div>
 
         <div className="flex flex-wrap gap-5">
@@ -295,14 +286,14 @@ export function RenarratePanel({ stale }: { stale: number }) {
   );
 }
 
-export function NarratorsPanel({ items, stale }: { items: NarratorItem[]; stale: number }) {
+export function NarratorsPanel({ items, stale, catalog }: { items: NarratorItem[]; stale: number; catalog: GuidedCatalog }) {
   return (
     <div className="space-y-6">
       <RenarratePanel stale={stale} />
       {items.map((n) => (
-        <NarratorCard key={n.id} item={n} />
+        <NarratorCard key={n.id} item={n} catalog={catalog} />
       ))}
-      <NarratorCard item={EMPTY_NARRATOR} />
+      <NarratorCard item={EMPTY_NARRATOR} catalog={catalog} />
     </div>
   );
 }

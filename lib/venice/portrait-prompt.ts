@@ -1,5 +1,6 @@
 import { PORTRAIT_STYLE } from "@/lib/ai/art-direction";
 import { eraImageClause } from "@/lib/eras";
+import { APPEARANCE_FIDELITY } from "@/lib/ai/ethnicity";
 
 // Retrato de perfil (círculo 1:1) das personagens. Mesma direção de arte das capas,
 // mas em busto, sem cenas sugestivas: só adultos, vestidos, sem nudez.
@@ -49,6 +50,7 @@ export function buildPortraitPrompt(input: PortraitInput): string {
     ART_STYLE,
     "Simple dark plum or wine matte painted background with soft rim light, shallow depth. Fully clothed, no nudity, tasteful. Only adults.",
     eraImageClause(input.era),
+    APPEARANCE_FIDELITY,
     subject,
   ].join("\n");
 }

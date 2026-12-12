@@ -2,7 +2,8 @@ import "server-only";
 import { asc, eq } from "drizzle-orm";
 import type { Tx } from "@/lib/db/client";
 import { characters, stories, story_characters } from "@/lib/db/schema";
-import { assignCastVoices, inferGender, isVoiceFor } from "@/lib/ai/voices";
+import { assignCastVoices, defaultNarratorVoice, inferGender, isSelectableTtsModel, isVoiceFor } from "@/lib/ai/voices";
+import { veniceModels } from "@/lib/venice/client";
 
 export type StoryVoiceMember = {
   id: string;
@@ -75,4 +76,32 @@ export async function ensureStoryVoices(tx: Tx, storyId: string, model: string, 
     members.push({ id: p.id, name: p.name, age: p.age, voice, gender: p.gender, suggested });
   }
   return { model, narrator, narratorSuggested, members };
+}
+
+export type StoryNarrationVoice = {
+  /** Modelo de TTS que narra esta história: `stories.narrator_tts_model` ou, nulo, o do ambiente (VENICE_TTS_MODEL). */
+  model: string;
+  /** true = o admin escolheu o modelo para a história (narrator_tts_model preenchido). */
+  explicit: boolean;
+  /** Voz do narrador no `model` (a gravada, se válida para ele; senão a padrão do modelo). Só vale com `explicit`. */
+  voice: string;
+};
+
+/**
+ * Modelo e voz do narrador de uma história, SEM gravar nada. Nulo = comportamento de sempre (modelo do ambiente, e as
+ * vozes saem de ensureStoryVoices). Com modelo escolhido, a voz é a gravada em `stories.narrator_voice` quando pertence
+ * ao modelo; senão a padrão dele (a narração com modelo escolhido não mexe nas vozes das personagens).
+ */
+export async function storyNarrationVoice(tx: Tx, storyId: string): Promise<StoryNarrationVoice> {
+  const [story] = await tx
+    .select({ narrator_voice: stories.narrator_voice, narrator_tts_model: stories.narrator_tts_model })
+    .from(stories)
+    .where(eq(stories.id, storyId))
+    .limit(1);
+  const chosen = story?.narrator_tts_model;
+  if (isSelectableTtsModel(chosen)) {
+    return { model: chosen, explicit: true, voice: isVoiceFor(chosen, story?.narrator_voice) ? story!.narrator_voice! : defaultNarratorVoice(chosen) };
+  }
+  const model = veniceModels.tts();
+  return { model, explicit: false, voice: isVoiceFor(model, story?.narrator_voice) ? story!.narrator_voice! : defaultNarratorVoice(model) };
 }

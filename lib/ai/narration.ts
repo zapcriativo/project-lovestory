@@ -6,7 +6,11 @@
 //   xAI:     `[pause]` (≈ +0,9 s) e `[long-pause]` (≈ +1,2 s), inclusive no fim do pedido. SSML `<break>`
 //            e `<#x#>` são ignorados (não são lidos em voz alta, mas não pausam). Pausa curta (< 0,7 s)
 //            não leva marcador: o xAI já respira entre frases (~0,5 s).
+//   Gemini:  `[long pause]` (≈ +1,7 s medido; pausa ≥ 1,1 s). `[pause]` e pausas curtas não têm efeito: a prosódia do modelo
+//            decide (~0,4–0,9 s entre frases). Tags de emoção como `[whispers]` foram recusadas (HTTP 400).
+//   ElevenLabs: nenhum marcador de pausa funciona (`<break time>` é ignorado e `[pause]` é LIDO em voz alta).
 //   Outros (Kokoro etc.): sem marcador.
+// Marcadores de um modelo NUNCA podem chegar a outro: `ttsInputFor` limpa o texto de ElevenLabs/Gemini.
 //
 // Dois jeitos de pausar ENTRE pedidos:
 //   "markers" (MiniMax/outros, e o xAI até nov/2026): marcador no fim do pedido; o MP3 já vem com o silêncio.
@@ -21,10 +25,12 @@
 // da marcação), sem travessões/aspas soltas, e o pedido inteiro da personagem vai embrulhado em <soft>
 // (entrega mais suave, tag de embrulho documentada do xAI). O narrador não muda.
 
-import { splitForTts, type NarrationSegment } from "@/lib/story-text";
+import { assetPositions, splitForTts, type NarrationSegment } from "@/lib/story-text";
 import { ttsFamily } from "@/lib/ai/voices";
 import type { Intensity } from "@/lib/ai/prompts";
-import type { EffectSegment, IntimateSound } from "@/lib/ai/intimate";
+import { locateParagraph, type EffectSegment, type IntimateSound } from "@/lib/ai/intimate";
+import { parseListenPlan } from "@/lib/ai/listen";
+import { parseAmbientPlan } from "@/lib/ai/ambient";
 
 export const PAUSE = {
   speakerChange: 0.4,
@@ -48,7 +54,7 @@ export const AUDIO_GAP = {
   scene: 1.1,
 } as const;
 
-export type PauseStyle = "minimax" | "xai" | "none";
+export type PauseStyle = "minimax" | "xai" | "elevenlabs" | "gemini" | "none";
 
 export function pauseStyleFor(model: string): PauseStyle {
   return ttsFamily(model) ?? "none";
@@ -61,7 +67,31 @@ export const XAI_PAUSE = { pause: 0.7, longPause: 1.1 } as const;
 export function pauseMarker(seconds: number, style: PauseStyle = "minimax"): string {
   if (style === "minimax") return seconds > 0 ? `<#${Math.min(seconds, 5).toFixed(1)}#>` : "";
   if (style === "xai") return seconds >= XAI_PAUSE.longPause ? "[long-pause]" : seconds >= XAI_PAUSE.pause ? "[pause]" : "";
+  if (style === "gemini") return seconds >= XAI_PAUSE.longPause ? "[long pause]" : "";
   return "";
+}
+
+const FOREIGN_MARKS = /\[(?:pause|long-pause|breath|inhale|exhale|sigh|laugh|chuckle|moan|moan_loud|moan_whisper|playmusic|pausemusic|pause\d+(?:\.\d+)?s)\]/gi;
+const FOREIGN_WRAPS = /<\/?(?:soft|whisper|loud|slow|fast|emphasis|higher-pitch|lower-pitch|break)\b[^>]*>/gi;
+const MINIMAX_BREAKS = /<#[\d.]+#>/g;
+
+/**
+ * Texto que vai ao TTS de ElevenLabs/Gemini: tira os marcadores dos OUTROS modelos (eles seriam lidos em voz alta: o
+ * ElevenLabs lê "[pause]" como "Pause" e "[moan]" como "Moa"). Conversões:
+ *   Gemini: `[long-pause]` → `[long pause]` (único marcador que ele entende; pausa ~1,7 s). Sem pausa no começo/fim do pedido.
+ *   Os demais marcadores (`[pause]`, `[breath]`, `[sigh]`, `[moan]`, `<soft>`, `<whisper>`, `<loud>`, `<#0.4#>`…) saem sem deixar rastro.
+ * Outros modelos: o texto volta igual.
+ */
+export function ttsInputFor(text: string, model: string): string {
+  const family = ttsFamily(model);
+  if (family !== "elevenlabs" && family !== "gemini") return text;
+  const PAUSE_SLOT = "\u0001";
+  let t = family === "gemini" ? text.replace(/\[long[- ]pause\]/gi, PAUSE_SLOT) : text;
+  t = t.replace(FOREIGN_MARKS, " ").replace(FOREIGN_WRAPS, "").replace(MINIMAX_BREAKS, " ");
+  t = t.replace(/[ \t]+/g, " ").replace(/ ?\n ?/g, "\n").replace(/ ([.,!?…;:])/g, "$1");
+  // Pausa do Gemini só entre frases (nunca no começo/fim do pedido, nem repetida).
+  t = t.replace(/^[\s\u0001]+|[\s\u0001]+$/g, "").replace(/(?:\s*\u0001)+/g, " [long pause]");
+  return t.trim();
 }
 
 /** Folga no limite de caracteres: marcador de pausa + embrulho <soft>…</soft>. */
@@ -304,4 +334,39 @@ export function estimateSceneSeconds(paragraphs: readonly string[], scene: { sta
   const before = weights.slice(0, scene.start).reduce((a, b) => a + b, 0);
   const through = weights.slice(0, Math.min(paragraphs.length, scene.end + 1)).reduce((a, b) => a + b, 0);
   return { startSeconds: round2((before / total) * narrationSeconds), endSeconds: round2((through / total) * narrationSeconds) };
+}
+
+// --- Narradora única: âncoras da sincronia -------------------------------------------------
+
+/**
+ * Parágrafos que SEMPRE começam um pedido novo (âncoras da sincronia, numeração de storyParagraphs do texto original):
+ * começo e depois do fim da cena principal, imagens do texto (no parágrafo e no seguinte), imagens do modo ouvir
+ * (listen_plan) e começo de cada trecho do ambiente. Pedido novo = segundo medido, não interpolado.
+ */
+export function narrationAnchors(o: {
+  paragraphs: readonly string[];
+  body: string;
+  scene: { start: number; end: number } | null;
+  listenPlan: unknown;
+  ambientPlan: unknown;
+}): Set<number> {
+  const total = o.paragraphs.length;
+  const out = new Set<number>();
+  const add = (p: number) => {
+    if (Number.isFinite(p) && p > 0 && p < total) out.add(Math.round(p));
+  };
+  if (o.scene) {
+    add(o.scene.start);
+    add(o.scene.end + 1);
+  }
+  for (const a of assetPositions(o.body)) {
+    add(a.afterParagraph);
+    add(a.afterParagraph + 1);
+  }
+  for (const i of parseListenPlan(o.listenPlan)?.images ?? []) add(i.paragraph);
+  for (const seg of parseAmbientPlan(o.ambientPlan)?.segments ?? []) {
+    const at = locateParagraph([...o.paragraphs], seg.startAnchor, seg.startParagraph);
+    add(at >= 0 ? at : seg.startParagraph);
+  }
+  return out;
 }

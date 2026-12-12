@@ -109,6 +109,8 @@ function ttsRateHeaders() {
 }
 // Mesmas listas de lib/ai/voices.ts (a Venice recusa voz de outro modelo).
 const MINIMAX_VOICES = ["CalmWoman", "CasualGuy", "DeepVoiceMan", "DeterminedMan", "ElegantMan", "ExuberantGirl", "FriendlyPerson", "ImposingManner", "InspirationalGirl", "LivelyGirl", "LovelyGirl", "PatientMan", "SweetGirl", "WiseWoman", "YoungKnight"];
+const ELEVENLABS_VOICES = ["Alice", "Aria", "Bill", "Brian", "Callum", "Charlie", "Charlotte", "Chris", "Daniel", "Eric", "George", "Jessica", "Laura", "Liam", "Lily", "Matilda", "Rachel", "River", "Roger", "Sarah", "Will"];
+const GEMINI_VOICES = ["Achernar", "Achird", "Algenib", "Algieba", "Alnilam", "Aoede", "Autonoe", "Callirrhoe", "Charon", "Despina", "Enceladus", "Erinome", "Fenrir", "Gacrux", "Iapetus", "Kore", "Laomedeia", "Leda", "Orus", "Puck", "Pulcherrima", "Rasalgethi", "Sadachbia", "Sadaltager", "Schedar", "Sulafat", "Umbriel", "Vindemiatrix", "Zephyr", "Zubenelgenubi"];
 const XAI_VOICES = ["altair", "ara", "atlas", "carina", "castor", "celeste", "cosmo", "eve", "helios", "helix", "iris", "kepler", "leo", "lumen", "luna", "lux", "naksh", "orion", "perseus", "rex", "rigel", "sal", "sirius", "ursa", "zagan", "zenith"];
 
 const lorem = (n, seed) =>
@@ -432,6 +434,21 @@ createServer(async (req, res) => {
     // Mesmas regras da Venice: MiniMax e xAI só aceitam as vozes da própria lista; Kokoro usa `language`.
     if (/minimax/.test(body.model ?? "") && !MINIMAX_VOICES.includes(body.voice)) return json(res, { error: `invalid voice ${body.voice}` }, 400);
     if (/xai/.test(body.model ?? "") && !XAI_VOICES.includes(body.voice)) return json(res, { error: `invalid voice ${body.voice}` }, 400);
+    // ElevenLabs e Gemini (conferido ao vivo, dez/2026): ids de voz exatos; ElevenLabs só aceita `language` curto ("pt", não "pt-BR");
+    // os dois recusam texto sexual (ElevenLabs: HTTP 500; Gemini: HTTP 400 "content policy"); marcadores do xAI seriam LIDOS em voz alta.
+    const refusing = /elevenlabs|gemini/.test(body.model ?? "");
+    if (/elevenlabs/.test(body.model ?? "")) {
+      if (!ELEVENLABS_VOICES.includes(body.voice)) return json(res, { error: "The requested voice is not available. Check the Voice ID and try again." }, 400);
+      if (body.language && !/^[a-z]{2,3}$/.test(body.language)) return json(res, { error: "Invalid request parameters: language" }, 400);
+    }
+    if (/gemini/.test(body.model ?? "") && !GEMINI_VOICES.includes(body.voice)) return json(res, { error: `Voice "${body.voice}" is not supported by model "${body.model}".` }, 400);
+    if (refusing && /\b(sexo|gozar|penetr\w*|calcinha|gemeu|gemido)\b/i.test(body.input ?? "")) {
+      console.log(`  speech RECUSA (${body.model}): texto sexual «${String(body.input).slice(0, 50)}»`);
+      return /gemini/.test(body.model) ? json(res, { error: "The request was rejected due to content policy violations." }, 400) : json(res, { error: "Internal server error" }, 500);
+    }
+    if (refusing && /\[(pause|long-pause|breath|inhale|exhale|sigh|moan|moan_loud|moan_whisper|playmusic|pausemusic)\]|<\/?(soft|whisper|loud|slow|fast)>|<#[\d.]+#>/.test(body.input ?? "")) {
+      console.log(`  speech ATENÇÃO: marcador de outro modelo chegou ao ${body.model} (seria lido em voz alta) «${String(body.input).slice(0, 80)}»`);
+    }
     const input = body.input ?? "";
     const pauses = (input.match(/<#[\d.]+#>/g) ?? []).length + (input.match(/\[(long-)?pause\]/g) ?? []).length;
     const rate = TTS_RPM > 0 ? ttsRateHeaders() : { allowed: true, headers: {} };

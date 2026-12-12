@@ -17,7 +17,7 @@ const COPY = {
   narration: {
     open: "Gerar narração em outros idiomas",
     title: "Narrar a tradução em outros idiomas",
-    help: "Cada idioma ganha a própria narração, com as mesmas vozes das personagens. Só aparecem idiomas que já têm o texto traduzido.",
+    help: "Cada idioma ganha a própria narração, com a mesma voz da narradora. Só aparecem idiomas que já têm o texto traduzido.",
     empty: "Nenhum idioma tem texto traduzido ainda. Use “Traduzir texto” primeiro.",
     confirm: "Gerar narração",
   },

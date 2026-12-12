@@ -55,6 +55,8 @@ function friendly(status: number, detail: string) {
   if (status === 401) return "Chave da Venice inválida.";
   if (status === 402) return "Sem saldo na conta da Venice.";
   if (status === 422) return "A Venice recusou o pedido pela política de conteúdo. Ajuste o tema ou o contexto.";
+  // TTS do Gemini recusa texto sexual com 400 "rejected due to content policy violations".
+  if (status === 400 && /content policy/i.test(detail)) return "O modelo de voz recusou o texto pela política de conteúdo do fornecedor.";
   if (status === 429) return "Limite de requisições da Venice atingido. Tente de novo em instantes.";
   if (status === 503) return "Modelo da Venice sem capacidade no momento. Tente de novo.";
   return `Venice respondeu ${status}. ${detail.slice(0, 300)}`;

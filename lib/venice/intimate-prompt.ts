@@ -125,7 +125,7 @@ const FORBIDDEN = [
   // Português: \b não enxerga acento (fodê-la, chupá-lo, clitóris), então os limites são de letra Unicode. Os radicais
   // (chup, fod, goz…) pegam o verbo inteiro, com acento, e o pronome enclítico (-la, -lo, -las, -los, -se…) sai junto.
   // Palavras legítimas ficam: "rolar", "pintor", "Paulo", "paulista", "peito" (só "peitos"), "gozo" só como radical de gozar.
-  /(?<![\p{L}])(?:(?:chup|fod|goz|penetr|ejacul|clit|ere[cçt]|mamil|boquet|p[êe]nis|vagin)\p{L}*|buceta|boceta|xoxota|xereca|piroca|caralho|porra|punheta|pau|bunda|peitos|gostosa|rola|pinto|sexo oral)(?![\p{L}])(?:-(?:la|lo|las|los|se|me|te|lhe|lhes|nos)(?![\p{L}]))?/giu,
+  /(?<![\p{L}])(?:(?:chup|fod|goz|penetr|ejacul|clit|ere[cçt]|mamil|boquet|p[êe]nis|vagin)\p{L}*|buceta|boceta|xoxota|xereca|piroca|caralho|porra|punheta|pau|pica|bunda|peitos|gostosa|rola|pinto|sexo oral|met(?:eu|eram|endo|er|e))(?![\p{L}])(?:-(?:la|lo|las|los|se|me|te|lhe|lhes|nos)(?![\p{L}]))?/giu,
   /\b(child\w*|kid|kids|minor|minors|underage|teen\w*|adolescent\w*|loli\w*|shota|schoolgirl\w*|schoolboy\w*|school\w*|student\w*|uniforms?|classroom\w*|petite|tiny|little|young-looking|young|younger|youthful\w*|girlish|boyish|baby[- ]?fac\w*|pigtails?|flat[- ]chested|underdeveloped|small-framed)\b/gi,
   // Idades abaixo de 21 escritas na descrição ("19 years old", "18-year-old", "19yo") contradiriam a idade do prompt.
   /\b(1\d|20)[- ]?(years?[- ]old|y\/?o)\b/gi,

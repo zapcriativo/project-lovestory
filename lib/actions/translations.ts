@@ -7,7 +7,8 @@ import { createHash } from "node:crypto";
 import { requireAdmin } from "@/lib/data";
 import { withViewer } from "@/lib/db/client";
 import { languages, stories, story_contents, story_translation_contents, story_translations } from "@/lib/db/schema";
-import { veniceEnabled, veniceModels } from "@/lib/venice/client";
+import { veniceEnabled } from "@/lib/venice/client";
+import { storyNarrationVoice } from "@/lib/ai/voice-cast";
 import { translationCostLines, type TranslationCostLine } from "@/lib/ai/estimate";
 import { createTranslationJob } from "@/lib/ai/pipeline";
 import { checkTranslationAlignment, countWords, storyParagraphs } from "@/lib/story-text";
@@ -66,9 +67,14 @@ async function resolveTargets(viewerId: string, storyId: string, codes: string[]
 }
 
 async function estimateFor(viewerId: string, storyId: string, targets: { code: string; name: string }[], o: { text: boolean; narration: boolean }): Promise<TranslationCostEstimate | null> {
-  const [story] = await withViewer(viewerId, (tx) => tx.select({ word_count: stories.word_count }).from(stories).where(eq(stories.id, storyId)).limit(1));
-  if (!story) return null;
-  const lines = translationCostLines({ words: story.word_count, languages: targets.map((t) => t.code), text: o.text, narration: o.narration, ttsModel: veniceModels.tts() });
+  const data = await withViewer(viewerId, async (tx) => {
+    const [row] = await tx.select({ word_count: stories.word_count }).from(stories).where(eq(stories.id, storyId)).limit(1);
+    return row ? { story: row, tts: await storyNarrationVoice(tx, storyId) } : null;
+  });
+  if (!data) return null;
+  const { story } = data;
+  // A narração traduzida usa o modelo de voz da história (stories.narrator_tts_model; nulo = o do ambiente).
+  const lines = translationCostLines({ words: story.word_count, languages: targets.map((t) => t.code), text: o.text, narration: o.narration, ttsModel: data.tts.model });
   const perLanguage = lines.map((l, i) => ({ ...l, name: targets[i].name }));
   return { words: story.word_count, perLanguage, totalUsd: Math.round(perLanguage.reduce((s, l) => s + l.totalUsd, 0) * 10_000) / 10_000 };
 }
