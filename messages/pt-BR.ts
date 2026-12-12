@@ -208,6 +208,8 @@ const ptBR = {
     seeAll: "Ver todas",
     filterOrigin: "Filtrar por origem",
     filterRepresentation: "Filtrar por representação",
+    filterIntensity: "Filtrar por intensidade",
+    filterStyle: "Filtrar por estilo",
     filterCharacter: "Filtrar por personagem",
     all: "Todas",
     moreFilters: "Mais filtros (tags)",

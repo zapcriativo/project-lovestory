@@ -207,6 +207,8 @@ const en: Messages = {
     seeAll: "See all",
     filterOrigin: "Filter by origin",
     filterRepresentation: "Filter by representation",
+    filterIntensity: "Filter by intensity",
+    filterStyle: "Filter by style",
     filterCharacter: "Filter by character",
     all: "All",
     moreFilters: "More filters (tags)",

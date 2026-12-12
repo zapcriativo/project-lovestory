@@ -1,12 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { coverUrl, getCatalog, getCategories, getCharacters, getCurrentFreeStory, getFollowedCharactersNews, getLibrary, getOrigins, getSeriesShelf, getTags, getViewer } from "@/lib/data";
+import { coverUrl, getCatalog, getCategories, getCurrentFreeStory, getFollowedCharactersNews, getLibrary, getOrigins, getSeriesShelf, getTags, getViewer } from "@/lib/data";
 import { HeroCarousel, type HeroSlide } from "@/components/hero-carousel";
 import { StoryCard, StoryGrid } from "@/components/story-card";
 import { Carousel } from "@/components/carousel";
 import { CollectionCard } from "@/components/collection-card";
 import { Badge, buttonStyles, Chip, Icon } from "@/components/ui";
-import { AllCircle, CharacterCircle } from "@/components/character-avatar";
+import { IntensityChip } from "@/components/intensity-chip";
 import { countryFlag, isCountryCode } from "@/lib/format";
 import { formatCountry, formatLanguageName } from "@/lib/i18n/format";
 import { DEFAULT_LANGUAGE } from "@/lib/constants";
@@ -35,19 +35,21 @@ export async function generateMetadata(): Promise<Metadata> {
 
 export default async function DiscoverPage({ searchParams }: PageProps<"/">) {
   const params = await searchParams;
-  const personagem = typeof params.personagem === "string" && /^[a-z0-9-]{1,80}$/.test(params.personagem) ? params.personagem : undefined;
   const origem = typeof params.origem === "string" && isCountryCode(params.origem.toUpperCase()) ? params.origem.toUpperCase() : undefined;
 
-  const representacao = typeof params.representacao === "string" && /^[a-z0-9-]{1,80}$/.test(params.representacao) ? params.representacao : undefined;
+  const slugParam = (v: string | string[] | undefined) => (typeof v === "string" && /^[a-z0-9-]{1,80}$/.test(v) ? v : undefined);
+  const representacao = slugParam(params.representacao);
+  const intensidade = slugParam(params.intensidade);
+  const estilo = slugParam(params.estilo);
 
   const t = await getT();
   // Idioma do site: só entra o que tem texto nele (o banco filtra; ver `lang` em lib/data.ts).
   const lang = t.locale;
   const viewer = await getViewer();
-  const [all, filtered, characters, origins, news, library, freeStory, categories, allTags, seriesShelf] = await Promise.all([
+  const [all, filtered, origins, news, library, freeStory, categories, allTags, seriesShelf] = await Promise.all([
     getCatalog({ lang }),
-    getCatalog({ character: personagem, origin: origem, tags: representacao ? [representacao] : undefined, lang }),
-    getCharacters({ origin: origem, protagonistsOnly: true, lang, tag: representacao, excludeAnonymousOnly: true }),
+    // Tags de grupos diferentes são E entre si (loadCatalog agrupa por tipo); no mesmo grupo seria OU.
+    getCatalog({ origin: origem, tags: [representacao, intensidade, estilo].filter((x): x is string => Boolean(x)), lang }),
     getOrigins({ protagonistsOnly: true, lang }),
     getFollowedCharactersNews(new Date(), lang),
     viewer ? getLibrary(viewer, lang) : Promise.resolve([]),
@@ -57,7 +59,7 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/">) {
     getSeriesShelf(lang, 20),
   ]);
   const languageName = formatLanguageName(lang, lang);
-  const showLanguageNotes = lang !== DEFAULT_LANGUAGE && !personagem && !origem && !representacao;
+  const showLanguageNotes = lang !== DEFAULT_LANGUAGE && !origem && !representacao && !intensidade && !estilo;
 
   const progressBySlug = new Map(library.filter((i) => i.progress).map((i) => [i.story.slug, i]));
   // O destaque do topo não repete a grátis do mês, que tem seção própria logo abaixo.
@@ -95,20 +97,23 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/">) {
   });
 
   // Só representações com ao menos uma história lançada neste idioma (`all` já vem filtrado por idioma), na ordem das tags.
-  const inCatalog = new Set(all.flatMap((s) => s.tags.filter((tg) => tg.kind === "representation").map((tg) => tg.slug)));
+  const inCatalog = new Set(all.flatMap((s) => s.tags.map((tg) => tg.slug)));
   const representations = allTags.filter((tg) => tg.kind === "representation" && inCatalog.has(tg.slug));
   const showRepresentations = representations.length > 1 || (representations.length > 0 && Boolean(representacao));
 
-  const hrefWith = (next: { personagem?: string; origem?: string; representacao?: string }) => {
+  const intensities = allTags.filter((tg) => tg.kind === "intensity" && inCatalog.has(tg.slug));
+  const styles = allTags.filter((tg) => tg.kind === "style" && inCatalog.has(tg.slug));
+
+  const hrefWith = (next: { origem?: string; representacao?: string; intensidade?: string; estilo?: string }) => {
     const sp = new URLSearchParams();
-    if (next.personagem) sp.set("personagem", next.personagem);
     if (next.origem) sp.set("origem", next.origem);
     if (next.representacao) sp.set("representacao", next.representacao);
+    if (next.intensidade) sp.set("intensidade", next.intensidade);
+    if (next.estilo) sp.set("estilo", next.estilo);
     const q = sp.toString();
     return q ? `/?${q}` : "/";
   };
-  const selectedCharacter = characters.find((c) => c.slug === personagem);
-  const hasFilter = Boolean(personagem || origem || representacao);
+  const hasFilter = Boolean(origem || representacao || intensidade || estilo);
   const locked = (s: (typeof filtered)[number]) => s.access.level !== "full";
   const hasAlwaysFree = all.some((s) => s.always_free);
   // Listagem: sem filtro, a janela das mais recentes é embaralhada (no servidor, uma vez por requisição); com filtro mantém a ordem.
@@ -217,12 +222,7 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/">) {
             {origins.map((o) => (
               <Link
                 key={o.code}
-                href={hrefWith({
-                  // Ao trocar a origem, mantém a personagem só se ela existir nessa origem.
-                  personagem: origem === o.code ? personagem : undefined,
-                  origem: origem === o.code ? undefined : o.code,
-                  representacao,
-                })}
+                href={hrefWith({ origem: origem === o.code ? undefined : o.code, representacao, intensidade, estilo })}
                 scroll={false}
                 aria-current={origem === o.code ? "true" : undefined}
                 className={`inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose ${
@@ -239,27 +239,29 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/">) {
         {showRepresentations && (
           <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 md:mx-0 md:flex-wrap md:px-0" role="group" aria-label={t("discover.filterRepresentation")}>
             {representations.map((tg) => (
-              <Chip key={tg.slug} href={hrefWith({ personagem, origem, representacao: representacao === tg.slug ? undefined : tg.slug })} active={representacao === tg.slug}>
+              <Chip key={tg.slug} href={hrefWith({ origem, representacao: representacao === tg.slug ? undefined : tg.slug, intensidade, estilo })} active={representacao === tg.slug}>
                 {tg.name}
               </Chip>
             ))}
           </div>
         )}
 
-        {characters.length > 0 && (
-          <nav aria-label={t("discover.filterCharacter")}>
-            <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 pb-1 pt-1 md:mx-0 md:px-0">
-              <AllCircle href={hrefWith({ origem, representacao })} active={!personagem} />
-              {characters.map((c) => (
-                <CharacterCircle
-                  key={c.id}
-                  character={c}
-                  href={hrefWith({ personagem: personagem === c.slug ? undefined : c.slug, origem, representacao })}
-                  active={personagem === c.slug}
-                />
-              ))}
-            </div>
-          </nav>
+        {intensities.length > 0 && (
+          <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 md:mx-0 md:flex-wrap md:px-0" role="group" aria-label={t("discover.filterIntensity")}>
+            {intensities.map((tg) => (
+              <IntensityChip key={tg.slug} tag={tg} href={hrefWith({ origem, representacao, intensidade: intensidade === tg.slug ? undefined : tg.slug, estilo })} active={intensidade === tg.slug} />
+            ))}
+          </div>
+        )}
+
+        {styles.length > 0 && (
+          <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 md:mx-0 md:flex-wrap md:px-0" role="group" aria-label={t("discover.filterStyle")}>
+            {styles.map((tg) => (
+              <Chip key={tg.slug} href={hrefWith({ origem, representacao, intensidade, estilo: estilo === tg.slug ? undefined : tg.slug })} active={estilo === tg.slug}>
+                {tg.name}
+              </Chip>
+            ))}
+          </div>
         )}
 
         {all.length > 0 && (
@@ -283,15 +285,6 @@ export default async function DiscoverPage({ searchParams }: PageProps<"/">) {
               {t("discover.moreFilters")} <Icon name="arrow-right" className="size-4" />
             </Link>
           </div>
-        )}
-
-        {selectedCharacter && (
-          <p className="text-sm text-muted">
-            <strong className="font-semibold text-cream">{t("discover.storiesOf", { name: selectedCharacter.name })}</strong> ·{" "}
-            <Link href={`/personagem/${selectedCharacter.slug}`} className="text-rose hover:underline">
-              {t("discover.viewProfile")}
-            </Link>
-          </p>
         )}
 
         {filtered.length === 0 && (
